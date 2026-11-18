@@ -136,6 +136,14 @@ name: Library two — Ann's type, chip, kits, pin shape and app-library type
       id: library.note
       text: Added "Maestro L2 chip" as a draft.
     timeout: 10000
+# a project offers the library's accepted chips only (T196, D295 (2)): accept it
+- tapOn:
+    id: sugg.accept.Maestro L2 chip
+- extendedWaitUntil:
+    visible:
+      id: library.note
+      text: Accepted.
+    timeout: 10000
 - tapOn:
     id: rail.levels
 

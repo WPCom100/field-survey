@@ -4,6 +4,13 @@
 # miss (T198: Equipment stayed a draft), so a link still there is tapped again.
 appId: productions.luminarytechnology.fieldsurvey
 ---
+- scrollUntilVisible:          # the list may already be scrolled past it (T198)
+    element:
+      id: vocab.accept.${V}
+    direction: UP
+    centerElement: true
+    timeout: 8000
+    optional: true
 - scrollUntilVisible:
     element:
       id: vocab.accept.${V}
@@ -26,6 +33,12 @@ appId: productions.luminarytechnology.fieldsurvey
       visible:
         id: vocab.accept.${V}
     commands:
+      - swipe:                  # it can sit half under the tab bar, "visible" to Maestro (T198)
+          start: 50%,45%
+          end: 50%,60%
+          duration: 400
+      - waitForAnimationToEnd:
+          timeout: 2000
       - tapOn:
           id: vocab.accept.${V}
       - extendedWaitUntil:

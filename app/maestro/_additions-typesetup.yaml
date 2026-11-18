@@ -178,9 +178,12 @@ appId: productions.luminarytechnology.fieldsurvey
     visible: 'Delete MAESTRO-TS-${output.n}\?'
     timeout: 10000
 - assertVisible: '3 devices on this iPad use it\..*'
+# the alert's Delete: `rightOf: Cancel` alone also matches the footer's red Delete behind the alert,
+# which sits level with Back to draft (an accepted type), so the alert's is the one above it (T198)
 - tapOn:
     text: Delete
     rightOf: Cancel
+    above: Back to draft
 - extendedWaitUntil:
     visible:
       id: library.note

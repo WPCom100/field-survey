@@ -31,9 +31,12 @@ name: Stranger — the Sync screen names the lost user; Re-sign in sends the edi
     timeout: 20000
 - tapOn:
     id: sync.unknownUser.resign
+- waitForAnimationToEnd:
+    timeout: 2000
 - tapOn:
     text: Re-sign in
     rightOf: Cancel
+    below: Storage      # the screen's own Re-sign in (above Storage) also sits right of Cancel (T198)
 - extendedWaitUntil:
     visible: Connect to server
     timeout: 10000

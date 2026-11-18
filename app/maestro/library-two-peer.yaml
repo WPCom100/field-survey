@@ -113,7 +113,7 @@ name: Library two — B sees Ann's library, card, kits and pin shape
     centerElement: true
 - assertVisible:
     id: sugg.row.Maestro L2 chip
-    text: DRAFT Maestro L2 chip
+    text: Maestro L2 chip      # accepted on A (a draft chip reaches no card since T196)
 - tapOn:
     id: rail.levels
 

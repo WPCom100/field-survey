@@ -77,9 +77,12 @@ name: Resume — edits and a photo survive a kill and a re-sign-in
     text: '[1-9]\d*'
 - tapOn:
     id: sync.resign
+- waitForAnimationToEnd:
+    timeout: 2000
 - tapOn:
     text: Re-sign in
     rightOf: Cancel
+    below: Storage      # the screen's own Re-sign in (above Storage) also sits right of Cancel (T198)
 - extendedWaitUntil:
     visible: Connect to server
     timeout: 10000
