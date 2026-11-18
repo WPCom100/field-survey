@@ -19,7 +19,7 @@ import { sheetToView, type PdfViewport } from './viewport';
 import * as viewportModule from './viewport';
 
 const require = createRequire(import.meta.url);
-const FILES = ['layout.ts', 'pins.ts', 'viewport.ts', 'drawPins.ts', 'drawInk.ts'];
+const FILES = ['layout.ts', 'pins.ts', 'viewport.ts', 'drawPins.ts', 'drawInk.ts', 'drawLayers.ts'];
 
 type Worklet = { name: string; file: string; code: string; closure: string[] };
 
@@ -64,7 +64,7 @@ const vp = (s: number): PdfViewport => ({ a: s, b: 0, c: 0, d: -s, tx: 0, ty: s 
 
 describe('plan worklets on the UI runtime', () => {
   it('the plugin compiles every worklet the overlay uses', () => {
-    for (const n of ['layoutPins', 'hitTest', 'pinShape', 'regularPolygon', 'apply', 'scaleOf', 'drawPins', 'drawPin', 'shapeAt', 'centredText', 'compose', 'sheetToPage', 'sheetToView', 'parseViewportMessage', 'drawInkLayer', 'inkMatrix']) {
+    for (const n of ['layoutPins', 'hitTest', 'pinShape', 'regularPolygon', 'apply', 'scaleOf', 'drawPins', 'drawPin', 'shapeAt', 'centredText', 'compose', 'sheetToPage', 'sheetToView', 'parseViewportMessage', 'drawInkLayer', 'inkMatrix', 'drawBoundaries', 'drawGridMarks']) {
       expect(byName.has(n), n).toBe(true);
     }
   });

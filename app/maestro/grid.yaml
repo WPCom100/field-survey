@@ -1,0 +1,57 @@
+# T203 (D300 (2), D305): the Grid panel's set selection. A new project PROJECT with the 06M sheet
+# (its text pass finds three auto sets: `A–H / 13.5–5`, `A.–F. / 15.–5.`, `R.–K. / 16.–13. (+22°)`)
+# and a station (`_sheet-station`); Grid reference → a tap on the second set's row highlights it
+# ("Highlighted on the plan"), a tap on the first moves the highlight, the same tap again clears it;
+# closing the panel and opening it again shows nothing selected. The plan's drawing (the set's lines
+# in the accent, the others faded) and a tap on a line selecting its row are Landry's on-device
+# checks: the view coordinates of a line depend on the zoom, which a flow does not know.
+appId: productions.luminarytechnology.fieldsurvey
+name: Grid — select a set to highlight it
+---
+- runFlow: _launch.yaml
+- runFlow: _connect.yaml
+- runFlow: _sheet-station.yaml
+- tapOn:
+    id: plan.grid
+- extendedWaitUntil:
+    visible:
+      id: grid.set.2
+    timeout: 10000
+- assertVisible: 'Tap a set, or one of its lines on the plan, to highlight it.'
+- assertNotVisible:
+    id: grid.set.0.selected
+# the second set's row: highlighted
+- tapOn:
+    id: grid.set.1
+- assertVisible:
+    id: grid.set.1.selected
+    text: '.*Highlighted on the plan.*'
+# another row moves the highlight: one at a time
+- tapOn:
+    id: grid.set.0
+- assertVisible:
+    id: grid.set.0.selected
+- assertNotVisible:
+    id: grid.set.1.selected
+# the same row again clears it
+- tapOn:
+    id: grid.set.0
+- assertNotVisible:
+    id: grid.set.0.selected
+# a selection does not outlive the panel
+- tapOn:
+    id: grid.set.2
+- assertVisible:
+    id: grid.set.2.selected
+- tapOn:
+    id: grid.close
+- tapOn:
+    id: plan.grid
+- extendedWaitUntil:
+    visible:
+      id: grid.set.2
+    timeout: 10000
+- assertNotVisible:
+    id: grid.set.2.selected
+- tapOn:
+    id: grid.close

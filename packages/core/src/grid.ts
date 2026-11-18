@@ -230,6 +230,88 @@ export function drawingPosition(sets: readonly GridSet[], p: Point): string | nu
   return `${prefix ? `${prefix} ` : ''}Grid ${cols} / ${rows}`;
 }
 
+// ------------------------------------------------------- selecting a set (T203)
+
+/** One grid line of a set on the sheet, end to end (sheet points), with its label. */
+export type GridLine = { axis: 'col' | 'row'; label: string; x1: number; y1: number; x2: number; y2: number };
+
+/** How far a line runs past the outer lines of the other axis when no bubble says, in spacings. */
+const LINE_OVERRUN = 0.5;
+/** A bubble further out than this many spacings does not stretch the lines (a stray one). */
+const LINE_REACH = 3;
+
+/** The set's frame point (s, t) back on the sheet; null when the frame is degenerate. */
+function sheetOfFrame(gs: GridSet, s: number, t: number): Point | null {
+  const { a, b, c, d, tx, ty } = gs.affine;
+  const det = a * d - c * b;
+  if (Math.abs(det) < 1e-9) return null;
+  const u = s - tx;
+  const v = t - ty;
+  return { x: (d * u - c * v) / det, y: (a * v - b * u) / det };
+}
+
+/**
+ * Every line of a set on the sheet (T203, D300 (2)): each column at its position across the rows,
+ * each row across the columns, from half a spacing before the first line of the other axis to half
+ * a spacing after the last — further where the set's own bubbles of that axis sit (within
+ * `LINE_REACH` spacings), so a line reaches its bubble. Empty for a set with no labels on either
+ * axis or a degenerate frame.
+ */
+export function gridSetLines(gs: GridSet): GridLine[] {
+  const cols = gs.col_labels;
+  const rows = gs.row_labels;
+  if (!cols.length || !rows.length) return [];
+  const bub = (axis: 'col' | 'row') => (gs.bubbles ?? []).filter((b) => b.axis === axis).map((b) => frameOf(gs, b));
+  const span = (labels: GridLabel[], beyond: number[]): [number, number] => {
+    const sp = spacingOf(labels);
+    let lo = labels[0]!.pos - LINE_OVERRUN * sp;
+    let hi = labels[labels.length - 1]!.pos + LINE_OVERRUN * sp;
+    for (const v of beyond) {
+      if (v < lo && v >= labels[0]!.pos - LINE_REACH * sp) lo = v;
+      if (v > hi && v <= labels[labels.length - 1]!.pos + LINE_REACH * sp) hi = v;
+    }
+    return [lo, hi];
+  };
+  const [t0, t1] = span(rows, bub('col').map((f) => f.t));
+  const [s0, s1] = span(cols, bub('row').map((f) => f.s));
+  const out: GridLine[] = [];
+  for (const l of cols) {
+    const p = sheetOfFrame(gs, l.pos, t0);
+    const q = sheetOfFrame(gs, l.pos, t1);
+    if (p && q) out.push({ axis: 'col', label: l.label, x1: p.x, y1: p.y, x2: q.x, y2: q.y });
+  }
+  for (const l of rows) {
+    const p = sheetOfFrame(gs, s0, l.pos);
+    const q = sheetOfFrame(gs, s1, l.pos);
+    if (p && q) out.push({ axis: 'row', label: l.label, x1: p.x, y1: p.y, x2: q.x, y2: q.y });
+  }
+  return out;
+}
+
+function segmentDistance(p: Point, l: GridLine): number {
+  const dx = l.x2 - l.x1;
+  const dy = l.y2 - l.y1;
+  const len2 = dx * dx + dy * dy;
+  const k = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - l.x1) * dx + (p.y - l.y1) * dy) / len2)) : 0;
+  return Math.hypot(p.x - (l.x1 + k * dx), p.y - (l.y1 + k * dy));
+}
+
+/**
+ * The set a tap on the sheet picks (T203): the one with a bubble or a line (`gridSetLines`) nearest
+ * the point, within `tol` sheet points; null when none is that close. Where two sets' lines are
+ * equally near (they cross on the towers' sheets) the first set wins.
+ */
+export function gridSetAt(sets: readonly GridSet[], p: Point, tol: number): number | null {
+  let best: { d: number; i: number } | null = null;
+  sets.forEach((gs, i) => {
+    let d = Infinity;
+    for (const b of gs.bubbles ?? []) d = Math.min(d, Math.hypot(b.x - p.x, b.y - p.y));
+    for (const l of gridSetLines(gs)) d = Math.min(d, segmentDistance(p, l));
+    if (d <= tol && (!best || d < best.d)) best = { d, i };
+  });
+  return best ? (best as { i: number }).i : null;
+}
+
 /** One line for the Sources table: "auto ✓ 3 sets", "manual ✓ 1 set", "needs calibration", "no grid". */
 export function gridSummary(sets: readonly GridSet[]): string {
   if (!sets.length) return 'no grid found';

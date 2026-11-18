@@ -938,6 +938,18 @@ Decision D303 (Claude's reading of D300 (10), T201): the All view lists every ca
 
 Decision D304 (Claude's reading of D300 (13), (14), T202): an empty From / To on a connection row falls back to the name of its end, and a device with no Device text is headed by its category; the card stays open underneath a connection or item you open from it, so going back returns it exactly as it was. → Approve / change:
 
+## T203 — Grid clean-up: select a gridline to highlight it  ·  Needs: no new build (it ships with M6e's JS update, T212)
+
+**Why it matters:** your note "Select a gridline to highlight to see what one you are looking at": before you rename or remove a grid on a real composite, you can see on the sheet exactly which one a row of the Grid panel is.
+
+- [ ] **A row highlights its grid.** Open 06M's plan (or any level whose sheet has more than one grid) → the grid button (Grid reference) → tap the text under a grid's Name / Prefix (its "● auto · residual …" lines). The row turns light blue with "◆ Highlighted on the plan · tap again to clear", and on the sheet that grid's lines are drawn thick in blue across the grid, each with its label (A, B … 13.5 …) in a filled blue bubble at both ends; the other grids' bubbles fade. On 06M try the rotated one (`R.–K. / 16.–13. (+22°)`): its lines run at the angle. → saw:
+- [ ] **One at a time; the same tap clears.** Tap another grid's row: the highlight moves to it. Tap that row again: nothing is highlighted and every grid's bubbles are back to normal. → saw:
+- [ ] **A tap on the sheet finds the row.** With the panel open and nothing being tested or calibrated, zoom in and tap right on one of a grid's lines or bubbles: that grid's row is highlighted and the list scrolls to it if it was out of view. Tap the same line again: cleared. Tap empty sheet away from every grid: cleared, and a tap on a pin still opens its device as before. Where two grids cross (the towers), the nearer line wins. → saw:
+- [ ] **Finding a stray line on a real composite.** On a sheet where the text pass found a grid you do not recognise (a stray set: few lines, odd labels, or one far from the building), tap its row to see where it sits, then Remove it. The highlight goes with it and the other rows keep their own grids. Is a whole grid the unit you wanted to pick, or did you mean a single line inside a grid (one column or row)? → saw:
+- [ ] **Test and calibrate are unchanged.** "Test a point" and "Recalibrate: tap three bubbles" still take your taps on the sheet (they do not select grids) while they are on. → saw:
+
+Decision D305 (Claude's reading of D300 (2), T203): the thing you select is a grid **set** (a row of the Grid panel, what Remove and Save act on), drawn as all its lines; there is no per-line delete or rename. A tap on the sheet selects the set whose line or bubble is within a finger's width; off every set it clears and goes on to the pins. → Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

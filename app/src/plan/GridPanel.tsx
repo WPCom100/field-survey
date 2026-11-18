@@ -6,15 +6,21 @@
  * label under the tap), Finish → a `manual` set. Once two taps fix an axis the plan rings, dashed,
  * the bubbles the set would claim (T96), so a wrong tap or label shows before Finish. The plan screen owns the taps (they come from
  * the PDF view) and saves `sheet.grid_sets` as one op; this component is the form.
+ *
+ * Selecting a set (T203, D300 (2), D305): a tap on a set's row selects it and the plan draws its
+ * lines in the accent with their labels, the other sets faded; a tap on one of its lines or bubbles
+ * on the plan selects the row and scrolls the list to it; the same tap again clears; one at a time.
+ * Save and Remove stay on each row and act on that set, as before.
  */
 
 import { labelKind, type GridSet, type GridTap } from '@field-survey/core';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { PanelHeader } from '../ui/PanelHeader';
 import { color, font, hit, radius, space } from '../ui/tokens';
-import { GRID_SET_COLORS } from './drawLayers';
+import { GRID_SELECTED_COLOR, GRID_SET_COLORS } from './drawLayers';
+import type { GridSelection } from './gridSelect';
 
 export type GridPanelMode = 'idle' | 'test' | 'calibrate';
 
@@ -29,6 +35,10 @@ export type GridPanelProps = {
   /** A calibration tap waiting for its label; `suggestion` is the printed label under it. */
   pending: { x: number; y: number; suggestion: string | null } | null;
   error: string | null;
+  /** The set selected here or on the plan (T203); null = none. */
+  selected: GridSelection;
+  /** A tap on a set's row: selects it, or clears it when it is the selected one. */
+  onSelect: (index: number) => void;
   onTest: () => void;
   onStartCalibrate: () => void;
   onCancelCalibrate: () => void;
@@ -55,6 +65,15 @@ export function GridPanel(props: GridPanelProps) {
   const alpha = taps.filter((t) => labelKind(t.label) === 'alpha').length;
   const nums = taps.filter((t) => labelKind(t.label) === 'num').length;
   const canFinish = taps.length >= 3 && alpha >= 1 && nums >= 1 && (alpha >= 2 || nums >= 2);
+  // a set picked on the plan: the list scrolls to its row (a row tap leaves the list where it is)
+  const scroll = useRef<ScrollView>(null);
+  const rowY = useRef<Map<number, number>>(new Map());
+  const selected = props.selected;
+  useEffect(() => {
+    if (!selected || selected.from !== 'plan') return;
+    const y = rowY.current.get(selected.index);
+    if (y !== undefined) scroll.current?.scrollTo({ y: Math.max(0, y - space.sm), animated: true });
+  }, [selected]);
 
   return (
     <View style={styles.root}>
@@ -62,13 +81,23 @@ export function GridPanel(props: GridPanelProps) {
         {/* closes to the plan's panel: × at the top right (D280 (5), T191; was "◀ Back") */}
         <PanelHeader title={`Grid calibration — ${props.levelCode}`} close={{ onPress: props.onClose, testID: 'grid.close' }} />
       </View>
-      <ScrollView style={styles.flex} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+      <ScrollView ref={scroll} style={styles.flex} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
 
         <Text style={styles.label}>Grid sets</Text>
-        {sets.length === 0 ? <Text style={styles.muted}>No grid on this sheet yet.</Text> : null}
+        {sets.length === 0 ? <Text style={styles.muted}>No grid on this sheet yet.</Text> : <Text style={styles.muted}>Tap a set, or one of its lines on the plan, to highlight it.</Text>}
         {sets.map((gs, i) => (
-          <SetRow key={`${i}:${gs.name}`} index={i} set={gs} canEdit={props.canEdit} onRename={props.onRename} onRemove={props.onRemove} />
+          <SetRow
+            key={`${i}:${gs.name}`}
+            index={i}
+            set={gs}
+            canEdit={props.canEdit}
+            selected={selected?.index === i}
+            onSelect={props.onSelect}
+            onLayoutY={(y) => rowY.current.set(i, y)}
+            onRename={props.onRename}
+            onRemove={props.onRemove}
+          />
         ))}
 
         <Text style={styles.label}>Test</Text>
@@ -139,7 +168,25 @@ export function GridPanel(props: GridPanelProps) {
   );
 }
 
-function SetRow({ index, set, canEdit, onRename, onRemove }: { index: number; set: GridSet; canEdit: boolean; onRename: GridPanelProps['onRename']; onRemove: GridPanelProps['onRemove'] }) {
+function SetRow({
+  index,
+  set,
+  canEdit,
+  selected,
+  onSelect,
+  onLayoutY,
+  onRename,
+  onRemove,
+}: {
+  index: number;
+  set: GridSet;
+  canEdit: boolean;
+  selected: boolean;
+  onSelect: GridPanelProps['onSelect'];
+  onLayoutY: (y: number) => void;
+  onRename: GridPanelProps['onRename'];
+  onRemove: GridPanelProps['onRemove'];
+}) {
   const [name, setName] = useState(set.name);
   const [prefix, setPrefix] = useState(set.prefix);
   const dirty = name.trim() !== set.name || prefix.trim() !== set.prefix;
@@ -148,19 +195,34 @@ function SetRow({ index, set, canEdit, onRename, onRemove }: { index: number; se
   const rows = set.row_labels;
   const range = (l: typeof cols) => (l.length ? `${l[0]!.label}–${l[l.length - 1]!.label}` : '—');
   return (
-    <View style={[styles.set, { borderLeftColor: setColor }]}>
+    <View style={[styles.set, { borderLeftColor: selected ? GRID_SELECTED_COLOR : setColor }, selected && styles.setOn]} onLayout={(e) => onLayoutY(e.nativeEvent.layout.y)}>
+      {/* outside the row's Pressable: iOS folds an accessible Pressable's children into one element */}
+      {selected ? (
+        <Text testID={`grid.set.${index}.selected`} style={styles.setOnText} onPress={() => onSelect(index)}>
+          ◆ Highlighted on the plan · tap again to clear
+        </Text>
+      ) : null}
       <View style={styles.row}>
         <TextInput style={[styles.input, styles.flex]} value={name} onChangeText={setName} editable={canEdit} placeholder="Name" placeholderTextColor={color.text3} />
         <TextInput style={[styles.input, styles.prefix]} value={prefix} onChangeText={setPrefix} editable={canEdit} placeholder="Prefix" placeholderTextColor={color.text3} autoCapitalize="characters" autoCorrect={false} />
       </View>
-      <Text style={styles.setLine}>
-        {set.mode === 'auto' ? '● auto' : set.mode === 'manual' ? '● manual' : '○ not usable'}
-        {set.mode === 'auto' ? ` · residual ${set.residual.toFixed(1)} pt` : ''}
-        {set.angle && Math.abs(set.angle) > 2 ? ` · rotated ${set.angle.toFixed(0)}°` : ''}
-      </Text>
-      <Text style={styles.setLine}>
-        columns {range(cols)} ({cols.length}) · rows {range(rows)} ({rows.length}){prefix.trim() ? ` · "${prefix.trim()} Grid …"` : ''}
-      </Text>
+      <Pressable
+        testID={`grid.set.${index}`}
+        accessibilityRole="button"
+        accessibilityState={{ selected }}
+        accessibilityLabel={`${set.name}${selected ? ', highlighted on the plan' : ''}`}
+        onPress={() => onSelect(index)}
+        style={styles.setTap}
+      >
+        <Text style={styles.setLine}>
+          {set.mode === 'auto' ? '● auto' : set.mode === 'manual' ? '● manual' : '○ not usable'}
+          {set.mode === 'auto' ? ` · residual ${set.residual.toFixed(1)} pt` : ''}
+          {set.angle && Math.abs(set.angle) > 2 ? ` · rotated ${set.angle.toFixed(0)}°` : ''}
+        </Text>
+        <Text style={styles.setLine}>
+          columns {range(cols)} ({cols.length}) · rows {range(rows)} ({rows.length}){prefix.trim() ? ` · "${prefix.trim()} Grid …"` : ''}
+        </Text>
+      </Pressable>
       {canEdit ? (
         <View style={styles.row}>
           <Pressable style={[styles.btnSmall, !dirty && styles.btnOff]} disabled={!dirty} onPress={() => onRename(index, name.trim() || set.name, prefix.trim())}>
@@ -189,6 +251,9 @@ const styles = StyleSheet.create({
   prefix: { width: 90 },
   set: { borderLeftWidth: 4, paddingLeft: space.sm, gap: 4, paddingVertical: 4 },
   setLine: { ...font.caption, color: color.text2 },
+  setOn: { backgroundColor: color.primaryTint, borderRadius: radius.control },
+  setOnText: { ...font.captionBold, color: color.primary },
+  setTap: { gap: 4, minHeight: hit.small, justifyContent: 'center' },
   tap: { ...font.caption, color: color.text },
   pending: { gap: 6, padding: space.sm, borderRadius: radius.control, backgroundColor: color.primaryTint },
   btn: { paddingHorizontal: space.md, minHeight: hit.control, justifyContent: 'center', borderRadius: radius.control, backgroundColor: color.primary },

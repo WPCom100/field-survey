@@ -44,6 +44,7 @@ import {
   EMPTY_FEATURES,
   Editor,
   drawingPosition,
+  gridSetAt,
   emptyStrokeList,
   labelKind,
   manualGridPreview,
@@ -149,6 +150,7 @@ import { levelCaption } from './toolbar';
 import { PinOverlay } from './PinOverlay';
 import { GridPanel, type GridPanelMode } from './GridPanel';
 import type { GridMark } from './drawLayers';
+import { gridLayer, gridSelectionAfterRemove, liveGridSelection, toggleGridSet, type GridSelection } from './gridSelect';
 import { pdfNativeTag, useUiViewport } from './uiViewport';
 import { DEVICE_CATEGORIES, pinStyleFor, statusRank } from './pins';
 import {
@@ -310,6 +312,8 @@ export function PlanScreen(props: PlanScreenProps) {
   const [gridPending, setGridPending] = useState<{ x: number; y: number; suggestion: string | null } | null>(null);
   const [gridTest, setGridTest] = useState<{ text: string | null } | null>(null);
   const [gridError, setGridError] = useState<string | null>(null);
+  /** The grid set selected in the panel or on the sheet (T203): highlighted, one at a time. */
+  const [gridSel, setGridSel] = useState<GridSelection>(null);
   /** Draw mode (T24) and its tool settings; `noteAt` = a text note waiting for its words. */
   const [drawing, setDrawing] = useState(false);
   /** Draw-mode touches from the Pdf view (T69). */
@@ -756,6 +760,19 @@ export function PlanScreen(props: PlanScreenProps) {
         if (placeKey && at.x >= 0 && at.y >= 0 && at.x <= whole.width && at.y <= whole.height) setPlaceSpot(at);
         return;
       }
+      // Grid panel, idle (T203): a tap on a set's line or bubble selects its row (again: clears);
+      // off every set it clears the selection and goes on to the pins as before.
+      if (vp && gridOpen && gridMode === 'idle' && plan?.sheet) {
+        const at = apply(viewToSheet(vp), { x, y });
+        const sets = plan.sheet.gridSets;
+        const index = gridSetAt(sets, at, HIT_PX / scaleOf(sheetToView(vp)));
+        if (index !== null) {
+          console.log(`[plan] grid set tapped: ${sets[index]!.name}`);
+          setGridSel((sel) => toggleGridSet(liveGridSelection(sel, sets), index, 'plan'));
+          return;
+        }
+        setGridSel(null);
+      }
       // Grid panel (T45): a test tap reads its Drawing Position; a calibration tap waits for its label.
       if (vp && gridOpen && gridMode !== 'idle' && plan?.sheet) {
         const at = apply(viewToSheet(vp), { x, y });
@@ -982,6 +999,8 @@ export function PlanScreen(props: PlanScreenProps) {
     if (gridPending) marks.push({ label: '?', axis: 'col', x: gridPending.x, y: gridPending.y, set: sets.length });
     return marks;
   }, [plan, gridTaps, gridPending]);
+  /** The selected set's lines and the faded others (T203). */
+  const gridShown = useMemo(() => gridLayer(plan?.sheet?.gridSets ?? [], gridMarks, gridSel), [plan, gridMarks, gridSel]);
   /** Save the sheet's grid sets as one op (project setup, not a survey finding). */
   const saveGridSets = useCallback(
     (sets: GridSet[]) => {
@@ -1007,6 +1026,7 @@ export function PlanScreen(props: PlanScreenProps) {
     setGridPending(null);
     setGridTest(null);
     setGridError(null);
+    setGridSel(null);
   };
 
   const zoomNow = () => (vpRef.current ? scaleOf(sheetToView(vpRef.current)) : 1);
@@ -1175,7 +1195,8 @@ export function PlanScreen(props: PlanScreenProps) {
                       ? { lines: plan.sheet.features.boundaries, labels: plan.sheet.features.boundary_labels }
                       : null
                   }
-                  gridMarks={gridOpen ? gridMarks : null}
+                  gridMarks={gridOpen ? gridShown.marks : null}
+                  gridLines={gridOpen ? gridShown.lines : null}
                   shapes={plan.shapes}
                 />
               ) : null}
@@ -1388,6 +1409,8 @@ export function PlanScreen(props: PlanScreenProps) {
               taps={gridTaps}
               pending={gridPending}
               error={gridError}
+              selected={liveGridSelection(gridSel, plan.sheet.gridSets)}
+              onSelect={(i) => setGridSel((sel) => toggleGridSet(liveGridSelection(sel, plan.sheet!.gridSets), i, 'list'))}
               onTest={() => {
                 setGridTest(null);
                 setGridMode((m) => (m === 'test' ? 'idle' : 'test'));
@@ -1419,7 +1442,10 @@ export function PlanScreen(props: PlanScreenProps) {
                 }
               }}
               onRename={(i, name, prefix) => saveGridSets(plan.sheet!.gridSets.map((s, j) => (j === i ? { ...s, name, prefix } : s)))}
-              onRemove={(i) => saveGridSets(plan.sheet!.gridSets.filter((_, j) => j !== i))}
+              onRemove={(i) => {
+                setGridSel((sel) => gridSelectionAfterRemove(liveGridSelection(sel, plan.sheet!.gridSets), i));
+                saveGridSets(plan.sheet!.gridSets.filter((_, j) => j !== i));
+              }}
               onClose={closeGrid}
             />
           ) : adding && editor && plan?.sheet ? (

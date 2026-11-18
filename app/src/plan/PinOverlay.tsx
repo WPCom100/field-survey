@@ -4,7 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import { useDerivedValue, type SharedValue } from 'react-native-reanimated';
 
 import { drawInkLayer } from './drawInk';
-import { drawBoundaries, drawGridMarks, type BoundaryLabel, type BoundaryLine, type GridMark } from './drawLayers';
+import { drawBoundaries, drawGridMarks, type BoundaryLabel, type BoundaryLine, type GridLineMark, type GridMark } from './drawLayers';
 import { drawPins, type PinFonts } from './drawPins';
 import { layoutPins, type RenderPin } from './layout';
 import type { PinShapeMap } from './pins';
@@ -26,6 +26,8 @@ type Props = {
   boundaries?: { lines: readonly BoundaryLine[]; labels: readonly BoundaryLabel[] } | null;
   /** Grid bubbles of the calibration, shown while the Grid panel is open (T45); null = hidden. */
   gridMarks?: readonly GridMark[] | null;
+  /** The lines of the set selected in the Grid panel (T203); null or empty = none selected. */
+  gridLines?: readonly GridLineMark[] | null;
   /** The app library's shape per role (T104, D214); the defaults when absent. */
   shapes?: PinShapeMap | null;
 };
@@ -37,7 +39,7 @@ type Props = {
  * scroll callback (`useUiViewport`, T64), so this mapper runs in the same run-loop turn. Takes no
  * touches: pinch, pan and tap belong to PDFKit underneath.
  */
-export const PinOverlay = memo(function PinOverlay({ matrix, pins, selectedId, showPins, labels, photos, width, height, ink, boundaries, gridMarks, shapes }: Props) {
+export const PinOverlay = memo(function PinOverlay({ matrix, pins, selectedId, showPins, labels, photos, width, height, ink, boundaries, gridMarks, gridLines, shapes }: Props) {
   const fonts = useMemo<PinFonts>(
     () => ({
       glyph: matchFont({ fontFamily: 'Helvetica', fontSize: 11, fontWeight: 'bold' }),
@@ -65,9 +67,9 @@ export const PinOverlay = memo(function PinOverlay({ matrix, pins, selectedId, s
         console.error(`[plan] ink layer failed: ${String(e)}`);
       }
     }
-    if (m && gridMarks && gridMarks.length > 0) {
+    if (m && gridMarks && (gridMarks.length > 0 || (gridLines && gridLines.length > 0))) {
       try {
-        drawGridMarks(canvas, gridMarks, m, fonts.glyph);
+        drawGridMarks(canvas, gridMarks, gridLines ?? [], m, fonts.glyph);
       } catch (e) {
         console.error(`[plan] grid layer failed: ${String(e)}`);
       }
@@ -81,7 +83,7 @@ export const PinOverlay = memo(function PinOverlay({ matrix, pins, selectedId, s
       }
     }
     return recorder.finishRecordingAsPicture();
-  }, [pins, selectedId, showPins, labels, photos, width, height, fonts, ink, boundaries, gridMarks, shapes]);
+  }, [pins, selectedId, showPins, labels, photos, width, height, fonts, ink, boundaries, gridMarks, gridLines, shapes]);
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="none">

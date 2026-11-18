@@ -278,7 +278,7 @@ Lines with no bubble (T108, D192, D194): every connecting line the riser draws w
 
 ### 7.4 Plans and grid
 
-Per level: one display sheet (composite) + N source sheets (D29). pdfplumber words → grid bubbles, room codes/names, panel tags. Per grid set (D47): column/row label positions → least-squares affine; `auto` if residual < 2 pt else manual (tap 3 bubbles); prefix per set ("WT"). Drawing Position from pin: "Grid B-C / 9-8" style, "East of H" beyond last column; editable default. Panel tags → dashed pre-placement proposals; stations/sensors always by hand. Room nearest pin → default Room / Location. Embedded raster images ignored (A11).
+Per level: one display sheet (composite) + N source sheets (D29). pdfplumber words → grid bubbles, room codes/names, panel tags. Per grid set (D47): column/row label positions → least-squares affine; `auto` if residual < 2 pt else manual (tap 3 bubbles); prefix per set ("WT"). Drawing Position from pin: "Grid B-C / 9-8" style, "East of H" beyond last column; editable default. Panel tags → dashed pre-placement proposals; stations/sensors always by hand. Room nearest pin → default Room / Location. Embedded raster images ignored (A11). In the Grid panel a set is selected from its row or by a tap on one of its lines or bubbles on the sheet, and the plan highlights its lines with their labels (D305), so a stray set can be found before it is removed.
 
 ### 7.5 Seed import (master/floor workbooks, D30)
 

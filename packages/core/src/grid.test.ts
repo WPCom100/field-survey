@@ -4,6 +4,9 @@ import {
   EMPTY_FEATURES,
   chooseGridSet,
   drawingPosition,
+  frameOf,
+  gridSetAt,
+  gridSetLines,
   gridSummary,
   labelKey,
   labelKind,
@@ -268,5 +271,57 @@ describe('a set with no labels on one axis', () => {
   it('claims nothing', () => {
     const gs: GridSet = { ...SETS[0]!, row_labels: [] };
     expect(drawingPosition([gs], { x: 1100, y: 2200 })).toBeNull();
+  });
+});
+
+describe('selecting a set: its lines and a tap on the sheet (T203)', () => {
+  const dist = (p: { x: number; y: number }, l: { x1: number; y1: number; x2: number; y2: number }) => {
+    const dx = l.x2 - l.x1;
+    const dy = l.y2 - l.y1;
+    const k = Math.max(0, Math.min(1, ((p.x - l.x1) * dx + (p.y - l.y1) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(p.x - (l.x1 + k * dx), p.y - (l.y1 + k * dy));
+  };
+
+  it('draws one line per label, each through its position and reaching its own bubbles, the rotated set too', () => {
+    SETS.forEach((gs) => {
+      const lines = gridSetLines(gs);
+      expect(lines.filter((l) => l.axis === 'col').map((l) => l.label)).toEqual(gs.col_labels.map((l) => l.label));
+      expect(lines.filter((l) => l.axis === 'row').map((l) => l.label)).toEqual(gs.row_labels.map((l) => l.label));
+      for (const l of lines) {
+        const pos = (l.axis === 'col' ? gs.col_labels : gs.row_labels).find((x) => x.label === l.label)!.pos;
+        for (const end of [{ x: l.x1, y: l.y1 }, { x: l.x2, y: l.y2 }]) {
+          const f = frameOf(gs, end);
+          expect(l.axis === 'col' ? f.s : f.t).toBeCloseTo(pos, 6);
+        }
+      }
+      // the line reaches every bubble of its label (none beyond its ends); on the two square sets
+      // the bubble sits on it (the rotated set's bubbles are its rotated text, up to 23 pt aside)
+      for (const b of gs.bubbles ?? []) {
+        const line = lines.find((l) => l.axis === b.axis && l.label === b.label);
+        if (!line) continue;
+        const dx = line.x2 - line.x1;
+        const dy = line.y2 - line.y1;
+        const k = ((b.x - line.x1) * dx + (b.y - line.y1) * dy) / (dx * dx + dy * dy);
+        expect(k).toBeGreaterThanOrEqual(-0.01);
+        expect(k).toBeLessThanOrEqual(1.01);
+        expect(dist(b, line)).toBeLessThan(gs.angle && Math.abs(gs.angle) > 2 ? 25 : 6);
+      }
+    });
+  });
+
+  it('picks the set whose line or bubble is under the tap; nothing off every grid', () => {
+    const b = SETS[2]!.bubbles![0]!;
+    expect(gridSetAt(SETS, b, 10)).toBe(2);
+    const line = gridSetLines(SETS[0]!).find((l) => l.axis === 'col' && l.label === 'D')!;
+    const mid = { x: (line.x1 + line.x2) / 2 + 3, y: (line.y1 + line.y2) / 2 };
+    expect(gridSetAt(SETS, mid, 10)).toBe(0);
+    expect(gridSetAt(SETS, mid, 1)).toBeNull(); // 3 pt off the line, 1 pt tolerance
+    expect(gridSetAt(SETS, { x: -2000, y: -2000 }, 30)).toBeNull();
+    expect(gridSetAt([], mid, 30)).toBeNull();
+  });
+
+  it('has no lines for a set missing an axis or with a degenerate frame', () => {
+    expect(gridSetLines({ ...SETS[0]!, row_labels: [] })).toEqual([]);
+    expect(gridSetLines({ ...SETS[0]!, affine: { a: 1, b: 1, c: 1, d: 1, tx: 0, ty: 0 } })).toEqual([]);
   });
 });
