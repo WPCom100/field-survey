@@ -650,9 +650,9 @@ def build_html(data: FloorData) -> str:
         out.append(f"<h2>Connections ({len(data.connections)})</h2>")
         out.append(
             _table(
-                ["ID", "From", "Cable", "To", "Qty", "Status", "Note"],
-                [r[1:8] for r in data.connections],
-                ["7%", "22%", "6%", "25%", "5%", "12%", "23%"],
+                ["ID", "From", "Fed From", "Cable", "To", "Qty", "Status", "Note"],
+                [r[1:9] for r in data.connections],
+                ["7%", "18%", "11%", "6%", "21%", "5%", "11%", "21%"],
             )
         )
     if "punch" in data.sections:

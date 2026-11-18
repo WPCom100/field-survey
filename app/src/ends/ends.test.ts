@@ -7,7 +7,7 @@ import { loadLevelPlan } from '../plan/data';
 import { DEMO_LEVEL_07_ID, DEMO_LEVEL_ID, ensureDemoCardExtras, ensureDemoJumpExtras, ensureDemoLevel } from '../plan/demo';
 import { setRuleParam } from '@field-survey/rules';
 
-import { setCableTermKit, setConnectionCode, setEndNote, setEndStatus, setEndText } from './actions';
+import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndStatus, setEndText } from './actions';
 import { CONNECTION_PHRASES, loadCableEnds, riserCheck } from './model';
 
 const ME = uuidv7();
@@ -137,27 +137,28 @@ describe('photos on the end editor (T65, D128)', () => {
   });
 });
 
+const CTX = { change_type: 'Master edit', reason: 'test' } as const;
+
+/** A project with a rack on 06M fed 120V from the `120v Power` placeholder (T204, T205). */
+async function withFeed() {
+  const store = await Store.open(new BetterSqliteDriver(), { installId: 'i', search: 'like' });
+  const project = uuidv7();
+  let clock = 1_760_300_000_000;
+  const editor = new Editor(store, { projectId: project, userId: ME, now: () => new Date((clock += 1000)).toISOString() });
+  const level = (await editor.create('level', { project_id: project, level: '06M', floor_order: 1, numbering_group_id: uuidv7(), in_scope: true }, CTX)).id;
+  const rack = (await editor.create('device', { level_id: level, category: 'Equipment Panels', device: 'Equipment Rack 18U', display_id: '06M-01' }, CTX)).id;
+  const p120 = (await editor.create('placeholder', { project_id: project, label: '120v Power', kind: 'power' }, CTX)).id;
+  const cable = uuidv7();
+  const [a, b] = [uuidv7(), uuidv7()];
+  await editor.create('cable', { id: cable, project_id: project, cable: '120V', qty: 1, single_row: true, origin: 'library', end_a_id: a, end_b_id: b }, CTX);
+  await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: rack, level_id: level, from_text: '120v Power', to_text: 'Equipment rack' }, CTX);
+  await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'placeholder', placeholder_id: p120, from_text: '120v Power' }, CTX);
+  const ends = async () => (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cable], orderBy: 'side' })).map((e) => [e.from_text, e.to_text ?? null, e.placeholder_id ?? e.device_id]);
+  const placeholder = async (label: string) => (await store.list<Record<string, unknown>>('placeholder', { where: 'project_id = ? AND label = ?', params: [project, label] }))[0];
+  return { store, editor, project, level, rack, p120, cable, a, b, ends, placeholder };
+}
+
 describe('changing a connection’s code (T204, D300 (4))', () => {
-  const CTX = { change_type: 'Master edit', reason: 'test' } as const;
-
-  async function withFeed() {
-    const store = await Store.open(new BetterSqliteDriver(), { installId: 'i', search: 'like' });
-    const project = uuidv7();
-    let clock = 1_760_300_000_000;
-    const editor = new Editor(store, { projectId: project, userId: ME, now: () => new Date((clock += 1000)).toISOString() });
-    const level = (await editor.create('level', { project_id: project, level: '06M', floor_order: 1, numbering_group_id: uuidv7(), in_scope: true }, CTX)).id;
-    const rack = (await editor.create('device', { level_id: level, category: 'Equipment Panels', device: 'Equipment Rack 18U', display_id: '06M-01' }, CTX)).id;
-    const p120 = (await editor.create('placeholder', { project_id: project, label: '120v Power', kind: 'power' }, CTX)).id;
-    const cable = uuidv7();
-    const [a, b] = [uuidv7(), uuidv7()];
-    await editor.create('cable', { id: cable, project_id: project, cable: '120V', qty: 1, single_row: true, origin: 'library', end_a_id: a, end_b_id: b }, CTX);
-    await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: rack, level_id: level, from_text: '120v Power', to_text: 'Equipment rack' }, CTX);
-    await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'placeholder', placeholder_id: p120, from_text: '120v Power' }, CTX);
-    const ends = async () => (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cable], orderBy: 'side' })).map((e) => [e.from_text, e.to_text ?? null, e.placeholder_id ?? e.device_id]);
-    const placeholder = async (label: string) => (await store.list<Record<string, unknown>>('placeholder', { where: 'project_id = ? AND label = ?', params: [project, label] }))[0];
-    return { store, editor, project, rack, p120, cable, a, ends, placeholder };
-  }
-
   it('a feed changes among the feeds: the texts its old code wrote follow, a typed one stays, the source placeholder moves', async () => {
     const { store, editor, rack, p120, cable, a, ends, placeholder } = await withFeed();
     // the chips: the single-row codes only, so one Connections row stays one
@@ -223,5 +224,56 @@ describe('changing a connection’s code (T204, D300 (4))', () => {
     ]);
     await setConnectionCode(editor, cable, '277V');
     expect((await ends())[0]).toEqual(['277v Power', 'Equipment rack', rack]);
+  });
+});
+
+describe('Fed from on a power feed (T205, D300 (5), D307)', () => {
+  /** Another single-row feed (or load circuit) on `levelId`, from a new device to `placeholderId`. */
+  async function feed(editor: Editor, project: string, levelId: string, placeholderId: string, code: string, fedFrom: string | null) {
+    const device = (await editor.create('device', { level_id: levelId, category: 'NSPS', device: 'P-NSPS-D' }, CTX)).id;
+    const cable = uuidv7();
+    const [a, b] = [uuidv7(), uuidv7()];
+    await editor.create('cable', { id: cable, project_id: project, cable: code, qty: 1, single_row: true, origin: 'library', end_a_id: a, end_b_id: b, fed_from: fedFrom }, CTX);
+    await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: device, level_id: levelId }, CTX);
+    await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'placeholder', placeholder_id: placeholderId }, CTX);
+    return { cable, a };
+  }
+
+  it('shows under the device end, from either end; one op on the cable, trimmed, empty clears', async () => {
+    const { store, editor, cable, a, b } = await withFeed();
+    expect((await loadCableEnds(store, a))!.fedFrom).toEqual({ value: null, applies: true, endId: a, inReview: false, pending: false, chips: [] });
+    expect((await loadCableEnds(store, b))!.fedFrom.endId).toBe(a); // opened from the 120v Power end: still the device end's
+    expect(await setCableFedFrom(editor, cable, '  LP-2A / 14 ')).toMatchObject({ entity_kind: 'cable', entity_id: cable, field: 'fed_from', was: null, now: 'LP-2A / 14', change_type: 'Field survey' });
+    expect(await setCableFedFrom(editor, cable, 'LP-2A / 14')).toBeNull(); // unchanged: nothing written
+    expect((await loadCableEnds(store, a))!.fedFrom).toMatchObject({ value: 'LP-2A / 14', pending: true });
+    // the stored From is untouched: Fed from is its own field (its own export column)
+    expect((await loadCableEnds(store, a))!.ends[0].fromText).toBe('120v Power');
+    expect(await setCableFedFrom(editor, cable, '   ')).toMatchObject({ field: 'fed_from', now: null });
+    expect((await store.get<Record<string, unknown>>('cable', cable))!.fed_from).toBeNull();
+  });
+
+  it('chips: the values on the project\'s other feeds, this level first, then the most used', async () => {
+    const { store, editor, project, level, p120, a } = await withFeed();
+    const l04 = (await editor.create('level', { project_id: project, level: '04', floor_order: 0, numbering_group_id: uuidv7(), in_scope: true }, CTX)).id;
+    await feed(editor, project, l04, p120, '120V', 'LP-4B / 3');
+    await feed(editor, project, l04, p120, '277V', 'LP-4B / 3');
+    await feed(editor, project, l04, p120, '120V', 'HP-4 / 7');
+    await feed(editor, project, level, p120, '120V', 'LP-2A / 16');
+    await feed(editor, project, level, p120, '120V', null);
+    expect((await loadCableEnds(store, a))!.fedFrom.chips).toEqual(['LP-2A / 16', 'LP-4B / 3', 'HP-4 / 7']);
+  });
+
+  it('a panel\'s load circuit to Fixtures carries none, nor does a two-ended run; leaving the feeds clears it, feed to feed keeps it', async () => {
+    const { store, editor, project, level, cable, a } = await withFeed();
+    const fixtures = (await editor.create('placeholder', { project_id: project, label: 'Fixtures', kind: 'fixtures' }, CTX)).id;
+    const load = await feed(editor, project, level, fixtures, '120V', null);
+    expect((await loadCableEnds(store, load.a))!.fedFrom).toMatchObject({ applies: false, value: null });
+    await setCableFedFrom(editor, cable, 'LP-2A / 14');
+    await setConnectionCode(editor, cable, '277V');
+    expect((await store.get<Record<string, unknown>>('cable', cable))!.fed_from).toBe('LP-2A / 14');
+    const ops = await setConnectionCode(editor, cable, 'P');
+    expect(ops.find((o) => o.field === 'fed_from')).toMatchObject({ entity_kind: 'cable', now: null, was: 'LP-2A / 14', change_type: 'Correction' });
+    expect(new Set(ops.map((o) => o.group_id)).size).toBe(1);
+    expect((await loadCableEnds(store, a))!.fedFrom).toMatchObject({ applies: false, value: null });
   });
 });

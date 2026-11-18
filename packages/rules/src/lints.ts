@@ -34,6 +34,7 @@ export const LINT_CHECKS: readonly LintCheck[] = [
   { id: 'type_gone', title: 'Device of a deleted or rejected type', lints: ['lint.type_gone'], hint: 'Restore or reopen the type in the Library, or delete the device and add it again with another type.' },
   { id: 'far_end', title: 'Cable with missing far end', lints: ['lint.far_end'], hint: 'Open the end and pick the far end (a device or a placeholder).' },
   { id: 'end_status', title: 'Cable ends with incompatible statuses', lints: ['lint.end_status'], hint: 'A wire is run or not: survey both ends again and correct one.' },
+  { id: 'fed_from', title: 'Power feed without Fed from', lints: ['lint.fed_from'], hint: 'Open the connection and type where the feed comes from under From: panel and circuit, e.g. LP-2A / 14.' },
   { id: 'riser', title: 'To does not match the riser', lints: ['R2b'], hint: 'The riser governs To: correct To, or keep the guess in the note.' },
   { id: 'neuron_dup', title: 'Duplicate Neuron ID', lints: ['lint.neuron_dup'], hint: 'One of the devices has the wrong Neuron ID: scan it again.' },
   { id: 'ip_dup', title: 'Duplicate IP address', lints: ['lint.ip_dup'], hint: 'One of the devices has the wrong IP address: read it again on the device.' },

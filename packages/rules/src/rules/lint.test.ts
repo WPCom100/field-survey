@@ -21,6 +21,7 @@ import {
   LintDeletedLink,
   LintEndStatus,
   LintFarEnd,
+  LintFedFrom,
   LintIdDup,
   LintIpDup,
   LintLockedDrafts,
@@ -165,6 +166,40 @@ describe('cable lints', () => {
     const bad = b.cable('X', { device: a, display_id: 'C-01', status: 'Not installed' }, { device: c, display_id: 'C-02', status: 'Installed, untested' });
     b.cable('N', { device: a, display_id: 'C-03', status: 'Not installed' }, { device: c, display_id: 'C-04', status: 'Issue' });
     expect(found(b, [LintEndStatus])).toEqual([['lint.end_status', bad.a.id, 'C-01: Not installed here, Installed, untested at the other end (C-02)']]);
+  });
+
+  it('flags a feed surveyed on an iPad with its wire there and no Fed from, on its device end (T205, D307)', () => {
+    const b = new Build();
+    const l = b.level('06M');
+    const nsps = b.device(l, 'NSPS', { display_id: '06M-04' });
+    const rack = b.device(l, 'Equipment rack', { display_id: '06M-05' });
+    const ebdk = b.device(l, 'EBDK', { display_id: '06M-06' });
+    const panel = b.device(l, 'Relay panel', { display_id: '06M-01' });
+    const power = b.placeholder('120v Power', 'power');
+    const power277 = b.placeholder('277v Power', 'power');
+    const fixtures = b.placeholder('Fixtures', 'fixtures');
+    const tapped = { surveyed_at: NOW, surveyed_by_id: 'u1', status_source: 'surveyed' as const };
+    const single = { single_row: true };
+    const empty = b.cable('120V', { device: nsps, display_id: 'C-01', status: 'Installed, untested', ...tapped }, { placeholder: power }, single);
+    const issue = b.cable('277V', { device: rack, display_id: 'C-02', status: 'Issue', ...tapped }, { placeholder: power277 }, single);
+    // filled in: nothing to say
+    b.cable('120V', { device: ebdk, display_id: 'C-03', status: 'Complete', ...tapped }, { placeholder: power }, { ...single, fed_from: 'LP-2A / 14' });
+    // the master's statuses came with the import, not from a tap: not flagged (TP-8 unchanged)
+    b.cable('120V', { device: ebdk, display_id: 'C-04', status: 'Installed, untested', status_source: 'surveyed' }, { placeholder: power }, single);
+    // no wire to read at the panel, or not reached
+    b.cable('120V', { device: nsps, display_id: 'C-05', status: 'Not installed', ...tapped }, { placeholder: power }, single);
+    b.cable('120V', { device: rack, display_id: 'C-06', status: 'No access', ...tapped }, { placeholder: power }, single);
+    // a panel's load circuit to its fixtures is its own output (D221), and not a feed code at all
+    b.cable('120V', { device: panel, display_id: 'C-07', status: 'Installed, untested', ...tapped }, { placeholder: fixtures }, single);
+    b.cable('0-10V', { device: panel, display_id: 'C-08', status: 'Installed, untested', ...tapped }, { placeholder: fixtures }, single);
+    expect(found(b, [LintFedFrom])).toEqual([
+      ['lint.fed_from', empty.a.id, 'C-01: 120V feed has no Fed from'],
+      ['lint.fed_from', issue.a.id, 'C-02: 277V feed has no Fed from'],
+    ]);
+    expect(checkOf('lint.fed_from')).toMatchObject({ id: 'fed_from', title: 'Power feed without Fed from' });
+    // typed in: resolved
+    empty.cable.fed_from = 'LP-2A / 14';
+    expect(found(b, [LintFedFrom]).map((x) => x[2])).toEqual(['C-02: 277V feed has no Fed from']);
   });
 });
 

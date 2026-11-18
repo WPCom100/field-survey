@@ -19,6 +19,7 @@ import { DEVICE_CATEGORIES } from '../lints';
 import type { Rule, RuleContext } from '../rule';
 import type { CableEndRow, DeviceRow, LevelRow, PunchItemRow } from '../snapshot';
 import { ADDRESS_KINDS, ADDRESS_LABEL, deviceCables, parseLibraryAccessories, typeOfDevice, type AddressKind, type LibraryAccessory } from './library';
+import { fedFromEnd, takesFedFrom } from './feeds';
 import { addressItemText, addressItems, addressSubject, floorAddresses } from './r3';
 import { cableOf, compareIds, compareLevels, deviceLabel, endLabel, signal, str, subjectOfDevice, subjectOfEnd } from './shared';
 
@@ -282,6 +283,33 @@ export const LintFarEnd: Rule = {
   },
 };
 
+/** The statuses that say a feed's wire is there to be read at its panel (T205, D307). */
+const FED_STATUSES: readonly (string | null)[] = ['Complete', 'Installed, untested', 'Issue'];
+
+/**
+ * A power feed records where it is fed from (T205, D300 (5), D307): a feed (`takesFedFrom` — a
+ * `<n>V` code, not a panel's load circuit to Fixtures) whose device end was surveyed **on an
+ * iPad** (`surveyed_at`: a status tapped; the seed import's statuses carry none, so the master's
+ * feeds are not flagged) with the wire there, and whose Fed from is empty. Raised on that end
+ * (`fedFromEnd`); no punch item, no fix: a person types it on the connection.
+ */
+export const LintFedFrom: Rule = {
+  id: 'lint.fed_from',
+  title: 'Power feed without Fed from',
+  text: 'A power feed records where it is fed from (D307): a feed (`120V`, `277V`, `208V`; not a panel\'s load circuit to Fixtures) whose device end was surveyed on an iPad as `Complete`, `Installed, untested` or `Issue` and whose Fed from is empty is flagged on that end. No punch item.',
+  run(ctx) {
+    for (const cable of ctx.index.cable.values()) {
+      if (str(cable.fed_from)) continue;
+      const ends = ctx.index.endsByCable.get(cable.id) ?? [];
+      const kinds = ends.map((e) => (e.placeholder_id ? ctx.index.placeholder.get(e.placeholder_id)?.kind : null));
+      if (!takesFedFrom(cable.cable, kinds)) continue;
+      const end = fedFromEnd(ends);
+      if (!end?.device_id || end.surveyed_at == null || !FED_STATUSES.includes(end.status)) continue;
+      ctx.find({ subject: subjectOfEnd(ctx, end), message: `${endLabel(ctx, end)}: ${cable.cable} feed has no Fed from` });
+    }
+  },
+};
+
 const RUN_STATUSES: readonly (string | null)[] = ['Complete', 'Installed, untested'];
 
 export const LintEndStatus: Rule = {
@@ -520,6 +548,7 @@ export const LINT_RULES: readonly Rule[] = [
   LintTypeCategory,
   LintTypeGone,
   LintFarEnd,
+  LintFedFrom,
   LintEndStatus,
   LintNeuronDup,
   LintIpDup,

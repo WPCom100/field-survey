@@ -404,7 +404,10 @@ def _compare_tabs(
             (r[0], r[1]): tuple(v.isoformat() if hasattr(v, "isoformat") else v for v in r)
             for r in data.rows.get(tab, [])
         }
-        old_rows = _rows_by_key(old[tab], tick)
+        # the previous file's cells in this export's column order, by header: a file written
+        # before a column was added (T205's Fed From) still compares cell for cell
+        order = _header_order(old[tab], [c.header for c in _SPECS[tab].columns])
+        old_rows = {k: _reorder(v, order) for k, v in _rows_by_key(old[tab], tick).items()}
         added = [k for k in new_rows if k not in old_rows]
         removed = [k for k in old_rows if k not in new_rows]
         changed = [
@@ -421,9 +424,35 @@ def _compare_tabs(
         }
 
 
+_SPECS = {spec.name: spec for spec in export_xlsx.TABS}
+
+
+def _header_order(ws, headers: list[str]) -> list[int | None]:
+    """Where each of this export's `headers` sits in a previous file's header row (row 3); None
+    for a column that file does not have."""
+    row = next(ws.iter_rows(min_row=3, max_row=3, values_only=True), ())
+    old = {str(h).strip(): i for i, h in enumerate(row) if h is not None}
+    return [old.get(h) for h in headers]
+
+
+def _reorder(values: tuple, order: list[int | None]) -> tuple:
+    return tuple(values[i] if i is not None and i < len(values) else None for i in order)
+
+
+def _cell(v: Any) -> Any:
+    if v == "":
+        return None
+    # a date cell reads back from the file as midnight (`2026-10-01T00:00:00`), the new row's
+    # date as `2026-10-01`
+    if isinstance(v, str) and v.endswith("T00:00:00"):
+        return v[: -len("T00:00:00")]
+    return v
+
+
 def _comparable(row: tuple) -> tuple:
-    # Photo Log pictures are not cells; the other tabs compare whole.
-    return tuple(None if v == "" else v for v in row[:8] if not isinstance(v, bytes))
+    # Photo Log pictures are not cells (the Image column reads None in both files); every
+    # column compares, the T205 Fed From, Note and Date closed included.
+    return tuple(_cell(v) for v in row if not isinstance(v, bytes))
 
 
 # ------------------------------------------------------------- lifecycle

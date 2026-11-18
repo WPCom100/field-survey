@@ -53,6 +53,16 @@ export function setCableTermKit(editor: Editor, cableId: string, value: boolean 
   return editor.setField('cable', cableId, 'term_kit', value, FIELD_SURVEY);
 }
 
+/**
+ * Where a power feed is fed from (T205, D300 (5), D307): the cable's `fed_from`, typed on survey as
+ * the surveyor reads it (`LP-2A / 14`). Trimmed; empty clears it. One op, or none if unchanged;
+ * `lint.fed_from` follows on the next rules run.
+ */
+export function setCableFedFrom(editor: Editor, cableId: string, text: string): Promise<Op | null> {
+  const t = text.trim();
+  return editor.setField('cable', cableId, 'fed_from', t === '' ? null : t, FIELD_SURVEY);
+}
+
 type Row = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
 
@@ -62,7 +72,9 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !=
  * (`refillEndTexts`: the project's Rule defaults, the draft accept's `<word> to <far end>` To)
  * becomes what the new code generates; a text a person typed is kept (D32). A far end on the old
  * code's placeholder moves to the new code's, made in the project when it has none yet. Among the
- * codes of the cable's row kind only (`connectionCodeChoices`). One `Correction` group.
+ * codes of the cable's row kind only (`connectionCodeChoices`). A change to a code that is not a
+ * feed clears the cable's Fed from (T205, D307), which only a feed carries; feed to feed keeps it.
+ * One `Correction` group.
  */
 export async function setConnectionCode(editor: Editor, cableId: string, code: string): Promise<Op[]> {
   const store = editor.store;
@@ -110,6 +122,7 @@ export async function setConnectionCode(editor: Editor, cableId: string, code: s
   }
   return editor.group({ change_type: 'Correction', reason: `Cable code ${was ?? '?'} → ${code}` }, async (g) => {
     await g.setField('cable', cableId, 'cable', code);
+    if (str(cable.fed_from) && !isFeedCode(code)) await g.setField('cable', cableId, 'fed_from', null);
     if (!r || !near) return;
     const nearFields: Row = {};
     if (r.changed.includes('from')) nearFields.from_text = r.from;

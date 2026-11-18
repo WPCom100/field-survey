@@ -221,6 +221,8 @@ class Cable(Id, Synced, Base):
     endpoint_confirmed: Mapped[bool] = mapped_column(default=False, server_default="false")
     # Takes termination kits over the code's R4b.kit rule parameter; null = the code's (D213).
     term_kit: Mapped[bool | None]
+    # Where a power feed is fed from, typed on survey (`LP-2A / 14`); null until then (T205, D307).
+    fed_from: Mapped[str | None]
 
 
 class CableEnd(Id, Synced, Base):

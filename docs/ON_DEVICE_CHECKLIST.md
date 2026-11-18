@@ -963,6 +963,21 @@ Decision D305 (Claude's reading of D300 (2), T203): the thing you select is a gr
 
 Decision D306 (Claude's readings of D300 (3), (4), T204): a feed is any code written `<n>V` (never 0-10V) and reads From its source `<n>v Power` To the device, the device's own name where no role entry names a To; a draft's code change turns the draft round between a feed and another run and moves or clears the code's placeholder unless you picked it; a connection's code changes only among codes of its row kind (single-row with single-row), refilling only what the old code generated; `R2g.to_120v` keeps its key for every feed code; existing drafts are not corrected (D302). → Approve / change:
 
+## T205 — "Fed from" on a power feed  ·  Needs: no new build (it ships with M6e's JS update and server deploy, T212; the server adds the column on deploy, migration 0022)
+
+**Why it matters:** your note "include a panel fed from location in the connection to be entered in on survey", with your answers at T205's start: its own export column, a lint when it's left empty, one free-text field. The EC and GC see which panel and circuit feeds each NSPS, rack and EBDK.
+
+**Before you start: update every iPad first.** The update adds a column to the iPad's database. An iPad still on the old JS stops receiving other people's edits from the first Fed from anyone types (its own edits still go up), until it takes the update: launch it twice. Nothing is lost; it catches up once updated. So launch every team iPad twice before anyone types a Fed from.
+
+- [ ] **The box.** On a device fed 120V (an NSPS, the rack, an EBDK), open its 120V connection: under this end's **From** (`120v Power`) there is a **Fed from** box, hint "Panel / circuit, e.g. LP-2A / 14". Type `LP-2A / 14`, tap Done, close the connection and open it again: it is still there, and the From still reads `120v Power`. → saw:
+- [ ] **Chips.** Open another feed on the same floor: under its empty Fed from, a chip `LP-2A / 14` (the values already typed on this project's feeds, this floor's first). Tap it: the box reads `LP-2A / 14` (the chip replaces, it does not append); change the circuit to `LP-2A / 16`, Done. Is a chip of the earlier values useful, or would you rather type every time? → saw:
+- [ ] **Where it is not.** An X, network or Unison connection, a 0-10V run, and a relay panel's 120V load circuit to `Fixtures` show no Fed from box. → saw:
+- [ ] **Code changes.** On the feed with `LP-2A / 14`, tap Cable code 277V: Fed from stays. Tap P: the box goes, and tapping 120V again shows it empty (a panic run has no Fed from, so the code change clears it). → saw:
+- [ ] **The lint.** On a feed with no Fed from, tap the end's status `Installed, untested`. Lint (sidebar) lists **Power feed without Fed from** with `C-xx: 120V feed has no Fed from`. Type a Fed from: the finding resolves. Set another feed `Not installed` or `No access`: no finding (no wire to read at a panel, or not reached). A copy of the master shows none for its imported feeds until someone taps a status on them. → saw:
+- [ ] **The export.** Export the workbook and open it in Excel: Connections has a **Fed From** column right after From, with `LP-2A / 16` on that feed's row and empty elsewhere; the Status dropdown and its colours still work (column H now). The floor PDF's Connections table shows the same Fed From column. Should the column sit there, or elsewhere (e.g. after To)? → saw:
+
+Decision D307 (your three answers, plus Claude's readings): a feed carries a Fed from unless it is a panel's load circuit to Fixtures; its chips are the values already on the project's feeds and replace the text; a code change away from the feeds clears it; the lint counts only an end surveyed on an iPad as `Complete`, `Installed, untested` or `Issue`. The seed import does not read a Fed From column yet (T213). → Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

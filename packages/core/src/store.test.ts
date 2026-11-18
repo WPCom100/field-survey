@@ -442,3 +442,37 @@ describe('a second create of an existing row (deterministic ids, D169)', () => {
     expect((await store.get('proposal', other))!.version).toBe(1);
   });
 });
+
+describe('cable.fed_from (T205, D307)', () => {
+  async function newFeed(): Promise<string> {
+    const id = uuidv7();
+    await store.apply(op({ entity_kind: 'cable', entity_id: id, kind: 'create', payload: { project_id: PROJECT, cable: '120V', single_row: true, origin: 'library' } }));
+    return id;
+  }
+
+  it('is one set op on the cable: null until surveyed, then the text, its own field head', async () => {
+    const id = await newFeed();
+    expect((await store.get('cable', id))!.fed_from).toBeNull();
+    const head0 = await store.fieldHead(id, 'fed_from');
+    expect(head0).toBeNull(); // not in the create's payload: no head yet
+    const set = op({ entity_kind: 'cable', entity_id: id, kind: 'set', field: 'fed_from', was: null, now: 'LP-2A / 14', base_op_id: head0 });
+    await store.apply(set);
+    expect(await store.get('cable', id)).toMatchObject({ fed_from: 'LP-2A / 14', cable: '120V', version: 2 });
+    expect(await store.fieldHead(id, 'fed_from')).toBe(set.op_id);
+    expect(await store.getOp(set.op_id)).toMatchObject({ field: 'fed_from', was: null, now: 'LP-2A / 14', state: 'pending' });
+  });
+
+  it('conflicts per field like any other: a pulled Fed from collides with ours, a pulled code does not', async () => {
+    const id = await newFeed();
+    const mine = op({ entity_kind: 'cable', entity_id: id, kind: 'set', field: 'fed_from', was: null, now: 'LP-2A / 14', base_op_id: null });
+    await store.apply(mine);
+    // another surveyor changed the code on another iPad: another field, no collision
+    const code = remote({ entity_kind: 'cable', entity_id: id, kind: 'set', field: 'cable', was: '120V', now: '277V', base_op_id: await store.fieldHead(id, 'cable') }, 30);
+    expect(await store.applyRemote(code)).toEqual({ outcome: 'applied', collided_pending: [] });
+    expect(await store.get('cable', id)).toMatchObject({ cable: '277V', fed_from: 'LP-2A / 14' });
+    // … and typed another Fed from first: that collides with ours, the first-arrived value is official
+    const theirs = remote({ entity_kind: 'cable', entity_id: id, kind: 'set', field: 'fed_from', was: null, now: 'LP-4B / 3', base_op_id: null }, 31);
+    expect(await store.applyRemote(theirs)).toEqual({ outcome: 'applied', collided_pending: [mine.op_id] });
+    expect((await store.get('cable', id))!.fed_from).toBe('LP-4B / 3');
+  });
+});

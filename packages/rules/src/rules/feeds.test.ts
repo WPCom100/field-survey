@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_PARAMS, RuleParams, type RuleParamRow } from '../params';
-import { codePlaceholder, codeTexts, feedSource, isFeedCode, isSingleRowCode, refillEndTexts } from './feeds';
+import { codePlaceholder, codeTexts, fedFromEnd, feedSource, isFeedCode, isSingleRowCode, refillEndTexts, takesFedFrom } from './feeds';
 import { fillLibraryCable } from './library';
 
 /** A project's accepted rows over the defaults (its own nomenclature in Rule defaults). */
@@ -75,5 +75,29 @@ describe('power feeds: one notion of a voltage feed (T204, D300 (3), (4))', () =
     expect(codeTexts(DEFAULT_PARAMS, '277V', 'other', 'Gateway')).toEqual({ from: '277v Power', to: 'Gateway', far: '277v Power' });
     expect(codeTexts(DEFAULT_PARAMS, '0-10V', 'relay_panel', 'CT06LCPA')).toEqual({ from: 'CT06LCPA', to: 'Fixtures', far: 'Fixtures' });
     expect(codeTexts(DEFAULT_PARAMS, 'X', 'relay_panel', 'CT06LCPA')).toEqual({ from: 'CT06LCPA', to: null, far: null });
+  });
+});
+
+describe('Fed from on a power feed (T205, D307)', () => {
+  it('a feed carries it unless it is a panel\'s load circuit to its fixtures (D221); no other code does', () => {
+    expect(takesFedFrom('120V', ['power'])).toBe(true);
+    expect(takesFedFrom('277V')).toBe(true);
+    expect(takesFedFrom('208V', [null, 'custom'])).toBe(true);
+    expect(takesFedFrom('120V', ['fixtures'])).toBe(false);
+    expect(takesFedFrom('120V', ['fixture_run'])).toBe(false);
+    expect(['0-10V', 'P', 'X', null].map((c) => takesFedFrom(c, ['power']))).toEqual([false, false, false, false]);
+  });
+
+  it('is read at the device end, side A first, else side A', () => {
+    const a = { side: 'A', device_id: 'd1' };
+    const b = { side: 'B', device_id: null };
+    expect(fedFromEnd([b, a])).toBe(a);
+    const turned = { side: 'A', device_id: null };
+    const dev = { side: 'B', device_id: 'd2' };
+    expect(fedFromEnd([turned, dev])).toBe(dev);
+    const both = [{ side: 'B', device_id: 'd3' }, { side: 'A', device_id: 'd4' }];
+    expect(fedFromEnd(both)).toBe(both[1]);
+    expect(fedFromEnd([b, turned])).toBe(turned);
+    expect(fedFromEnd([])).toBeNull();
   });
 });

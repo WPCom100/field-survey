@@ -33,6 +33,37 @@ export function feedSource(code: string): string | null {
   return m ? `${m[1]}v Power` : null;
 }
 
+/** The placeholder kinds a panel's load circuit ends on (D221: From the panel To `Fixtures`). */
+const LOAD_KINDS: ReadonlySet<string> = new Set(['fixtures', 'fixture_run']);
+
+/**
+ * Does the cable carry "Fed from" (T205, D300 (5), D307)? A feed code whose run is not a panel's
+ * load circuit: a run with an end on a `fixtures` / `fixture_run` placeholder is the panel's own
+ * output to its fixtures (D221), fed from nowhere a surveyor reads. `placeholderKinds` are the
+ * kinds of the cable's placeholder ends.
+ */
+export function takesFedFrom(code: string | null | undefined, placeholderKinds: Iterable<string | null | undefined> = []): boolean {
+  if (!isFeedCode(code)) return false;
+  for (const k of placeholderKinds) if (k && LOAD_KINDS.has(k)) return false;
+  return true;
+}
+
+/**
+ * The end a feed's Fed from is read at (T205): its device end (side A first when both are
+ * devices), else side A. The editor shows the field under that end's From; `lint.fed_from` is
+ * raised on it.
+ */
+export function fedFromEnd<E extends { side: string; device_id?: unknown }>(ends: readonly E[]): E | null {
+  const live = ends.filter(Boolean);
+  return (
+    live.find((e) => e.side === 'A' && !!e.device_id) ??
+    live.find((e) => !!e.device_id) ??
+    live.find((e) => e.side === 'A') ??
+    live[0] ??
+    null
+  );
+}
+
 /** The codes whose cable is one Connections row (PLAN §6 R2): `P`, `0-10V` and every feed. */
 export function isSingleRowCode(code: string | null | undefined): boolean {
   return code === 'P' || code === '0-10V' || isFeedCode(code);

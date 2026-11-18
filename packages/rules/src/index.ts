@@ -146,6 +146,8 @@ export {
   isFeedCode,
   feedSource,
   isSingleRowCode,
+  takesFedFrom,
+  fedFromEnd,
   codePlaceholder,
   codePlaceholderLabels,
   feedTo,

@@ -1,7 +1,8 @@
 /**
  * Connection end editor (T22, Phase 3 §4.5) in the plan's side panel: the cable with both ends
  * stacked — the end it was opened on first — each with status buttons, note (with phrase chips),
- * From / To text (D32) and who surveyed it; the riser label check; "Jump to" the far end's device
+ * From / To text (D32) and who surveyed it, a power feed's Fed from under its device end's From
+ * (T205, D307); the riser label check; "Jump to" the far end's device
  * (on this level: select it; on another: open that level's plan with the pin lit). Every tap is
  * one op (D45), `Field survey` (D96). Each end shows the photos linked to it (D128, T65); its
  * 📷 Photo preselects that end in the caption sheet. ⋯ → Delete… removes the cable with both ends
@@ -21,7 +22,7 @@ import { pinStyleFor } from '../plan/pins';
 import { useReload } from '../sync/useReload';
 import { Btn, Chip, FormActions, PanelHeader, color, fieldStyles, font, hit, hitSlopTo, radius, space, tabular, tinted } from '../ui';
 import { PlaceholderPicker } from '../vocab/PlaceholderPicker';
-import { setCableTermKit, setConnectionCode, setEndNote, setEndPlaceholder, setEndStatus, setEndText } from './actions';
+import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndPlaceholder, setEndStatus, setEndText } from './actions';
 import { CABLE_NAME, loadCableEnds, type CableView, type EndView } from './model';
 
 const CHIPS_SHOWN = 4;
@@ -322,6 +323,7 @@ function EndSection(props: {
   onOpenPhoto?: EndEditorProps['onOpenPhoto'];
 }) {
   const { end, view, run } = props;
+  const fed = view.fedFrom;
   const ep = end.endpoint;
   // a draft's end is surveyed once its device is placed (D235; R5: far-end items wait)
   const readOnly = props.readOnly || end.deleted || ep.kind === 'draft';
@@ -410,6 +412,21 @@ function EndSection(props: {
         </>
       ) : null}
       <TextField label="From" value={end.fromText} marks={marks('from_text')} review={review('from_text')} readOnly={readOnly} onCommit={(t) => run((e) => setEndText(e, end.id, 'from_text', t))} />
+      {fed.endId === end.id && (fed.applies || fed.value) ? (
+        // T205 (D307): where the feed is fed from, a cable field shown under its device end's From
+        <TextField
+          label="Fed from"
+          placeholder="Panel / circuit, e.g. LP-2A / 14"
+          value={fed.value}
+          marks={[fed.inReview ? 'in review' : null, fed.pending ? '↑' : null].filter(Boolean).join(' ')}
+          review={fed.inReview}
+          readOnly={readOnly}
+          testID={`end.${props.side}.fedFrom`}
+          phrases={fed.chips}
+          chipsReplace
+          onCommit={(t) => run((e) => setCableFedFrom(e, view.id, t))}
+        />
+      ) : null}
       <TextField label="To" value={end.toText} marks={marks('to_text')} review={review('to_text')} readOnly={readOnly} onCommit={(t) => run((e) => setEndText(e, end.id, 'to_text', t))} />
       <View style={styles.rowWrap}>
         {end.jump && canJump ? (
@@ -449,6 +466,10 @@ function TextField(props: {
   readOnly: boolean;
   multiline?: boolean;
   phrases?: readonly string[];
+  /** A chip replaces the text instead of appending to it (Fed from: one value, T205). */
+  chipsReplace?: boolean;
+  /** The empty box's hint; the label by default. */
+  placeholder?: string;
   onCommit: (text: string) => void;
   /** The box's `testID`; its chips are `<testID>.chip.<phrase>`. */
   testID?: string;
@@ -492,7 +513,7 @@ function TextField(props: {
           focused.current = false;
           commit(typed.current);
         }}
-        placeholder={props.label}
+        placeholder={props.placeholder ?? props.label}
         placeholderTextColor={color.text3}
         multiline={props.multiline}
         submitBehavior="blurAndSubmit"
@@ -509,7 +530,7 @@ function TextField(props: {
               style={styles.phrase}
               testID={props.testID ? `${props.testID}.chip.${p}` : undefined}
               onPress={() => {
-                const next = appendPhrase(typed.current, p);
+                const next = props.chipsReplace ? p : appendPhrase(typed.current, p);
                 edit(next);
                 commit(next);
               }}

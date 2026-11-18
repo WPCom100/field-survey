@@ -59,6 +59,7 @@ EXPECTED_DOCUMENTED = {
     "Source parenthetical": 3,  # `Connections C-06 (fiber to Level 01)` on three parts
     "allow: 03-01 names photo 2, photo 2 names 03-02": 1,
     "allow: Qty per cable, the master left one end blank": 1,
+    "D307": 1,  # the Connections Fed From column (T205); the master's feeds have no value in it
 }
 
 
@@ -197,6 +198,100 @@ def test_the_compare_reads_the_previous_workbook_read_only(
     assert read_only["tabs"]["Punch List"]["removed"] == 1
     assert read_only["tabs"]["Punch List"]["changed"] >= 1
     assert read_only["tabs"]["Photo Log"]["rows"] > 0
+
+
+@needs_fixture
+def test_fed_from_has_its_own_column_beside_from(session, store, factory, client, tmp_path):
+    """T205 (D307): a feed's Fed from is written in the Connections **Fed From** column beside
+    From; the stored From is written as it stands; the Status validation and fills move one
+    column right; TP-4 documents the column and each filled cell (D307), nothing else; a second
+    export compares the two files by header (the Fed From change is the one changed row)."""
+    project_id, _ = import_file(session, store, factory, FIXTURE)
+    first = run_export_via_api(client, factory, store, project_id)
+    feed = session.scalars(
+        select(Cable)
+        .where(Cable.project_id == project_id, Cable.cable == "120V", Cable.deleted_at.is_(None))
+        .order_by(Cable.id)
+    ).first()
+    assert feed is not None and feed.single_row, "the master has 120V feeds"
+    end = session.scalars(
+        select(CableEnd).where(CableEnd.cable_id == feed.id, CableEnd.display_id.is_not(None))
+    ).one()
+    level = session.get(Level, end.level_id)
+    # a direct table write stands in for the synced op
+    session.execute(update(Cable).where(Cable.id == feed.id).values(fed_from="LP-2A / 14"))
+    session.commit()
+
+    got = run_export_via_api(client, factory, store, project_id)
+    data = store.read(object_key(got["blob"]))
+    ws = openpyxl.load_workbook(io.BytesIO(data))["Connections"]
+    headers = [c.value for c in ws[3]]
+    assert headers == [
+        "Level", "ID", "From", "Fed From", "Cable", "To", "Qty", "Status", "Note", "Floor Order"
+    ]  # fmt: skip
+    rows = {(r[0].value, r[1].value): [c.value for c in r] for r in ws.iter_rows(min_row=4)}
+    row = rows[(level.level, end.display_id)]
+    excel_row = next(
+        r[0].row
+        for r in ws.iter_rows(min_row=4)
+        if (r[0].value, r[1].value) == (level.level, end.display_id)
+    )
+    assert row[2] == end.from_text and row[3] == "LP-2A / 14" and row[4] == "120V"
+    assert sum(1 for r in rows.values() if r[3]) == 1
+    assert [str(dv.sqref) for dv in ws.data_validations.dataValidation] == ["H4:H2000"]
+    assert {str(rng.sqref) for rng in ws.conditional_formatting} == {"H4:H2000"}
+    assert ws.tables["Connections"].ref.startswith("A3:J")
+
+    out = tmp_path / "fed_from.xlsx"
+    out.write_bytes(data)
+    result = xlsx_diff.diff(FIXTURE, out, allow=ALLOW)
+    assert result.unexpected() == [], result.report()
+    assert result.documented()["D307"] == 2, result.report()  # the column, and its one value
+    assert {d.where for d in result.differences if d.reason == "D307"} == {"D", f"D{excel_row}"}
+
+    # the change summary lines the previous file up by header: only that row changed
+    ds = got["diff_summary"]
+    assert ds["previous"] == first["id"]
+    assert ds["tabs"]["Connections"]["changed"] == 1
+    assert ds["tabs"]["Connections"]["examples"] == [f"{level.level} {end.display_id}"]
+    assert all(t["changed"] == 0 for k, t in ds["tabs"].items() if k != "Connections")
+
+
+def test_the_change_summary_lines_up_an_older_file_by_header():
+    """An export written before T205 has no Fed From column: its cells are read by header, so an
+    unchanged row compares equal and a new value is one changed row."""
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf)
+    ws = wb.add_worksheet("Connections")
+    old = ["Level", "ID", "From", "Cable", "To", "Qty", "Status", "Note", "Floor Order"]
+    for c, h in enumerate(old):
+        ws.write(2, c, h)
+    for c, v in enumerate(["06M", "C-01", "120v Power", "120V", "Equipment rack", 1, "Issue"]):
+        ws.write(3, c, v)
+    for c, v in enumerate(["06M", "C-02", "120v Power", "120V", "P-NSPS-D Power Supply", 1]):
+        ws.write(4, c, v)
+    ws.write(3, 8, 7)
+    ws.write(4, 8, 7)
+    wb.close()
+    previous = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), read_only=True)
+    data = export_xlsx.ExportData(
+        project_name="p", title="t", disclaimer="", levels=["06M"], surveyed=[]
+    )
+    data.stats = {"tabs": ["Connections"]}
+    nsps = "P-NSPS-D Power Supply"
+    data.rows["Connections"] = [
+        ["06M", "C-01", "120v Power", None, "120V", "Equipment rack", 1, "Issue", None, 7],
+        ["06M", "C-02", "120v Power", "LP-2A / 14", "120V", nsps, 1, None, None, 7],
+    ]
+    out: dict = {"tabs": {}}
+    exports._compare_tabs(previous, data, out, export_xlsx.no_progress)
+    assert out["tabs"]["Connections"] == {
+        "rows": 2,
+        "added": 0,
+        "removed": 0,
+        "changed": 1,
+        "examples": ["06M C-02"],
+    }
 
 
 def test_tp5_precheck_catches_repair_causes(tmp_path):
@@ -355,12 +450,13 @@ def test_far_end_waiting_for_its_draft_exports_unsurveyed_with_its_to(
 
     got = run_export_via_api(client, factory, store, project_id)
     ws = openpyxl.load_workbook(io.BytesIO(store.read(object_key(got["blob"]))))["Connections"]
-    rows = [[c.value for c in r[:8]] for r in ws.iter_rows(min_row=4) if r[1].value]
+    rows = [[c.value for c in r[:9]] for r in ws.iter_rows(min_row=4) if r[1].value]
     assert rows == [
         [
             "06",
             "C-01",
             "CT06LCPA",
+            None,  # Fed From (T205): a network run carries none
             "N",
             "Network to Level 06M Equipment rack",
             1,
@@ -371,6 +467,7 @@ def test_far_end_waiting_for_its_draft_exports_unsurveyed_with_its_to(
             "06M",
             "C-02",
             "Equipment rack",
+            None,
             "N",
             "Network to Level 06 CT06LCPA",
             1,

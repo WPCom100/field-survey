@@ -255,6 +255,8 @@ export const ENTITIES = {
       endpoint_confirmed: b({ notNull: true, default: 0 }),
       // Takes termination kits, over the code's `R4b.kit` rule parameter; null = the code's (T103, D213).
       term_kit: b(),
+      // Where a power feed is fed from, typed on survey (`LP-2A / 14`); null until surveyed (T205, D307).
+      fed_from: t(),
     },
     [['project_id']],
   ),

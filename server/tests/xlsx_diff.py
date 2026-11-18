@@ -20,6 +20,7 @@ Every difference is listed; the ones the export is *meant* to produce are tagged
 | photo list spacing | `12,13` in the master, `12, 13` in the export |
 | device ID range | `01-S8 to 01-S12` in the master, the IDs listed in the export |
 | Source parenthetical | master `Connections C-06 (fiber to Level 01)`, export `Connections C-06` |
+| D307 | Connections **Fed From** (T205): the column, each filled cell; columns match by header |
 | allow | a cell the caller lists in `allow` = {(tab, header, (Level, ID or #)): reason} |
 """
 
@@ -43,6 +44,8 @@ from openpyxl.utils import get_column_letter
 DATA_TABS = ("Devices", "Connections", "Punch List", "Missing Parts", "Photo Log")
 BUS_LABEL = "Stations & Sensors"
 UNSURVEYED = "Unsurveyed"
+# Columns the export adds to a master tab, by header, with the decision that documents them.
+EXPORT_ONLY_COLUMNS: dict[str, dict[str, str]] = {"Connections": {"Fed From": "D307"}}
 EMU_PER_PX = 9525
 BOX_TOLERANCE_PX = 8
 NS = {
@@ -330,6 +333,34 @@ def _expand_range(text: str) -> str:
     return ", ".join(out)
 
 
+def _column_map(mw, ew, tab: str, ncols: int) -> tuple[dict[int, int], list[tuple[int, str]]]:
+    """Master column → export column for a data tab, matched by header (row 3) once the export's
+    documented extra columns (`EXPORT_ONLY_COLUMNS`) are set aside, and those extras as
+    (export column, header). Identity when the headers do not line up that way, so a real
+    difference still shows as one."""
+    extras_wanted = EXPORT_ONLY_COLUMNS.get(tab, {})
+    e_ncols = len(next(iter(ew.tables.values())).tableColumns) if ew.tables else ew.max_column
+    e_headers = [(c, _value(ew.cell(3, c).value)) for c in range(1, e_ncols + 1)]
+    extras = [(c, h) for c, h in e_headers if h in extras_wanted]
+    rest = [c for c, h in e_headers if h not in extras_wanted]
+    m_headers = [_value(mw.cell(3, c).value) for c in range(1, ncols + 1)]
+    if not extras or len(rest) != ncols or [_value(ew.cell(3, c).value) for c in rest] != m_headers:
+        return {c: c for c in range(1, ncols + 1)}, []
+    return dict(zip(range(1, ncols + 1), rest, strict=True)), extras
+
+
+def _to_master_cols(text: str, inverse: dict[int, int]) -> str:
+    """A range or sqref in export columns rewritten in master columns (`H4:H2000` → `G4:G2000`)."""
+    if not inverse:
+        return text
+
+    def sub(m: re.Match) -> str:
+        c = openpyxl.utils.column_index_from_string(m.group(1))
+        return f"{get_column_letter(inverse.get(c, c))}{m.group(2)}"
+
+    return re.sub(r"\b([A-Z]{1,3})(\d+)\b", sub, text)
+
+
 def classify(tab: str, header: str | None, key: tuple, a: Any, b: Any, allow: dict) -> str | None:
     """The documented reason for a value difference, or None."""
     if (tab, header, key) in allow:
@@ -395,6 +426,20 @@ def diff(
         else:
             ncols = max(mw.max_column, ew.max_column)
             headers = {}
+        colmap, extras = (
+            _column_map(mw, ew, tab, ncols)
+            if is_data
+            else ({c: c for c in range(1, ncols + 1)}, [])
+        )
+        # export column → master column, for the export's ranges (tables, validations, formats)
+        inverse = {e_: m_ for m_, e_ in colmap.items()} if extras else {}
+        for c, header in extras:
+            reason = EXPORT_ONLY_COLUMNS[tab][header]
+            add(get_column_letter(c), "column", None, header, reason)
+            for r in range(4, ew.max_row + 1):
+                v = _value(ew.cell(r, c).value)
+                if v is not None:
+                    add(f"{get_column_letter(c)}{r}", "value", None, v, reason)
         nrows = max(mw.max_row, ew.max_row)
         if is_data and mw.max_row != ew.max_row:
             add("rows", "data rows", mw.max_row - 3, ew.max_row - 3)
@@ -407,7 +452,7 @@ def diff(
                 else ()
             )
             for c in range(1, ncols + 1):
-                mc, ec = mw.cell(r, c), ew.cell(r, c)
+                mc, ec = mw.cell(r, c), ew.cell(r, colmap.get(c, c))
                 a, b = _value(mc.value), _value(ec.value)
                 where = f"{get_column_letter(c)}{r}"
                 header = headers.get(c) if is_data and r > 3 else None
@@ -418,16 +463,17 @@ def diff(
                     add(where, "style", _style(mc), _style(ec))
 
         # widths, freeze, merged, print
-        mwid, ewid = _widths(mw, ncols), _widths(ew, ncols)
+        mwid, ewid = _widths(mw, ncols), _widths(ew, max(colmap.values(), default=ncols))
         for c in range(1, ncols + 1):
-            if mwid[c] is not None and mwid[c] != ewid[c]:
-                add(get_column_letter(c), "width", mwid[c], ewid[c])
+            if mwid[c] is not None and mwid[c] != ewid[colmap.get(c, c)]:
+                add(get_column_letter(c), "width", mwid[c], ewid[colmap.get(c, c)])
         mp, ep = mw.sheet_view.pane, ew.sheet_view.pane
         mf = (mp.xSplit, mp.ySplit) if mp is not None else None
         ef = (ep.xSplit, ep.ySplit) if ep is not None else None
         if mf != ef:
             add("pane", "freeze", mf, ef)
-        mm, em = sorted(map(str, mw.merged_cells.ranges)), sorted(map(str, ew.merged_cells.ranges))
+        mm = sorted(map(str, mw.merged_cells.ranges))
+        em = sorted(_to_master_cols(str(x), inverse) for x in ew.merged_cells.ranges)
         if mm != em:
             add("merged", "merged", mm, em)
         for name, mv, ev in (
@@ -449,7 +495,18 @@ def diff(
                 add("page", name, mv, ev)
 
         # tables
-        def tables(ws):
+        def tables(ws, cols: dict[int, int] | None = None, drop: tuple[str, ...] = ()):
+            # the export's ref in master columns, its documented extra columns left out
+            def ref(rng: str | None) -> str | None:
+                if not rng or not cols:
+                    return rng
+                lo, _, hi = rng.partition(":")
+                hi_c = re.match(r"[A-Z]+", hi)
+                if not hi_c:
+                    return rng
+                n = openpyxl.utils.column_index_from_string(hi_c.group(0)) - len(drop)
+                return f"{lo}:{get_column_letter(n)}{hi[hi_c.end() :]}"
+
             out = []
             for t in ws.tables.values():
                 si = t.tableStyleInfo
@@ -457,26 +514,27 @@ def diff(
                     (
                         t.name,
                         t.displayName,
-                        t.ref,
+                        ref(t.ref),
                         si.name if si else None,
                         bool(si.showRowStripes) if si else None,
                         bool(si.showColumnStripes) if si else None,
                         bool(si.showFirstColumn) if si else None,
                         bool(si.showLastColumn) if si else None,
-                        t.autoFilter.ref if t.autoFilter else None,
-                        tuple(c.name for c in t.tableColumns),
+                        ref(t.autoFilter.ref) if t.autoFilter else None,
+                        tuple(c.name for c in t.tableColumns if c.name not in drop),
                     )
                 )
             return sorted(out)
 
-        if tables(mw) != tables(ew):
-            add("tables", "tables", tables(mw), tables(ew))
+        e_tables = tables(ew, inverse, tuple(h for _, h in extras))
+        if tables(mw) != e_tables:
+            add("tables", "tables", tables(mw), e_tables)
 
         # validations
-        def validations(ws):
+        def validations(ws, inv: dict[int, int] | None = None):
             return sorted(
                 (
-                    str(dv.sqref),
+                    _to_master_cols(str(dv.sqref), inv or {}),
                     (dv.formula1 or "").lstrip(
                         "="
                     ),  # openpyxl keeps a leading '=', XlsxWriter drops it
@@ -489,11 +547,11 @@ def diff(
                 for dv in ws.data_validations.dataValidation
             )
 
-        if validations(mw) != validations(ew):
-            add("validations", "validations", validations(mw), validations(ew))
+        if validations(mw) != validations(ew, inverse):
+            add("validations", "validations", validations(mw), validations(ew, inverse))
 
         # conditional formats
-        def cfs(ws):
+        def cfs(ws, inv: dict[int, int] | None = None):
             out = []
             for rng, rules in ws.conditional_formatting._cf_rules.items():
                 for rule in rules:
@@ -502,12 +560,18 @@ def diff(
                     if d is not None and d.fill is not None:
                         fill = _rgb(d.fill.bgColor) or _rgb(d.fill.fgColor)
                     out.append(
-                        (str(rng.sqref), rule.type, rule.operator, tuple(rule.formula or ()), fill)
+                        (
+                            _to_master_cols(str(rng.sqref), inv or {}),
+                            rule.type,
+                            rule.operator,
+                            tuple(rule.formula or ()),
+                            fill,
+                        )
                     )
             return sorted(out)
 
-        if cfs(mw) != cfs(ew):
-            add("conditional", "conditional formats", cfs(mw), cfs(ew))
+        if cfs(mw) != cfs(ew, inverse):
+            add("conditional", "conditional formats", cfs(mw), cfs(ew, inverse))
 
         # charts
         mc_, ec_ = [_chart_shape(c) for c in mw._charts], [_chart_shape(c) for c in ew._charts]

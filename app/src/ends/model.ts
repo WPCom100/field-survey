@@ -6,7 +6,7 @@
  */
 
 import { displayNumber, reviewFields, riserCheck, type RiserCheck, type Store } from '@field-survey/core';
-import { cableCodes, isSingleRowCode, loadRuleParams } from '@field-survey/rules';
+import { cableCodes, fedFromEnd, isSingleRowCode, loadRuleParams, takesFedFrom } from '@field-survey/rules';
 
 import { draftEndLabel, loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import type { CardPhoto, JumpTarget } from '../card/model';
@@ -102,11 +102,27 @@ export type CableView = {
   termKit: { own: boolean | null; code: boolean; takes: boolean };
   /** The codes this connection may change to (T204, `connectionCodeChoices`): the project's codes of its row kind. */
   codeChoices: string[];
+  /**
+   * Fed from (T205, D300 (5), D307): where a power feed is fed from, typed on survey (`LP-2A / 14`).
+   * `applies` when the cable carries one (`takesFedFrom`: a feed, not a panel's load circuit); the
+   * editor shows it under the From of `endId` (`fedFromEnd`: the device end) while it applies or
+   * holds a value. `chips`: the Fed from values on the project's other feeds, this level's first.
+   */
+  fedFrom: FedFromView;
   /** The end the editor was opened on, then the other (or null when the cable has one end). */
   ends: [EndView, EndView | null];
   riser: RiserCheck;
   /** Chips under a Note: the library's for the cable code (T99), then the project's `connection_note` list, else `CONNECTION_PHRASES`. */
   phrases: readonly string[];
+};
+
+export type FedFromView = {
+  value: string | null;
+  applies: boolean;
+  endId: string | null;
+  inReview: boolean;
+  pending: boolean;
+  chips: string[];
 };
 
 type Row = Record<string, unknown>;
@@ -190,6 +206,7 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
   const other = others[0] ? await endView(store, others[0], fromLevel) : null;
 
   const project = String(cable.project_id);
+  const fedFrom = await fedFromView(store, cable, [self, ...others]);
   const ruleParams = await loadRuleParams(store, project);
   const codeKits = ruleParams.flagCode('R4b', 'kit', str(cable.cable));
   const ownKits = cable.term_kit == null ? null : !!cable.term_kit;
@@ -209,11 +226,50 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
     deleteReason: str(cable.delete_reason),
     termKit: { own: ownKits, code: codeKits, takes: ownKits ?? codeKits },
     codeChoices: connectionCodeChoices(cableCodes(ruleParams), !!cable.single_row),
+    fedFrom,
     ends: [mine, other],
     // The riser governs the cable's To (R2): the A end's To text, else whichever end has one.
     riser: riserCheck(str(cable.riser_to_label), [mine, other].find((e) => e?.side === 'A' && e.toText)?.toText ?? mine.toText ?? other?.toText ?? null),
     // the cable code's suggestion chips first (T99, D174 (2)), then the project's list; the
     // "; no term kit" Note only on a cable that takes kits (T118, D213)
     phrases: chipsFor(await loadChipRows(store), { codes: [str(cable.cable)], params: ruleParams, termKit: ownKits }, 'connection_note', vocabRows.length ? vocabRows.map((v) => String(v.value)) : CONNECTION_PHRASES),
+  };
+}
+
+/**
+ * The cable's Fed from as the editor shows it (T205, D307): its value, whether the cable carries
+ * one (a feed code with no end on a `fixtures` / `fixture_run` placeholder), the end it sits under,
+ * its review / unsynced marks, and the values already typed on the project's other live feeds —
+ * the ones whose device end is on this end's level first, then by how often, then A–Z.
+ */
+async function fedFromView(store: Store, cable: Row, ends: readonly Row[]): Promise<FedFromView> {
+  const id = String(cable.id);
+  const kinds: (string | null)[] = [];
+  for (const e of ends) {
+    if (!str(e.placeholder_id)) continue;
+    const p = await store.get<Row>('placeholder', String(e.placeholder_id));
+    kinds.push(p ? str(p.kind) : null);
+  }
+  const value = str(cable.fed_from);
+  const applies = takesFedFrom(str(cable.cable), kinds);
+  const at = fedFromEnd(ends.map((e) => ({ side: String(e.side), device_id: str(e.device_id), id: String(e.id), level_id: str(e.level_id) })));
+  const ops = await store.opsFor(id);
+  const rows =
+    applies || value
+      ? await store.db.query<{ v: string; here: number; n: number }>(
+          `SELECT c.fed_from AS v, MAX(CASE WHEN e.level_id = ? THEN 1 ELSE 0 END) AS here, COUNT(DISTINCT c.id) AS n
+             FROM cable c JOIN cable_end e ON e.cable_id = c.id AND e.deleted_at IS NULL AND e.device_id IS NOT NULL
+            WHERE c.project_id = ? AND c.deleted_at IS NULL AND c.id <> ? AND c.fed_from IS NOT NULL AND trim(c.fed_from) <> ''
+            GROUP BY c.fed_from ORDER BY here DESC, n DESC, v`,
+          [at?.level_id ?? '', String(cable.project_id), id],
+        )
+      : [];
+  return {
+    value,
+    applies,
+    endId: at?.id ?? null,
+    inReview: 'fed_from' in (await reviewFields(store, id)),
+    pending: ops.some((o) => o.state === 'pending' && o.field === 'fed_from'),
+    chips: rows.map((r) => r.v).filter((v) => v !== value),
   };
 }

@@ -87,6 +87,8 @@ export interface CableRow extends Deletable {
   endpoint_confirmed: boolean;
   /** Takes termination kits, over the code's `R4b.kit`; null (or absent) = the code's (T103). */
   term_kit?: boolean | null;
+  /** Where a power feed is fed from (`LP-2A / 14`), typed on survey; null (or absent) until then (T205, D307). */
+  fed_from?: string | null;
 }
 
 export interface CableEndRow extends Deletable {

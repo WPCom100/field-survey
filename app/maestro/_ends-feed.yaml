@@ -1,8 +1,9 @@
 # T204 (D300 (4)): a feed's code among the feeds. On Level 04 with 04-05's card open (where
 # _ends-elsewhere ends): its 120V row C-14 reads From "120v Power", its far end the 120v Power
 # placeholder. The Cable code chips are the single-row codes only (no X); 277V → the From and the
-# far end follow ("277v Power", made in the project when it had none); 120V → back. Ends on 04-05's
-# card, the jump's stack (04 over 06M) left as it was for _ends-placeholder.
+# far end follow ("277v Power", made in the project when it had none); 120V → back. T205: Fed from
+# typed under this end's From, kept after reopening. Ends on 04-05's card, the jump's stack (04 over
+# 06M) left as it was for _ends-placeholder.
 appId: productions.luminarytechnology.fieldsurvey
 ---
 - runFlow:
@@ -47,5 +48,35 @@ appId: productions.luminarytechnology.fieldsurvey
 - extendedWaitUntil:
     visible: 'Other end: 120v Power'
     timeout: 10000
+# T205 (D307): Fed from sits under this end's From (the feed's device end); typed, it saves on
+# Done and stays through a close and reopen; a feed to feed code change keeps it
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: end.this.fedFrom
+- tapOn:
+    id: end.this.fedFrom
+- inputText: LP-2A / 14
+- pressKey: Enter
+- assertVisible:
+    id: end.this.fedFrom
+    text: LP-2A / 14
+- tapOn:
+    id: end.back
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.conn.C-14
+- runFlow:
+    file: _open-end.yaml
+    env:
+      CONN: C-14
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: end.this.fedFrom
+- assertVisible:
+    id: end.this.fedFrom
+    text: LP-2A / 14
 - tapOn:
     id: end.back

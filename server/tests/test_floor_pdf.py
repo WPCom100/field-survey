@@ -110,6 +110,9 @@ def test_load_counts_findings_tables_and_header(session, store):
     assert "Floor PDF test" not in html and "Luminary" not in html
     # D120: the plan's pins are labelled by type; IDs stay in the tables
     assert f"Findings ({len(findings)})" in html
+    # T205 (D307): the connections table carries the workbook's Fed From column beside From
+    assert all(len(r) == 10 for r in data.connections)
+    assert "<th>From</th><th>Fed From</th><th>Cable</th>" in html
 
 
 @needs_sheet

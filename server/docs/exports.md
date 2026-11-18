@@ -3,7 +3,7 @@
 How the project's records become the master workbook (PLAN §7.6), the job around it (PLAN §8
 `/exports`) and the TP-4 round-trip check. Normative: PLAN §7.6 (every format detail),
 §2.2 (which columns are generated at export), §8 (routes). Decisions: D16, D17, D25, D32, D33,
-D50, D51, D67, D94, D110, D128, D136–D139, D148–D152.
+D50, D51, D67, D94, D110, D128, D136–D139, D148–D152, D307.
 
 ## Files
 
@@ -52,7 +52,7 @@ reads the server's tables, never the local store.
 |---|---|
 | `export.blob` | SHA-256 of the file; the bytes live at `blobs/<sha>` with a complete `blob` row (MIME `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) |
 | `export.stats` | `filename`, `levels`, `rows` per tab, `images`, `images_missing`, `markup_flattened`, `strokes_skipped`, `bytes`, `seconds`, `checks_list`, `previous_export`; on failure `error` (+ `traceback` for a crash) |
-| `export.diff_summary` | against the project's previous done xlsx export: per data tab `rows`, `added`, `removed`, `changed` (by Level + ID / #) and up to five `examples`; `null` for the first export |
+| `export.diff_summary` | against the project's previous done xlsx export: per data tab `rows`, `added`, `removed`, `changed` (by Level + ID / #; whole rows, the previous file's cells read by header so a file from before a column was added — T205's Fed From — compares cell for cell) and up to five `examples`; `null` for the first export |
 | `export.job_state` | `queued → running → done`, `failed` or `cancelled` (D137, D166; `failed` rows are retried by `run_export` only on request) |
 | `export.stats` while running | `started_at`, `stage`, and for a counted stage `done` / `total` / `unit` (`Photo Log 3,200 / 10,000 pictures`), plus `stage_seconds` of the stages finished; written by `Progress` at each new stage and at most once a second. The finished row keeps `started_at`, `stage_seconds` and adds `finished_at` (T94 measures with them) |
 | `export.cancel_requested_at`, `cancelled_by_id` | Cancel (D166); a running job reads them on each progress write — every stage up to `Saving the file` reports, so Cancel stops the workbook anywhere before it is stored (T170, D261) |
@@ -107,7 +107,7 @@ Logs: `export_daily_unchanged`, `export_backup_pruned`, `export_daily_failed`.
 |---|---|---|
 | Summary | title (`project.settings.export_title`, default `ETC Lighting Controls Survey`), `Levels <first>-<last>`, `Surveyed <min> to <max>` of the levels' Surveyed dates, the disclaimer (`settings.disclaimer`, default the master's); four tables with `SUMPRODUCT` formulas over rows 4–2000 (or to the last data row when longer) **with the computed counts as cached values**, so Excel shows numbers before it recalculates; a stacked column chart per table right of it (none for a table without rows) | Surveyed / Updated as ISO **text** (T02 follow-up) |
 | Devices | by floor order, then ID (`06M-01` < `06M-S1` < `06M-D1`, numeric) | Status empty → `Unsurveyed` (D110); **Photo** = numbers of the photos whose `device_id` or `photo_link` is the device, ascending, `, `-joined, stored as text; Floor Order |
-| Connections | one row per numbered `cable_end` on the exported levels, by floor then `C-nn` | From/To verbatim (D32); Cable and Qty from the cable; Status empty → `Unsurveyed` (D138) |
+| Connections | one row per numbered `cable_end` on the exported levels, by floor then `C-nn` | From/To verbatim (D32); **Fed From** beside From, the cable's `fed_from` verbatim (T205, D307: not a master column; the Status validation and fills are on H); Cable and Qty from the cable; Status empty → `Unsurveyed` (D138) |
 | Punch List | by floor, then (`sort_last`, #) | **Device** derived from the linked device (D148, D151: `PI1002 S3 - Corridor …` for stations, sensors and other field devices, `UFMP4 - <room>` for a Foundry panel without a panel name, `CTB2LCPB` for a named panel, `EBDK (CTB2LCPB)`, the model alone for a rack or NSPS), so a rename shows with no punch op; an item linked to no device writes the master's `device_text` (D150: the room, `All devices`); **Photo** from `punch_item_id` + links; Date closed as a date cell `yyyy-mm-dd` |
 | Missing Parts | by floor, then # | **Source** from `part_source`: `Punch #8-14, #19; Devices 06-S3; Connections C-06` (runs of ≥ 3 collapse) |
 | Photo Log | by floor, then Photo | **Device ID** = the photo's device, then its linked devices (D128); the picture in H at its pixel size (320×240 for seed and T21 thumbnails), markup flattened, row height `px × 0.75 + 6` |
@@ -143,6 +143,7 @@ refs and colours, anchor, size) and pictures (anchor, size, media SHA-256). The 
 | allow (master quirk) | 1 | Connections!Qty of B1 C-05: the master set Qty on B2 C-06 and left this end blank; Qty is the cable's |
 | D110 / D138 | 0 on the master | an empty status → `Unsurveyed` |
 | D148 | 87 | Punch List!Device of a linked item is derived from its device, not the master's spelling (below) |
+| D307 | 1 on the master | Connections **Fed From** (T205): the column the master does not have, one difference, plus one per filled cell (none on the master). The data tabs' columns are matched by header, so the master's columns after it, the table, the Status validation and its fills compare as before |
 
 The 87 D148 cells, by kind: the device's Room / Location is fuller than the master's shorthand
 (`PI1002 S3 - Corridor XXB1-C005, north` for `… XXB1-C005 north`, `UFMP4 - BH OBS RM 47 WT01-2027`
@@ -183,7 +184,7 @@ strokes not drawn).
 | Header | every page but the cover: `ETC Lighting Controls Survey — Level 06M · Surveyed 2026-10-08` — the survey date only, never a company or project name (R7); page n of m bottom right |
 | Cover | the title, `Surveyed <date>`, the status counts (five statuses + Unsurveyed + total) and the plan snapshot: the display sheet rasterised with pdfium in sheet coordinates, **every user's ink layer** drawn over it with the `strokes.md` rules (`markup.draw_strokes`), then every pinned device — shape = category, fill = status, glyph inside (D64, `pins.ts`), labelled with the device **type** (Type, else Device, else category, 22 characters — `pinLabel`, D120) |
 | Findings | devices whose status is not `Installed, untested` (Unsurveyed included), by ID; each a block that never splits: ● status colour, `ID — Device`, `Status \| Owner \| Category` (owners of open punch items and parts), Room / Location, Type, Notes, open punch items, up to four thumbnails, and a 300 × 200 pt crop of the plan around its pin with the neighbours drawn and the device ringed. Four per Letter page in practice |
-| Connections · Punch list · Missing parts | tables with the workbook's rows for this level (the same generated texts: From/To verbatim, Device text, Source); the punch list by (`sort_last`, #) |
+| Connections · Punch list · Missing parts | tables with the workbook's rows for this level (the same generated texts: From/To verbatim, Fed From (D307), Device text, Source); the punch list by (`sort_last`, #) |
 | Photos | the level's photos by number in a 2 × 3 grid (two columns, three rows per page), the full JPEG when the server has it, else the thumbnail, markup flattened, scaled to ≤ 1,100 px; caption `Photo n — <Subject> — <Device IDs>` |
 
 **Pictures in parallel (T98).** Like the Photo Log, the findings' thumbnails (in device order) and

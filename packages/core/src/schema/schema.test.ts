@@ -140,3 +140,20 @@ describe('migrations', () => {
     db.close();
   });
 });
+
+describe('0021 cable.fed_from (T205)', () => {
+  it('adds the column to a version-20 database, its cables keeping null', async () => {
+    const db = new BetterSqliteDriver();
+    await db.exec(
+      `CREATE TABLE schema_migration (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`,
+    );
+    for (const m of MIGRATIONS.filter((m) => m.version <= 20)) {
+      for (const st of m.statements) await db.exec(st);
+      await db.exec(`INSERT INTO schema_migration VALUES (?, ?, '2026-11-18')`, [m.version, m.name]);
+    }
+    await db.exec(`INSERT INTO cable (id, project_id, cable, single_row) VALUES ('c1', 'p1', '120V', 1)`);
+    expect(await migrate(db)).toBe(SCHEMA_VERSION);
+    expect(await db.query('SELECT id, cable, fed_from FROM cable')).toEqual([{ id: 'c1', cable: '120V', fed_from: null }]);
+    db.close();
+  });
+});

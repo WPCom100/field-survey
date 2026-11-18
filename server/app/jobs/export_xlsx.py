@@ -11,7 +11,8 @@ Tabs: Summary · Devices · Connections · Punch List · Missing Parts · Photo 
 Change Log (D51). Generated columns: Devices **Photo** and Punch List **Photo** from photo links,
 Punch List **Device** from the stored text (D136) else the linked device, Missing Parts **Source**
 from `part_source`, Photo Log **Device ID** from the photo's device and its links, **Floor Order**
-from the level order. An empty device or connection status is written `Unsurveyed` (D110, D138).
+from the level order, Connections **Fed From** from the cable (T205, D307: a column the master does
+not have, beside From). An empty device or connection status is written `Unsurveyed` (D110, D138).
 """
 
 from __future__ import annotations
@@ -164,6 +165,8 @@ CONNECTIONS = TabSpec(
         Col("Level", 8, center=True),
         Col("ID", 10.42578125),
         Col("From", 29),
+        # T205 (D307): a power feed's Fed from, beside From; not in the master (TP-4 documents it)
+        Col("Fed From", 22),
         Col("Cable", 8, center=True),
         Col("To", 40),
         Col("Qty", 7, center=True),
@@ -171,7 +174,7 @@ CONNECTIONS = TabSpec(
         Col("Note", 66.85546875),
         Col("Floor Order", 8, center=True),
     ),
-    validation=(6, "=Lists!$D$2:$D$7", vocab.CONNECTION_STATUS),
+    validation=(7, "=Lists!$D$2:$D$7", vocab.CONNECTION_STATUS),
 )
 PUNCH = TabSpec(
     "Punch List",
@@ -501,6 +504,7 @@ def load(
             code[e.level_id],
             e.display_id,
             e.from_text,
+            cables[e.cable_id].fed_from,
             cables[e.cable_id].cable,
             e.to_text,
             cables[e.cable_id].qty,

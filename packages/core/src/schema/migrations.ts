@@ -25,6 +25,7 @@ import { statements as m0017 } from './migrations/0017_cable_end_draft_device';
 import { statements as m0018 } from './migrations/0018_vocab_patterns';
 import { statements as m0019 } from './migrations/0019_addresses';
 import { statements as m0020 } from './migrations/0020_search_addresses';
+import { statements as m0021 } from './migrations/0021_cable_fed_from';
 
 export interface Migration {
   version: number;
@@ -53,6 +54,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 18, name: 'vocab_patterns', statements: m0018 },
   { version: 19, name: 'addresses', statements: m0019 },
   { version: 20, name: 'search_addresses', statements: m0020 },
+  { version: 21, name: 'cable_fed_from', statements: m0021 },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
