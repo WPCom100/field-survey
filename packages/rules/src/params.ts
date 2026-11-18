@@ -66,7 +66,7 @@ export const PARAMS: readonly ParamSpec[] = [
     kind: 'text_by_code',
     label: 'Signal word per cable code',
     changes: 'The <signal> of every Run / Terminate item ("Run DMX to …", "Terminate network to …"). A new code with a word here is also accepted by the cable-code lint.',
-    default: { X: 'DMX', N: 'network', NG: 'network & ground', U: 'Unison', F: 'fiber', P: 'panic', UV: 'UHCI-WM partition sensor', '0-10V': '0-10V', '120V': '120V', D: 'DALI' },
+    default: { X: 'DMX', N: 'network', NG: 'network & ground', U: 'Unison', F: 'fiber', P: 'panic', UV: 'UHCI-WM partition sensor', '0-10V': '0-10V', '120V': '120V', '277V': '277V', '208V': '208V', D: 'DALI' },
   },
   // --- R3a: Run and Terminate items
   {
@@ -100,7 +100,7 @@ export const PARAMS: readonly ParamSpec[] = [
     kind: 'text_by_code',
     label: 'Termination item text',
     changes: 'The item raised on an end that is Issue "not terminated" / "not landed" (the wire is run).',
-    default: { '*': 'Terminate <signal> to <far end>', '0-10V': 'Land 0-10V control wiring', '120V': 'Land 120V power' },
+    default: { '*': 'Terminate <signal> to <far end>', '0-10V': 'Land 0-10V control wiring', '120V': 'Land 120V power', '277V': 'Land 277V power', '208V': 'Land 208V power' },
     placeholders: FAR,
   },
   {
@@ -185,15 +185,25 @@ export const PARAMS: readonly ParamSpec[] = [
   // gives no text of its own; a text typed on the row wins. These carry the values R2c / R2d wrote
   // by role before the by-role tables retired. A panic (P) run has no far end and no To here: it
   // runs to a device a person picks (D293 (1), D294).
-  { rule: 'R2g', key: 'from', kind: 'text_by_code', sparse: true, label: 'From text per cable code', changes: 'The From of a library run whose row gives none. No entry: the device\'s own name.', default: { '120V': '120v Power' } },
-  { rule: 'R2g', key: 'to', kind: 'text_by_code', sparse: true, label: 'To text per cable code', changes: 'The To of a library run whose row gives none. A 120V run reads the next setting first.', default: { '0-10V': 'Fixtures' } },
+  // A power feed (120V, 277V, 208V — any `<n>V` code, T204) reads From its source To the device.
   {
     rule: 'R2g',
+    key: 'from',
+    kind: 'text_by_code',
+    sparse: true,
+    label: 'From text per cable code',
+    changes: 'The From of a library run whose row gives none — a power feed\'s source (T204). No entry: the device\'s own name; a power feed with none reads "<n>v Power".',
+    default: { '120V': '120v Power', '277V': '277v Power', '208V': '208v Power' },
+  },
+  { rule: 'R2g', key: 'to', kind: 'text_by_code', sparse: true, label: 'To text per cable code', changes: 'The To of a library run whose row gives none. A power feed reads the next setting first, and with neither its device\'s own name.', default: { '0-10V': 'Fixtures' } },
+  {
+    rule: 'R2g',
+    // the key from before T204, kept so stored rows need no migration; read for every feed code
     key: 'to_120v',
     kind: 'text_by_role',
     sparse: true,
-    label: '120V To text by what it feeds',
-    changes: 'The To of a 120V library run whose row gives none, by the role of the device it feeds (D52, D293 (3)). A role with no entry reads the To text per cable code.',
+    label: 'Power feed To text by what it feeds',
+    changes: 'The To of a power feed (120V, 277V, 208V) whose row gives none, by the role of the device it feeds (D52, D293 (3), T204). A role with no entry reads the To text per cable code, else the device\'s own name.',
     default: { nsps: 'P-NSPS-D Power Supply', equipment_rack: 'Equipment rack' },
   },
   {
@@ -202,8 +212,8 @@ export const PARAMS: readonly ParamSpec[] = [
     kind: 'text_by_code',
     sparse: true,
     label: 'Far end per cable code',
-    changes: 'The far end of a library run whose row names none: the project\'s placeholder of that label, else the text. No entry: the far end is left for a person to pick (a panic run\'s is a device, D294).',
-    default: { '0-10V': 'Fixtures', '120V': '120v Power' },
+    changes: 'The far end of a library run whose row names none: the project\'s placeholder of that label, else the text — a power feed\'s source. No entry: the far end is left for a person to pick (a panic run\'s is a device, D294); a power feed with none ends on "<n>v Power".',
+    default: { '0-10V': 'Fixtures', '120V': '120v Power', '277V': '277v Power', '208V': '208v Power' },
   },
   { rule: 'R2g', key: 'status', kind: 'status_by_code', sparse: true, label: 'Starting status per cable code', changes: 'The status a library run starts with where its row gives none. No entry: Unsurveyed. P is treated as run.', default: { P: 'Installed, untested' } },
   // --- R2e: the Unison bus per level

@@ -9,9 +9,10 @@ images to put in the object store, and stats. Nothing here touches the database;
   `Unsurveyed` → empty status (D110).
 - Connections → one `cable_end` per row, paired into cables by code, level cross-reference and
   labels with a confidence: `PAIR_MIN` and up pairs; below it the end keeps its own cable and an
-  `import_pair` review item lists the candidates. `P`/`0-10V`/`120V` are single-row. A far end
-  that names an out-of-scope level or a seed placeholder gets that placeholder. From/To are kept
-  verbatim (D32); the Unison bus spellings become `Stations & Sensors` by a recorded ruling (D50).
+  `import_pair` review item lists the candidates. `P`/`0-10V` and the power feeds (`120V`,
+  `277V`, `208V`) are single-row. A far end that names an out-of-scope level or a seed
+  placeholder gets that placeholder. From/To are kept verbatim (D32); the Unison bus spellings
+  become `Stations & Sensors` by a recorded ruling (D50).
 - Punch List → `punch_item`; the device is matched from the Device text (tag, panel, model +
   room); a row it links to no device raises a `review_item(lint)` for Needs review (D148); the
   Neuron ID row is `sort_last`. A cable item ("Run DMX to B3A Canyon", "Land 0-10V control
@@ -39,6 +40,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from app import vocab
+from app.feeds import FEED_CODES, feed_label, is_feed_code, is_single_row
 from app.ids import uuid7
 from app.jobs.workbook import Image, Row, Workbook
 from app.sync import OpIn
@@ -56,12 +58,23 @@ UNSURVEYED = "Unsurveyed"
 BUS_LABEL = "Stations & Sensors"
 POWER_LABEL = "120v Power"
 FIXTURES_LABEL = "Fixtures"
-SINGLE_ROW_CODES = ("P", "0-10V", "120V")
+# T204: every power feed (120V, 277V, 208V) is single-row like P and 0-10V (`app.feeds`)
+FEED_TEXT_RE = re.compile(r"(?<![\d-])(\d{3})\s*v(?![a-z0-9])", re.I)
+"""A feed voltage in a From / To text (`120v Power`, `277V`): the feed's code is `<n>V`."""
+
+
+def feed_of_text(text: str | None) -> str | None:
+    """The feed code a From / To text names (`120v Power` → `120V`), when it is one."""
+    m = FEED_TEXT_RE.search(text or "")
+    code = f"{m.group(1)}V" if m else None
+    return code if is_feed_code(code) else None
+
 
 # PLAN §7.5 seed placeholders (label, kind); `Level NN` far ends beyond the list are added as met.
 SEED_PLACEHOLDERS: tuple[tuple[str, str], ...] = (
     (FIXTURES_LABEL, "fixtures"),
     (POWER_LABEL, "power"),
+    *((feed_label(c), "power") for c in FEED_CODES if feed_label(c) != POWER_LABEL),
     (BUS_LABEL, "station_bus"),
     ("Level 09", "level_not_in_scope"),
     ("Level 10", "level_not_in_scope"),
@@ -102,6 +115,8 @@ SIGNAL_WORDS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
         (r"\bfiber\b", ("F",)),
         (r"\b0-10\s*V\b", ("0-10V",)),
         (r"\b120\s*V\b", ("120V",)),
+        (r"(?<![\d-])277\s*V\b", ("277V",)),
+        (r"(?<![\d/-])208\s*V\b", ("208V",)),
         (r"\bpanic\b", ("P",)),
         (r"\bDALI\b", ("D",)),
         (r"\bUHCI-WM\b|\bpartition sensor\b", ("UV",)),
@@ -240,7 +255,7 @@ def endpoint_tokens(label: str | None) -> frozenset[str]:
             out.add(key)
     if is_bus_label(label):
         out.add("bus")
-    if "120v" in t:
+    if feed_of_text(t):
         out.add("power")
     return frozenset(out)
 
@@ -315,7 +330,7 @@ class End:
 
     @property
     def single_row(self) -> bool:
-        return self.code in SINGLE_ROW_CODES
+        return is_single_row(self.code)
 
 
 class Builder:
@@ -746,10 +761,10 @@ class Builder:
         self.stats["ends"] = len(ends)
 
     def resolve_endpoint(self, e: End) -> None:
-        """The row's own endpoint, from its From label (the To device for `120V`, whose From is
-        the power placeholder)."""
+        """The row's own endpoint, from its From label (the To device for a power feed, whose
+        From is its source placeholder — `120v Power`, `277v Power`; T204)."""
         label = e.from_text
-        if e.code == "120V" and (not label or "120v" in label.casefold()):
+        if is_feed_code(e.code) and (not label or feed_of_text(label)):
             dev = self.device_for_label(e.to_text, e.level)
             if dev is not None:
                 e.endpoint = ("device", dev.id)
@@ -757,8 +772,8 @@ class Builder:
                 return
         if is_bus_label(label):
             e.endpoint = ("placeholder", self.placeholder(BUS_LABEL, "station_bus"))
-        elif label and "120v" in label.casefold():
-            e.endpoint = ("placeholder", self.placeholder(POWER_LABEL, "power"))
+        elif label and (fc := feed_of_text(label)):
+            e.endpoint = ("placeholder", self.placeholder(feed_label(fc), "power"))
         else:
             dev = self.device_for_label(label, e.level)
             if dev is not None:
@@ -877,8 +892,8 @@ class Builder:
                 kind, ref, level_id = "device", ebdk.id, self.t.levels[a.level].level_id
         elif a.code == "0-10V":
             kind, ref = "placeholder", self.placeholder(FIXTURES_LABEL, "fixtures")
-        elif a.code == "120V":
-            kind, ref = "placeholder", self.placeholder(POWER_LABEL, "power")
+        elif is_feed_code(a.code):
+            kind, ref = "placeholder", self.placeholder(feed_label(a.code), "power")
         elif a.far is not None:
             kind, ref = a.far
         self.create(

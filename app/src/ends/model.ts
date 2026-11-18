@@ -6,7 +6,7 @@
  */
 
 import { displayNumber, reviewFields, riserCheck, type RiserCheck, type Store } from '@field-survey/core';
-import { loadRuleParams } from '@field-survey/rules';
+import { cableCodes, isSingleRowCode, loadRuleParams } from '@field-survey/rules';
 
 import { draftEndLabel, loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import type { CardPhoto, JumpTarget } from '../card/model';
@@ -15,6 +15,16 @@ import { chipsFor, loadChipRows } from '../suggestions/model';
 
 // The riser matcher lives in core since T34 (the rule engine's R2b uses the same one).
 export { riserCheck, type RiserCheck };
+
+/**
+ * The codes a connection may change to (T204): the project's codes of its own row kind — a
+ * single-row cable (`P`, `0-10V`, a power feed) among the single-row codes, any other among the
+ * others — so a code change never turns one Connections row into two or back (its ends' numbers
+ * stay as they are).
+ */
+export function connectionCodeChoices(codes: readonly string[], singleRow: boolean): string[] {
+  return codes.filter((c) => isSingleRowCode(c) === singleRow);
+}
 
 /** Chips under an end's note until T40 brings the project's `connection_note` vocabulary (CLAUDE.md §3). */
 export const CONNECTION_PHRASES: readonly string[] = [
@@ -38,6 +48,8 @@ export const CABLE_NAME: Readonly<Record<string, string>> = {
   UV: 'UHCI-WM partition sensor',
   '0-10V': '0-10V',
   '120V': '120V',
+  '277V': '277V',
+  '208V': '208V',
   D: 'DALI',
 };
 
@@ -88,6 +100,8 @@ export type CableView = {
    * says (the project's `R4b.kit`), and the result.
    */
   termKit: { own: boolean | null; code: boolean; takes: boolean };
+  /** The codes this connection may change to (T204, `connectionCodeChoices`): the project's codes of its row kind. */
+  codeChoices: string[];
   /** The end the editor was opened on, then the other (or null when the cable has one end). */
   ends: [EndView, EndView | null];
   riser: RiserCheck;
@@ -194,6 +208,7 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
     deleted: !!cable.deleted_at,
     deleteReason: str(cable.delete_reason),
     termKit: { own: ownKits, code: codeKits, takes: ownKits ?? codeKits },
+    codeChoices: connectionCodeChoices(cableCodes(ruleParams), !!cable.single_row),
     ends: [mine, other],
     // The riser governs the cable's To (R2): the A end's To text, else whichever end has one.
     riser: riserCheck(str(cable.riser_to_label), [mine, other].find((e) => e?.side === 'A' && e.toText)?.toText ?? mine.toText ?? other?.toText ?? null),

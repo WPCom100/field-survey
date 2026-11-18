@@ -139,7 +139,7 @@ describe('resolving and compacting values', () => {
     const lib = groups.find((g) => g.rule === 'R2g')!;
     expect(lib.title).toBe('Device-type library cables');
     const to = lib.items.find((i) => i.spec.key === 'to')!;
-    expect(to.codes).toEqual(['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', 'D']);
+    expect(to.codes).toEqual(['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', '277V', '208V', 'D']);
     expect([codeValue(to, '0-10V'), codeValue(to, 'X')]).toEqual([{ value: 'Fixtures', inherited: false }, { value: '', inherited: true }]);
     const byRole = lib.items.find((i) => i.spec.key === 'to_120v')!;
     expect(byRole.codes).toEqual(['relay_panel', 'foundry_panel', 'ebdk', 'equipment_rack', 'nsps', 'touchscreen', 'station', 'sensor', 'other']);

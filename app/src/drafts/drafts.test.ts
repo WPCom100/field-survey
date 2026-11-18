@@ -761,7 +761,8 @@ describe('riser lines with no bubble (T108, D192, D194)', () => {
       [power, '120v Power', null],
     ]);
     expect(libraryRow('120V', realEnd(data, { kind: 'placeholder', id: power, label: '', levelId: null })!, realEnd(data, { kind: 'device', id: ids.rack, label: '', levelId: ids.l06m })!)).toMatchObject({ to: 'Equipment rack' });
-    expect(libraryRow('120V', realEnd(data, { kind: 'device', id: ids.panel, label: '', levelId: ids.l06m })!, realEnd(data, { kind: 'placeholder', id: power, label: '', levelId: null })!)).toBeNull(); // no 120V row on a relay panel
+    // a feed on any device reads From its source To the device (T204: no To by role, so its own name)
+    expect(libraryRow('120V', realEnd(data, { kind: 'device', id: ids.panel, label: '', levelId: ids.l06m })!, realEnd(data, { kind: 'placeholder', id: power, label: '', levelId: null })!)).toMatchObject({ from: '120v Power', to: 'CT06LCPA', exact: false });
   });
 
   it('Accept on a load-circuit line makes the panel’s 120V → Fixtures row, never linked to its 120V feed (D221)', async () => {
@@ -786,7 +787,7 @@ describe('riser lines with no bubble (T108, D192, D194)', () => {
     expect(row(data.cables, load)).toMatchObject({ code: '120V', state: 'edited', unknownCode: false, committed: true });
     const panel = realEnd(data, { kind: 'device', id: ids.panel, label: '', levelId: ids.l06m })!;
     expect(libraryRow('120V', panel, realEnd(data, { kind: 'placeholder', id: fixtures, label: '', levelId: null })!)).toMatchObject({ from: 'CT06LCPA', to: 'Fixtures', exact: true });
-    expect(libraryRow('120V', panel, realEnd(data, { kind: 'placeholder', id: power, label: '', levelId: null })!)).toBeNull();
+    expect(libraryRow('120V', panel, realEnd(data, { kind: 'placeholder', id: power, label: '', levelId: null })!)).toMatchObject({ from: '120v Power', to: 'CT06LCPA', exact: false }); // its feed, another cable (T204)
     // a second iPad's copy of the same line meets that row: linked, one cable not two
     const again = await editor.create('draft_cable', { project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l06m, code: '120V', qty: 1, origin: 'riser', state: 'proposed', level_basis: 'riser_band', extraction: 'text', from_label: 'CT06LCPA', to_label: 'TO LOAD CKTS', confidence: 0.5, conflicts: [], candidates: [{ side: 'from', kind: 'draft_device', id: ids.dD, label: 'CT06LCPA', confidence: 0.9 }, { side: 'to', kind: 'placeholder', id: fixtures, label: 'Fixtures', confidence: 0.5 }] }, { change_type: 'Master edit', reason: 'test' });
     data = await loadDraftReview(store, PROJECT);
@@ -811,19 +812,20 @@ describe('changing an open cable draft’s code (T128, round 2026-10-18 C-26)', 
     const { editor, ids } = s;
     const fixtures = (await editor.create('placeholder', { project_id: PROJECT, label: 'Fixtures', kind: 'fixtures' }, MASTER)).id;
     const power = (await editor.create('placeholder', { project_id: PROJECT, label: '120v Power', kind: 'power' }, MASTER)).id;
-    // the panel's 0-10V leader the riser read as 120V, to the library's 120v Power far end
+    // the panel's 0-10V leader the riser read as 120V: a feed, From the 120v Power source To the
+    // panel, as the riser job writes a feed since T204 (D300 (3))
     const misread = (
       await editor.create('draft_cable', {
         project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l06m, code: '120V', qty: 1, origin: 'riser', state: 'proposed', level_basis: 'riser_band', extraction: 'text',
-        from_label: 'CT06LCPA', to_label: '120v Power', confidence: 0.95, conflicts: [],
-        candidates: [{ side: 'from', kind: 'draft_device', id: ids.dD, label: 'CT06LCPA', confidence: 0.95 }, { side: 'to', kind: 'placeholder', id: power, label: '120v Power', confidence: 0.95 }],
+        from_label: '120v Power', to_label: 'CT06LCPA', confidence: 0.95, conflicts: [],
+        candidates: [{ side: 'from', kind: 'placeholder', id: power, label: '120v Power', confidence: 0.95 }, { side: 'to', kind: 'draft_device', id: ids.dD, label: 'CT06LCPA', confidence: 0.95 }],
       }, MASTER)
     ).id;
     return { ...s, fixtures, power, misread };
   }
   const change = async (s: Awaited<ReturnType<typeof withMisread>>, id: string, code: string) => setCableCode(s.editor, s.store, await loadDraftReview(s.store, PROJECT), id, code);
 
-  it('offers the code on a draft with one, the To follows it, and Accept writes edited (120V → 0-10V)', async () => {
+  it('offers the code on a draft with one, the draft turns round and the To follows it, and Accept writes edited (120V → 0-10V)', async () => {
     const s = await withMisread();
     const { store, editor, ids, misread, fixtures } = s;
     expect(row((await loadDraftReview(store, PROJECT)).cables, misread)).toMatchObject({ code: '120V', unknownCode: false, codeEdited: false, codeWas: undefined });
@@ -831,6 +833,8 @@ describe('changing an open cable draft’s code (T128, round 2026-10-18 C-26)', 
     let data = await loadDraftReview(store, PROJECT);
     const c = row(data.cables, misread);
     expect(c).toMatchObject({ code: '0-10V', codeWas: '120V', codeEdited: true, state: 'proposed', handPicked: { from: false, to: false } });
+    // not a feed any more: From the panel, To the 0-10V's Fixtures (T204)
+    expect(c.ends.from).toMatchObject({ kind: 'draft_device', id: ids.dD });
     expect(c.ends.to).toMatchObject({ kind: 'placeholder', id: fixtures, label: 'Fixtures' });
     expect(cableBlockers(c)).toEqual([]);
     const res = await acceptCable(editor, store, data, c, { confirm: true });
@@ -852,28 +856,35 @@ describe('changing an open cable draft’s code (T128, round 2026-10-18 C-26)', 
     await change(s, misread, '120V');
     const data = await loadDraftReview(store, PROJECT);
     const c = row(data.cables, misread);
-    expect(c).toMatchObject({ code: '120V', codeWas: '120V', codeEdited: false });
-    expect(c.ends.to).toMatchObject({ id: power, label: '120v Power' });
+    expect(c).toMatchObject({ code: '120V', codeWas: '120V', codeEdited: false, handPicked: { from: false, to: false } });
+    // a feed again: From its source To the panel (T204)
+    expect(c.ends.from).toMatchObject({ id: power, label: '120v Power' });
+    expect(c.ends.to).toMatchObject({ kind: 'draft_device', id: s.ids.dD });
     await acceptCable(editor, store, data, c, { confirm: false });
     expect(row((await loadDraftReview(store, PROJECT)).cables, misread).state).toBe('accepted');
   });
 
-  it('a To picked by hand, or a code with no placeholder in the project, stays', async () => {
+  it('a To picked by hand stays; a code with no placeholder clears the one the old code gave', async () => {
     const s = await withMisread();
-    const { store, editor, misread, fixtures, power } = s;
+    const { store, editor, ids, misread, fixtures } = s;
     // P has no placeholder far end: it runs to a device the reviewer picks (D293 (1), D294), so the
-    // To is left as it is — also where a project still holds an "EBDK panic wire" placeholder
+    // feed's 120v Power goes and the To waits for a pick (T204) — also where a project still holds
+    // an "EBDK panic wire" placeholder
     await change(s, misread, 'P');
-    expect(row((await loadDraftReview(store, PROJECT)).cables, misread).ends.to).toMatchObject({ id: power });
+    let c = row((await loadDraftReview(store, PROJECT)).cables, misread);
+    expect(c.ends.from).toMatchObject({ kind: 'draft_device', id: ids.dD });
+    expect(c.ends.to).toBeNull();
+    expect(cableBlockers(c)).toEqual(['Pick the To end.']);
     await editor.create('placeholder', { project_id: PROJECT, label: 'EBDK panic wire', kind: 'custom' }, MASTER);
     await change(s, misread, '0-10V');
     expect(row((await loadDraftReview(store, PROJECT)).cables, misread).ends.to).toMatchObject({ id: fixtures });
     await change(s, misread, 'P');
-    expect(row((await loadDraftReview(store, PROJECT)).cables, misread).ends.to).toMatchObject({ id: fixtures, label: 'Fixtures' });
+    c = row((await loadDraftReview(store, PROJECT)).cables, misread);
+    expect(c.ends.to).toBeNull();
     // the reviewer picks Fixtures by hand: a later code change leaves it
     await setEndpoint(editor, store, misread, 'to', { kind: 'placeholder', id: fixtures, label: 'Fixtures', levelId: null });
     await change(s, misread, '120V');
-    const c = row((await loadDraftReview(store, PROJECT)).cables, misread);
+    c = row((await loadDraftReview(store, PROJECT)).cables, misread);
     expect(c).toMatchObject({ code: '120V', handPicked: { to: true } });
     expect(c.ends.to).toMatchObject({ id: fixtures });
   });
@@ -1039,5 +1050,133 @@ describe('accessory drafts (T126, round 2026-10-18 C-38)', () => {
     await editor.create('draft_cable', { project_id: PROJECT, level_id: ids.l01, code: 'N', qty: 1, origin: 'riser', state: 'proposed', candidates: [{ side: 'to', kind: 'draft_device', id: backbox, label: 'P-LCD-SBB' }] }, ctx);
     const data = await loadDraftReview(store, PROJECT);
     expect(foldBlockers(data, row(data.devices, backbox))).toEqual(['A cable draft runs to it: give that cable another end first.']);
+  });
+});
+
+describe('power feeds read From their source (T204, D300 (3), (4))', () => {
+  const MASTER = { change_type: 'Master edit', reason: 'test' } as const;
+
+  async function withFeeds() {
+    const s = await setup();
+    const { editor, ids } = s;
+    const ph = async (label: string, kind: string) => (await editor.create('placeholder', { project_id: PROJECT, label, kind }, MASTER)).id;
+    const fixtures = await ph('Fixtures', 'fixtures');
+    const p120 = await ph('120v Power', 'power');
+    const p277 = await ph('277v Power', 'power');
+    const line = async (f: Record<string, unknown>) =>
+      (await editor.create('draft_cable', { project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l06m, code: null, qty: 1, origin: 'riser', state: 'proposed', level_basis: 'riser_band', extraction: 'text', confidence: 0.5, conflicts: ['code:unknown'], ...f }, MASTER)).id;
+    // the rack's feed as the riser job writes a feed since T204: From the source To the rack
+    const feed = await line({
+      from_label: '1Ø, 2 WIRE + GND 120V', to_label: 'Equipment Rack 18U',
+      candidates: [{ side: 'from', kind: 'placeholder', id: p120, label: '120v Power', confidence: 0.5 }, { side: 'code', value: '120V', confidence: 0.5, source: 'label' }, { side: 'to', kind: 'draft_device', id: ids.dRack, label: 'Equipment Rack 18U', confidence: 0.9 }],
+    });
+    // the panel's 0-10V leader: From the panel To Fixtures
+    const ctl = await line({
+      from_label: 'CT06LCPA', to_label: 'TO 0-10V CONTROL',
+      candidates: [{ side: 'from', kind: 'draft_device', id: ids.dD, label: 'CT06LCPA', confidence: 0.9 }, { side: 'code', value: '0-10V', confidence: 0.5, source: 'label' }, { side: 'to', kind: 'placeholder', id: fixtures, label: 'Fixtures', confidence: 0.5 }],
+    });
+    // the panel's load circuits, 120V to Fixtures (D221)
+    const load = await line({
+      from_label: 'CT06LCPA', to_label: 'TO LOAD CKTS',
+      candidates: [{ side: 'from', kind: 'draft_device', id: ids.dD, label: 'CT06LCPA', confidence: 0.9 }, { side: 'code', value: '120V', confidence: 0.5, source: 'label', reason: 'load' }, { side: 'to', kind: 'placeholder', id: fixtures, label: 'Fixtures', confidence: 0.5 }],
+    });
+    return { ...s, fixtures, p120, p277, feed, ctl, load };
+  }
+  const change = async (s: Awaited<ReturnType<typeof withFeeds>>, id: string, code: string) => setCableCode(s.editor, s.store, await loadDraftReview(s.store, PROJECT), id, code);
+  const endsOf = async (store: Store, cableId: string) =>
+    (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cableId], orderBy: 'side' })).map((e) => [e.side, e.device_id ?? e.placeholder_id, e.from_text, e.to_text]);
+
+  it('277V and 208V are cable codes; a feed draft accepts From its source To the device (never "From EBDK To 120v Power")', async () => {
+    const s = await withFeeds();
+    const { store, editor, ids, feed, p120 } = s;
+    let data = await loadDraftReview(store, PROJECT);
+    expect(data.codes).toEqual(expect.arrayContaining(['120V', '277V', '208V']));
+    await change(s, feed, '120V');
+    data = await loadDraftReview(store, PROJECT);
+    const res = await acceptCable(editor, store, data, row(data.cables, feed), { confirm: true });
+    expect(await store.get<Record<string, unknown>>('cable', res.cableId!)).toMatchObject({ cable: '120V', single_row: true });
+    // the device is side A, the one Connections row: From the source To what it feeds (R2g.to_120v by role)
+    expect(await endsOf(store, res.cableId!)).toEqual([
+      ['A', ids.rack, '120v Power', 'Equipment rack'],
+      ['B', p120, '120v Power', null],
+    ]);
+  });
+
+  it('a code change follows the code: 120V → 277V moves the source, 0-10V → 208V turns the draft round, back again turns it back', async () => {
+    const s = await withFeeds();
+    const { store, editor, ids, feed, ctl, fixtures, p277 } = s;
+    await change(s, feed, '277V');
+    const data = await loadDraftReview(store, PROJECT);
+    let c = row(data.cables, feed);
+    expect(c.ends.from).toMatchObject({ kind: 'placeholder', id: p277, label: '277v Power' });
+    expect(c.ends.to).toMatchObject({ kind: 'draft_device', id: ids.dRack });
+    expect(c.handPicked).toEqual({ from: false, to: false });
+    const res = await acceptCable(editor, store, data, c, { confirm: false });
+    expect(await endsOf(store, res.cableId!)).toEqual([
+      ['A', ids.rack, '277v Power', 'Equipment rack'],
+      ['B', p277, '277v Power', null],
+    ]);
+    // 0-10V → 208V: a feed now, so From the source; the project has no 208v Power placeholder, so
+    // the From is left for the reviewer and the old code's Fixtures is not kept
+    await change(s, ctl, '208V');
+    c = row((await loadDraftReview(store, PROJECT)).cables, ctl);
+    expect(c.ends.from).toBeNull();
+    expect(c.ends.to).toMatchObject({ kind: 'draft_device', id: ids.dD });
+    expect(cableBlockers(c)).toEqual(['Pick the From end.']);
+    // back to 0-10V: From the panel, To Fixtures again
+    await change(s, ctl, '0-10V');
+    c = row((await loadDraftReview(store, PROJECT)).cables, ctl);
+    expect(c.ends.from).toMatchObject({ kind: 'draft_device', id: ids.dD });
+    expect(c.ends.to).toMatchObject({ kind: 'placeholder', id: fixtures });
+  });
+
+  it("the project's own nomenclature (Rule defaults) is what follows the code; an end picked by hand stays", async () => {
+    const s = await withFeeds();
+    const { store, editor, ids, feed, ctl, p120 } = s;
+    const own = (await editor.create('placeholder', { project_id: PROJECT, label: '208V Normal Power', kind: 'power' }, MASTER)).id;
+    await setRuleParam(editor, 'R2g', 'far', { '208V': '208V Normal Power' });
+    await setRuleParam(editor, 'R2g', 'from', { '208V': '208V Normal Power' });
+    await change(s, ctl, '208V');
+    let data = await loadDraftReview(store, PROJECT);
+    let c = row(data.cables, ctl);
+    expect(c.ends.from).toMatchObject({ id: own, label: '208V Normal Power' });
+    expect(c.ends.to).toMatchObject({ kind: 'draft_device', id: ids.dD });
+    const res = await acceptCable(editor, store, data, c, { confirm: false });
+    // a relay panel has no To by role: the feed reads To the panel itself
+    expect(await endsOf(store, res.cableId!)).toEqual([
+      ['A', ids.panel, '208V Normal Power', 'CT06LCPA'],
+      ['B', own, '208V Normal Power', null],
+    ]);
+    // the reviewer picks another source by hand: a later code change leaves it as it is
+    const panelLp = (await editor.create('placeholder', { project_id: PROJECT, label: 'Panel LP-2A', kind: 'power' }, MASTER)).id;
+    await setEndpoint(editor, store, feed, 'from', { kind: 'placeholder', id: panelLp, label: 'Panel LP-2A', levelId: null });
+    await change(s, feed, '277V');
+    data = await loadDraftReview(store, PROJECT);
+    c = row(data.cables, feed);
+    expect(c).toMatchObject({ code: '277V', handPicked: { from: true } });
+    expect(c.ends.from).toMatchObject({ id: panelLp });
+    expect(c.ends.from!.id).not.toBe(p120);
+  });
+
+  it("a feed meets the device's feed, never its load circuits (D221)", async () => {
+    const s = await withFeeds();
+    const { store, editor, ids, load, ctl, fixtures, p120 } = s;
+    await change(s, load, '120V');
+    let data = await loadDraftReview(store, PROJECT);
+    const l = await acceptCable(editor, store, data, row(data.cables, load), { confirm: false });
+    expect(await endsOf(store, l.cableId!)).toEqual([
+      ['A', ids.panel, 'CT06LCPA', 'Fixtures'],
+      ['B', fixtures, 'Fixtures', null],
+    ]);
+    // the panel's 0-10V leader re-read as its 120V feed: a cable of its own, not the load's
+    await change(s, ctl, '120V');
+    data = await loadDraftReview(store, PROJECT);
+    const f = await acceptCable(editor, store, data, row(data.cables, ctl), { confirm: false });
+    expect(f).toMatchObject({ linked: false });
+    expect(f.cableId).not.toBe(l.cableId);
+    expect(await endsOf(store, f.cableId!)).toEqual([
+      ['A', ids.panel, '120v Power', 'CT06LCPA'],
+      ['B', p120, '120v Power', null],
+    ]);
   });
 });

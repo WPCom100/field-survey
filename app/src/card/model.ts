@@ -5,7 +5,7 @@
  */
 
 import { defaultDeviceText, displayNumber, isNew, reviewFields, type Role, type StoredOp, type Store } from '@field-survey/core';
-import { DEFAULT_PARAMS, cableTitle, editableKeys, fillLibraryCable, loadRuleParams, parseLibraryAccessories, type DeviceCables, type LibraryCable, type RuleParams } from '@field-survey/rules';
+import { DEFAULT_PARAMS, cableTitle, deviceFromText, editableKeys, fillLibraryCable, loadRuleParams, parseLibraryAccessories, type DeviceCables, type LibraryCable, type RuleParams } from '@field-survey/rules';
 
 import { loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import { cablesFor, codesOfDevice, deviceAddressNeeds, loadDeviceTypes, roleOfDevice, typeOf } from '../library/neuron';
@@ -413,13 +413,15 @@ type TypeLists = { state: string; default_cables?: unknown; optional_cables?: un
  * the optional ones in order, a draft type's rows among them (offered, never drafted, D288 (2)).
  * A run only an accessory the device does not carry would give is not offered (D288 (4)); every
  * row counts, whatever its code (T196, D287 (5)). The texts a row leaves empty come from the
- * per-code settings, by the device's `role` for a 120V run (`fillLibraryCable`).
+ * per-code settings, by the device's `role` for a power feed, To the device itself without one
+ * (`fillLibraryCable`, T204).
  */
 export function optionalCableOffers(
   plan: Pick<DeviceCables<unknown>, 'required' | 'optional'> | null,
   codes: readonly (string | null)[],
   role: Role = 'other',
   params: RuleParams = DEFAULT_PARAMS,
+  deviceText: string | null = null,
 ): CardCableOffer[] {
   if (!plan) return [];
   const have = new Map<string, number>();
@@ -432,7 +434,7 @@ export function optionalCableOffers(
     const n = seen.get(code) ?? 0;
     seen.set(code, n + 1);
     if ((have.get(code) ?? 0) !== n) continue; // already there, or an earlier run of the code is missing
-    const { cable } = fillLibraryCable(r.cable, role, params);
+    const { cable } = fillLibraryCable(r.cable, role, params, deviceText);
     out.push({ key: `${code}#${n + 1}`, title: cableTitle(cable.code, cable.to, cable.far), cable, via: r.via });
   }
   return out;
@@ -644,7 +646,7 @@ export async function loadDeviceCard(store: Store, deviceId: string): Promise<De
     (a, b) => Number(a.label === 'NEW') - Number(b.label === 'NEW') || a.label.localeCompare(b.label, 'en', { numeric: true }) || a.id.localeCompare(b.id),
   );
 
-  const cableOffers = optionalCableOffers(d.deleted_at ? null : cablesFor(types, d, carriedRows), connections.map((c) => c.cable), roleOfDevice(types, d), ruleParams);
+  const cableOffers = optionalCableOffers(d.deleted_at ? null : cablesFor(types, d, carriedRows), connections.map((c) => c.cable), roleOfDevice(types, d), ruleParams, deviceFromText(d as Parameters<typeof deviceFromText>[0]));
   const accessoryOffers = optionalAccessoryOffers(type, accessories.map((a) => a.model));
   const accessoryOfferGroups = accessoryOfferBlocks(type, accessoryOffers, accessories);
 

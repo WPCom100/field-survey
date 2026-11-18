@@ -18,6 +18,7 @@ import { roleOf, type ConnectionStatus, type Role } from '@field-survey/core';
 import { DEFAULT_PARAMS, type ParamRef, type RuleParams } from '../params';
 import type { Rule, RuleContext } from '../rule';
 import type { DeviceRow, LibraryTypeRow, PlaceholderRow } from '../snapshot';
+import { feedSource, isFeedCode } from './feeds';
 import { SIGNAL, cableOf, deviceLabel, str } from './shared';
 
 /** The cable codes a library row may name (CLAUDE.md §3). */
@@ -400,28 +401,36 @@ export function deviceCables(ctx: RuleContext, d: DeviceRow): DeviceCables<Libra
 
 /**
  * A library run with the texts its row leaves empty filled from the per-code settings (T199, D290
- * (3), D293): From `R2g.from`, To `R2g.to` — a 120V run by what it feeds first (`R2g.to_120v`, the
- * device's role) — the far end `R2g.far` and the starting status `R2g.status`. A text typed on
- * the row wins. A panic run has no far end and no To among the defaults: it runs to a device a
- * person picks, never to a generic label (D293 (1), D294). `params` are the settings read, for
+ * (3), D293): From `R2g.from`, To `R2g.to` — a power feed by what it feeds first (`R2g.to_120v`,
+ * the device's role) — the far end `R2g.far` and the starting status `R2g.status`. A text typed on
+ * the row wins. A power feed (`isFeedCode`: 120V, 277V, 208V …, T204) reads From its source To the
+ * device: with no setting its From and far end are `<n>v Power` and its To `deviceText`, the
+ * device's own name. A panic run has no far end and no To among the defaults: it runs to a device
+ * a person picks, never to a generic label (D293 (1), D294). `params` are the settings read, for
  * the proposal's `params`.
  */
-export function fillLibraryCable(c: LibraryCable, role: Role, params: RuleParams = DEFAULT_PARAMS): { cable: LibraryCable; params: ParamRef[] } {
+export function fillLibraryCable(c: LibraryCable, role: Role, params: RuleParams = DEFAULT_PARAMS, deviceText: string | null = null): { cable: LibraryCable; params: ParamRef[] } {
   const refs: ParamRef[] = [];
   const read = (key: string, k: string = c.code): string | null => {
     refs.push(['R2g', key, k]);
     const v = params.entry('R2g', key, k);
     return typeof v === 'string' && v.trim() !== '' ? v : null;
   };
-  const from = c.from ?? read('from');
-  const to = c.to ?? (c.code === '120V' ? read('to_120v', role) : null) ?? read('to');
-  const far = c.far ?? read('far');
+  const feed = isFeedCode(c.code);
+  const from = c.from ?? read('from') ?? (feed ? feedSource(c.code) : null);
+  const to = c.to ?? (feed ? read('to_120v', role) : null) ?? read('to') ?? (feed ? deviceText : null);
+  const far = c.far ?? read('far') ?? (feed ? feedSource(c.code) : null);
   let status = c.status;
   if (!status) {
     const s = read('status');
     status = s && STATUSES.includes(s) ? (s as ConnectionStatus) : null;
   }
   return { cable: { ...c, from, to, far, status }, params: refs };
+}
+
+/** A device as a library run's From names it when the run gives no text: its panel tag, else its Device text, else its ID. */
+export function deviceFromText(d: Pick<DeviceRow, 'panel_name' | 'device' | 'display_id'>): string | null {
+  return str(d.panel_name) ?? str(d.device) ?? str(d.display_id);
 }
 
 /** The first (by id) of `placeholders` labelled `label`, case-insensitively. */
@@ -444,7 +453,7 @@ export function libraryCablePayload(
   const ph = c.far ? placeholderLabelled(placeholders, c.far) : null;
   const near: Record<string, unknown> = {
     side: 'A', endpoint_kind: 'device', device_id: d.id, level_id: d.level_id,
-    from_text: c.from ?? str(d.panel_name) ?? str(d.device) ?? str(d.display_id), to_text: c.to,
+    from_text: c.from ?? deviceFromText(d), to_text: c.to,
     ...(c.status ? { status: c.status, status_source: 'derived' } : {}),
   };
   const far: Record<string, unknown> = ph
@@ -465,7 +474,7 @@ function countCode(ctx: RuleContext, d: DeviceRow, code: string): number {
 export const R2g: Rule = {
   id: 'R2g',
   title: 'Device-type library cables',
-  text: "A device's cables come from the Library (D290): the default cables of its accepted type, and of the accessories it carries (D288), are offered as drafts where the device lacks them. A run whose row gives no text takes its From / To / far end / starting status from the per-code settings (0-10V → Fixtures; 120V from 120v Power, To by what it feeds); a panic run's far end is left for a person to pick (D294). Optional cables are offered on the card, never drafted (D292 (3)). Unison (U) stays per level (R2e).",
+  text: "A device's cables come from the Library (D290): the default cables of its accepted type, and of the accessories it carries (D288), are offered as drafts where the device lacks them. A run whose row gives no text takes its From / To / far end / starting status from the per-code settings (0-10V → Fixtures; a power feed — 120V, 277V, 208V — from its source, <n>v Power, To by what it feeds); a panic run's far end is left for a person to pick (D294). Optional cables are offered on the card, never drafted (D292 (3)). Unison (U) stays per level (R2e).",
   run(ctx) {
     for (const d of ctx.index.device.values()) {
       const plan = deviceCables(ctx, d);
@@ -478,7 +487,7 @@ export const R2g: Rule = {
         const n = seen.get(code) ?? 0;
         seen.set(code, n + 1);
         if (countCode(ctx, d, code) > n) continue; // the device already has this run
-        const { cable, params } = fillLibraryCable(r.cable, role, ctx.params);
+        const { cable, params } = fillLibraryCable(r.cable, role, ctx.params, deviceFromText(d));
         const title = cableTitle(cable.code, cable.to, cable.far);
         ctx.propose({
           subject: { entity_kind: 'device', entity_id: d.id, level_id: d.level_id },

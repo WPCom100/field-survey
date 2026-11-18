@@ -157,7 +157,7 @@ describe('device-type library editor (T48, one library: T197)', () => {
     const p = await project('Tower');
     const id = await createType(lib, store, { model: 'DALI-GW', category: 'Equipment' });
     const dx = { ...blankCable('DX'), to: 'DALI-2 bus', far: 'Fixtures' };
-    expect((await loadLibrary(store)).codes).toEqual(['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', 'D']);
+    expect((await loadLibrary(store)).codes).toEqual(['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', '277V', '208V', 'D']);
     await expect(updateType(lib, store, id, { optionalCables: [dx] })).rejects.toThrow(/"DX" is not a cable code/);
     // the app library reads its own accepted Rules: a draft word is not enough
     await setRuleParam(lib, 'R3', 'signal', { DX: 'DALI-2' });

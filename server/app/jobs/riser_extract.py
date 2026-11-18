@@ -44,6 +44,7 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageDraw
 
 from app import roles
+from app.feeds import FEED_CODES, feed_label, is_feed_code
 from app.ids import uuid7
 from app.jobs import bom_extract as bx
 
@@ -90,8 +91,9 @@ CODES = ("X", "N", "NG", "U", "F", "P", "UV")
 RUN_CODES = ("X", "N", "NG", "F", "P", "UV")
 """Bubble codes that are cable runs; `U` is a chain link (see the module docstring)."""
 
-GUESS_CODES = ("X", "N", "NG", "U", "F", "P", "UV", "0-10V", "120V")
-"""What a line with no bubble may be guessed as: every cable code (CLAUDE.md §3), D192."""
+GUESS_CODES = ("X", "N", "NG", "U", "F", "P", "UV", "0-10V", *FEED_CODES)
+"""What a line with no bubble may be guessed as: every cable code (CLAUDE.md §3), D192; the feeds
+277V and 208V since T204 (the model's schema still offers 120V alone: its recordings stay)."""
 
 LINE_TOUCH_PT = 2.0
 """Segment ends this close join one line; a line end this close to a symbol box touches it."""
@@ -125,15 +127,21 @@ LABEL_GUESS_CONFIDENCE = 0.5
 
 LABEL_GUESSES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"0-10V"), "0-10V"),
+    # a universal 100-277V / 120-277V input reads as the 120V feed, first
     (re.compile(r"\b120V\b|\b1[02]0-277V\b"), "120V"),
+    # T204: a feed printed 277V or 208V alone (not the end of a range, not 120/208V)
+    (re.compile(r"(?<![-/\d])277V\b"), "277V"),
+    (re.compile(r"(?<![-/\d])208V\b"), "208V"),
 ]
 
 GUESS_PLACEHOLDERS: dict[str, tuple[str, str]] = {
     "0-10V": ("Fixtures", "fixtures"),
-    "120V": ("120v Power", "power"),
+    **{code: (feed_label(code), "power") for code in FEED_CODES},
 }
-"""The library's far end for a guessed code (R2c / R2d, D52): offered as the To candidate so an
-accepted line meets the library's row for the same device (D194)."""
+"""The library's placeholder for a guessed code (R2g.far, D52, D194): a 0-10V line's far end
+(`Fixtures`, the To candidate) and a feed's source (`120v Power`, `277v Power`, `208v Power`, the
+From candidate — a feed reads From its source To the device, T204), so an accepted line meets
+the library's row for the same device."""
 
 LOAD_LABEL_RE = re.compile(r"^(?:TO\s+)?LOAD(?:\s+(?:CKTS?|CIRCUITS?))?$")
 """A line's text naming its panel's load circuits — the relay panels' `TO LOAD CKTS`, the
@@ -2746,21 +2754,31 @@ class _Build:
                         **({"reason": b.guess_reason} if b.guess_reason else {}),
                     }
                 )
-                # the library's far end for that code (D194): an accepted line meets R2c / R2d;
-                # a load-circuit line's is the fixtures (D221)
+                # the library's placeholder for that code (D194): an accepted line meets its
+                # row; a load-circuit line's far end is the fixtures (D221)
                 load = b.guess_reason == "load"
                 far_end = LOAD_PLACEHOLDER if load else GUESS_PLACEHOLDERS.get(b.guess)
                 if far_end and frm is not None and not any(c["side"] == "to" for c in candidates):
+                    feed = not load and is_feed_code(b.guess)
+                    if feed:
+                        # a feed reads From its source To the device (T204, D300 (3)): the device
+                        # the line leaves is the To, the source placeholder the From
+                        for c in candidates:
+                            if c["side"] == "from":
+                                c["side"] = "to"
                     candidates.append(
                         {
-                            "side": "to",
+                            "side": "from" if feed else "to",
                             "kind": "placeholder",
                             "id": str(self.placeholder(*far_end)),
                             "label": far_end[0],
                             "confidence": round(b.guess_confidence, 3),
                         }
                     )
-                    to_label = to_label or far_end[0]
+                    if feed:
+                        from_label, to_label = to_label or far_end[0], from_label
+                    else:
+                        to_label = to_label or far_end[0]
         if frm is None or (to is None and not to_label):
             conflicts.append("endpoint:unresolved")
         if confidence < LOW_CONFIDENCE:

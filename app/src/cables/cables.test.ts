@@ -127,7 +127,7 @@ describe('cable / riser view (T39)', () => {
     const { store, id } = await setup();
     const data = await loadCables(store, PROJECT);
     const titles = (by: 'vertical' | 'level' | 'code', f = {}) => groupCables(data, by, f).map((g) => `${g.title} ${g.rows.length}`);
-    expect(titles('vertical')).toEqual(['Vertical: Rack 06M DMX 1', '06M-01 → N (network) 1', '06M-01 → No code 1', '06M-01 → F (fiber) 1', '06M-01 → X (DMX) 1', 'Same-floor: U (Unison) 1', 'Single-row: P · 0-10V · 120V 1']);
+    expect(titles('vertical')).toEqual(['Vertical: Rack 06M DMX 1', '06M-01 → N (network) 1', '06M-01 → No code 1', '06M-01 → F (fiber) 1', '06M-01 → X (DMX) 1', 'Same-floor: U (Unison) 1', 'Single-row: P · 0-10V · power feeds 1']);
     expect(titles('level')).toEqual(['Level 03 3', 'Level 06M 7', 'Level 09 1']);
     expect(titles('level', { levelId: id.l03 })).toEqual(['Level 03 3']);
     expect(titles('code')).toEqual(['X (DMX) 2', 'N (network) 1', 'U (Unison) 1', 'F (fiber) 1', '0-10V 1', 'No code 1']);

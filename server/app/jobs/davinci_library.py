@@ -76,6 +76,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth import system_user, upsert_user
+from app.feeds import FEED_CODES
 from app.ids import uuid7
 from app.jobs import runner
 from app.models import FieldHead, ImportBatch, LibraryType, Op, Project, User, Vocab
@@ -174,8 +175,9 @@ EXCEPTION_RACK_SHELL: dict[str, str] = {
 NOT_A_POWER_SUPPLY = re.compile(r"no power supply", re.I)
 # Ethernet is `NG` (network + ground) on these categories, `N` elsewhere.
 GROUND_CATEGORIES = frozenset({"Touchscreen", "Station"})
-# One row per device with `qty` = port count: P and 0-10V (CLAUDE.md §3) and DALI loops (as 0-10V).
-SINGLE_ROW = frozenset({"P", "0-10V", "120V", "D"})
+# One row per device with `qty` = port count: P and 0-10V (CLAUDE.md §3) and DALI loops (as 0-10V);
+# every power feed (120V, 277V, 208V — `app.feeds`, T204) is one row too.
+SINGLE_ROW = frozenset({"P", "0-10V", "D", *FEED_CODES})
 # A type with any of these properties is addressed on the network: it carries a Neuron ID.
 NEURON_PROPERTIES = ("IP Address", "Subnet Mask", "Gateway Address")
 DATASHEET = "Datasheet"

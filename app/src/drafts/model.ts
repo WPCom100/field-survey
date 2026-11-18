@@ -7,7 +7,7 @@
  */
 
 import { canonicalCategory, isRole, roleOfCategory, type Role, type Store } from '@field-survey/core';
-import { cableCodes, loadRuleParams } from '@field-survey/rules';
+import { cableCodes, loadRuleParams, type RuleParams } from '@field-survey/rules';
 
 import { accessoryTypeOf, listsAccessory, loadDeviceTypes, roleOfDevice, typeOfModel, type DeviceTypes } from '../library/neuron';
 
@@ -139,6 +139,8 @@ export type DraftReviewData = {
   devicesLive: { id: string; levelId: string; label: string; displayId: string | null; panelName: string | null; category: string | null; role: Role; device: string | null; baselineRef: string | null }[];
   /** The project's cable codes (`cableCodes`: the master's, then any its Rules give a signal word — T121). */
   codes: string[];
+  /** The project's rule parameters: a code's placeholder and a feed's To follow its settings (T204). */
+  params: RuleParams;
 };
 
 /** The minimum for Accept all (Phase 3 §3.3); each accept is still recorded as a reviewed op. */
@@ -580,11 +582,13 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
   for (const d of devices) bump(levelKeyOf(d.levelId, d.sourceRef, d.levelBasis), d.levelCode, 'devices', d.state === 'proposed');
   for (const c of cables) bump(levelKeyOf(c.levelId, c.sourceRef), c.levelCode, 'cables', c.state === 'proposed');
 
+  const params = await loadRuleParams(store, projectId);
   const data: DraftReviewData = {
     levels: levelRows,
     devices,
     cables,
-    codes: cableCodes(await loadRuleParams(store, projectId)),
+    codes: cableCodes(params),
+    params,
     placeholders: placeholders.map((p) => ({ id: p.id, label: p.label, kind: p.kind, levelId: p.level_id })),
     devicesLive: live.map((d) => ({
       id: String(d.id),

@@ -117,6 +117,8 @@ export function riserSignal(label: string | null | undefined): readonly string[]
   if (/ FIBER | FIBRE /.test(t)) return ['F'];
   if (/ PANIC /.test(t)) return ['P'];
   if (/ 0-10V /.test(t)) return ['0-10V'];
+  if (/ 277V /.test(t)) return ['277V'];
+  if (/ 208V /.test(t)) return ['208V'];
   if (/ 120V /.test(t)) return ['120V'];
   if (/ NETWORK | NET /.test(t)) return ['N', 'NG'];
   return null;
@@ -346,7 +348,7 @@ export function codeRank(code: string | null, names: CodeNames = DEFAULT_NAMES):
  */
 export function verticalOf(r: CableRow, names: CodeNames = DEFAULT_NAMES): { key: string; title: string; rank: number } {
   if (r.vertical) return { key: `v:${r.vertical}`, title: `Vertical: ${r.vertical}`, rank: 0 };
-  if (r.singleRow) return { key: 'single', title: 'Single-row: P · 0-10V · 120V', rank: 3 };
+  if (r.singleRow) return { key: 'single', title: 'Single-row: P · 0-10V · power feeds', rank: 3 };
   if (r.a && r.b && r.levelIds.length === 1) return { key: `same:${r.code ?? ''}`, title: `Same-floor: ${codeTitle(r.code, names)}`, rank: 2 };
   const from = r.a?.endpoint ?? r.b?.endpoint ?? '(no endpoint)';
   return { key: `run:${from}:${r.code ?? ''}`, title: `${from} → ${codeTitle(r.code, names)}`, rank: 1 };

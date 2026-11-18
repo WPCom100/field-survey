@@ -4,8 +4,12 @@
  */
 
 import { OpError, vocab, type Editor, type Op } from '@field-survey/core';
+import { cableCodes, deviceFromText, isFeedCode, loadRuleParams, refillEndTexts } from '@field-survey/rules';
 
 import { FIELD_SURVEY } from '../card/actions';
+import { TO_WORDS } from '../drafts/actions';
+import { loadDeviceTypes, roleOfDevice } from '../library/neuron';
+import { connectionCodeChoices } from './model';
 
 /**
  * Status tap on an end: the status plus who surveyed it and when, `status_source = surveyed`, as
@@ -47,6 +51,79 @@ export function setEndText(editor: Editor, endId: string, field: 'from_text' | '
  */
 export function setCableTermKit(editor: Editor, cableId: string, value: boolean | null): Promise<Op | null> {
   return editor.setField('cable', cableId, 'term_kit', value, FIELD_SURVEY);
+}
+
+type Row = Record<string, unknown>;
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+
+/**
+ * Change a connection's code (T204, D300 (4)): the cable's code, and the texts that follow it —
+ * each of the device end's From / To and the far end that is still what the old code generated
+ * (`refillEndTexts`: the project's Rule defaults, the draft accept's `<word> to <far end>` To)
+ * becomes what the new code generates; a text a person typed is kept (D32). A far end on the old
+ * code's placeholder moves to the new code's, made in the project when it has none yet. Among the
+ * codes of the cable's row kind only (`connectionCodeChoices`). One `Correction` group.
+ */
+export async function setConnectionCode(editor: Editor, cableId: string, code: string): Promise<Op[]> {
+  const store = editor.store;
+  const cable = await store.get<Row>('cable', cableId);
+  if (!cable || cable.deleted_at) throw new OpError('This connection is not on this iPad.');
+  const was = str(cable.cable);
+  if (was === code) return [];
+  const params = await loadRuleParams(store, String(cable.project_id));
+  const choices = connectionCodeChoices(cableCodes(params), !!cable.single_row);
+  if (!choices.includes(code)) throw new OpError(`This connection's code can be one of: ${choices.join(' · ')}.`);
+  const ends = await store.list<Row>('cable_end', { where: 'cable_id = ? AND deleted_at IS NULL', params: [cableId], orderBy: 'side, id' });
+  // the end whose texts the code generated: the device end (side A of a library row or a feed)
+  const near = ends.find((e) => str(e.device_id)) ?? ends[0] ?? null;
+  const far = ends.find((e) => e !== near) ?? null;
+  const types = await loadDeviceTypes(store);
+  const deviceOf = async (e: Row | null) => (e && str(e.device_id) ? await store.get<Row>('device', String(e.device_id)) : null);
+  const nameOf = (d: Row) => deviceFromText({ panel_name: str(d.panel_name), device: str(d.device), display_id: str(d.display_id) });
+  const device = await deviceOf(near);
+  const farDevice = await deviceOf(far);
+  const farPlaceholder = far && str(far.placeholder_id) ? await store.get<Row>('placeholder', String(far.placeholder_id)) : null;
+  const r = near
+    ? refillEndTexts(
+        {
+          was,
+          now: code,
+          role: device ? roleOfDevice(types, device) : null,
+          deviceText: device ? nameOf(device) : str(near.from_text),
+          from: str(near.from_text),
+          to: str(near.to_text),
+          far: farPlaceholder ? String(farPlaceholder.label) : farDevice ? null : far ? str(far.from_text) : null,
+          words: TO_WORDS,
+        },
+        params,
+      )
+    : null;
+  // a two-ended run's other device end reads its own "<word> to <far end>" To
+  const rFar =
+    far && farDevice
+      ? refillEndTexts({ was, now: code, role: roleOfDevice(types, farDevice), deviceText: nameOf(farDevice), from: str(far.from_text), to: str(far.to_text), far: null, words: TO_WORDS }, params)
+      : null;
+  let target: Row | null = null;
+  if (r?.changed.includes('far') && far && farPlaceholder) {
+    const k = r.far!.toLowerCase();
+    target = (await store.list<Row>('placeholder', { where: 'project_id = ?', params: [String(cable.project_id)], orderBy: 'id' })).find((p) => String(p.label).toLowerCase() === k) ?? null;
+  }
+  return editor.group({ change_type: 'Correction', reason: `Cable code ${was ?? '?'} → ${code}` }, async (g) => {
+    await g.setField('cable', cableId, 'cable', code);
+    if (!r || !near) return;
+    const nearFields: Row = {};
+    if (r.changed.includes('from')) nearFields.from_text = r.from;
+    if (r.changed.includes('to')) nearFields.to_text = r.to;
+    if (Object.keys(nearFields).length) await g.setFields('cable_end', String(near.id), nearFields);
+    if (far && rFar?.changed.includes('to')) await g.setField('cable_end', String(far.id), 'to_text', rFar.to);
+    if (!r.changed.includes('far') || !far) return;
+    if (farPlaceholder) {
+      const placeholderId = target ? String(target.id) : (await g.create('placeholder', { project_id: cable.project_id, label: r.far, kind: isFeedCode(code) ? 'power' : String(farPlaceholder.kind ?? 'custom') })).id;
+      await g.setFields('cable_end', String(far.id), { placeholder_id: placeholderId, from_text: r.far });
+    } else {
+      await g.setField('cable_end', String(far.id), 'from_text', r.far);
+    }
+  });
 }
 
 /**

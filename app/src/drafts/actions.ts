@@ -14,7 +14,7 @@
  */
 
 import type { EditBatch, EditContext, Editor, Op, Store } from '@field-survey/core';
-import { CABLE_CODES, DEVICE_CATEGORIES, hashUuid } from '@field-survey/rules';
+import { CABLE_CODES, DEFAULT_PARAMS, DEVICE_CATEGORIES, codePlaceholder, codePlaceholderLabels, feedTo, hashUuid, isFeedCode, isSingleRowCode, type RuleParams } from '@field-survey/rules';
 import { canonicalCategory, roleOfCategory, type Role } from '@field-survey/core';
 
 import {
@@ -314,18 +314,67 @@ export async function setEndpoint(editor: Editor, store: Store, draftId: string,
   return editor.setField('draft_cable', draftId, 'candidates', withChosen(raw.candidates, side, pick), ctx(`Draft review: ${side} end ${pick ? `→ ${pick.label}` : 'cleared'}`));
 }
 
-/**
- * A code's placeholder far end (CLAUDE.md §3; `R2g.far`'s defaults): the To that follows a changed
- * code (T128). A panic run has none: it runs to a device the reviewer picks (D293 (1), D294).
- */
-export const CODE_TO: Readonly<Record<string, string>> = { '0-10V': 'Fixtures', '120V': '120v Power' };
-const CODE_TO_LABELS = new Set(Object.values(CODE_TO).map((l) => l.toLowerCase()));
+/** The side of a draft that holds its code's placeholder: a feed's source is its From (T204), any other run's far end its To. */
+const placeholderSide = (code: string | null): Side => (isFeedCode(code) ? 'from' : 'to');
 
 /**
- * Set an open cable draft's code (T108 / T128): on any open draft, the project's codes. A change
- * from the code the draft had (or, with none, from the riser's guess) moves a To that is one of
- * the codes' placeholders (`CODE_TO`) to the new code's — unless the To was picked by hand or the
- * project has no such placeholder. The first change keeps the draft's own code (`code_set`), so
+ * What a code change does to a draft's endpoints (T128, T204; D300 (3), (4)), or null when nothing
+ * moves. Two steps, each only over what the old code generated:
+ *
+ * 1. **Direction.** A power feed reads From its source To the device; any other run From the
+ *    device. Moving between a feed code and another, the draft is turned round — every candidate
+ *    changes side — when the old code's placeholder side is empty or holds one of the codes'
+ *    placeholders nobody picked by hand, and the other side is a device.
+ * 2. **Placeholder.** The new code's placeholder (`codePlaceholder`: `R2g.far`, the project's own
+ *    nomenclature included — `120v Power`, `277v Power`, `Fixtures`) takes its side when that side
+ *    is empty or holds a codes' placeholder nobody picked; a code with none in the project (a
+ *    panic run's far end is a device, D294) clears it for the reviewer to pick.
+ */
+function followCode(data: DraftReviewData, c: CableDraftRow, candidates: Record<string, unknown>[], prev: string | null, code: string): Record<string, unknown>[] | null {
+  const generated = codePlaceholderLabels(data.params, [...data.codes, ...(prev ? [prev] : []), code]);
+  let list = candidates;
+  let ends = { ...c.ends };
+  let hand = { ...c.handPicked };
+  let moved = false;
+  const isGenerated = (side: Side) => {
+    const e = ends[side];
+    return !!e && e.kind === 'placeholder' && !hand[side] && generated.has(e.label.toLowerCase());
+  };
+  const from = placeholderSide(prev);
+  const to = placeholderSide(code);
+  if (from !== to) {
+    const other: Side = from === 'from' ? 'to' : 'from';
+    const device = ends[other];
+    if ((ends[from] === null || isGenerated(from)) && device && device.kind !== 'placeholder') {
+      list = list.map((v) => (v.side === 'from' ? { ...v, side: 'to' } : v.side === 'to' ? { ...v, side: 'from' } : v));
+      ends = { from: ends.to, to: ends.from };
+      hand = { from: hand.to, to: hand.from };
+      moved = true;
+    }
+  }
+  const here = ends[to];
+  if (here === null || isGenerated(to)) {
+    const label = codePlaceholder(data.params, code);
+    const p = label ? data.placeholders.find((x) => x.label.toLowerCase() === label.toLowerCase()) : undefined;
+    if (p) {
+      if (here?.id !== p.id) {
+        const pick: Endpoint = { kind: 'placeholder', id: p.id, label: p.label, levelId: p.levelId };
+        list = withChosen(list, to, pick).map((v) => (v.side === to && v.id === p.id && v.chosen === true ? { ...v, follows_code: true } : v));
+        moved = true;
+      }
+    } else if (here) {
+      list = list.filter((v) => !(v.side === to && v.kind === 'placeholder' && generated.has(String(v.label ?? '').toLowerCase())));
+      moved = true;
+    }
+  }
+  return moved ? list : null;
+}
+
+/**
+ * Set an open cable draft's code (T108 / T128 / T204): on any open draft, the project's codes. A
+ * change from the code the draft had (or, with none, from the riser's guess) turns the draft round
+ * between a power feed and any other run and moves the code's placeholder (`followCode`) — never
+ * an end the reviewer picked by hand. The first change keeps the draft's own code (`code_set`), so
  * Accept writes `edited`. One group.
  */
 export async function setCableCode(editor: Editor, store: Store, data: DraftReviewData, draftId: string, code: string): Promise<Op[]> {
@@ -342,14 +391,11 @@ export async function setCableCode(editor: Editor, store: Store, data: DraftRevi
     candidates = [...candidates, { side: 'code_set', was }];
     changed = true;
   }
-  const to = c.ends.to;
   const prev = was ?? c.codeGuess?.value ?? null;
-  const target = CODE_TO[code];
-  if (prev !== code && target && to?.kind === 'placeholder' && !c.handPicked.to && CODE_TO_LABELS.has(to.label.toLowerCase())) {
-    const p = data.placeholders.find((x) => x.label.toLowerCase() === target.toLowerCase());
-    if (p && p.id !== to.id) {
-      const pick: Endpoint = { kind: 'placeholder', id: p.id, label: p.label, levelId: p.levelId };
-      candidates = withChosen(candidates, 'to', pick).map((v) => (v.side === 'to' && v.id === p.id && v.chosen === true ? { ...v, follows_code: true } : v));
+  if (prev !== code) {
+    const next = followCode(data, c, candidates, prev, code);
+    if (next) {
+      candidates = next;
       changed = true;
     }
   }
@@ -370,8 +416,12 @@ const SIGNAL_TO: Readonly<Record<string, string>> = {
   UV: 'UHCI-WM partition sensor',
   '0-10V': '0-10V',
   '120V': '120V',
+  '277V': '277V',
+  '208V': '208V',
 };
-const SINGLE_ROW = new Set(['P', '0-10V', '120V']);
+
+/** The words `toText` spells each code with: what a code change reads a generated To by (T204, `refillEndTexts`). */
+export const TO_WORDS: Readonly<Record<string, string>> = SIGNAL_TO;
 
 /**
  * The master's To template (D32): `<signal> to [Level nn ]<far end>`, the far end's level only when
@@ -434,31 +484,39 @@ export function makeEnds(data: DraftReviewData, c: Pick<CableDraftRow, 'ends'>):
 }
 
 /**
- * The library's one row per device for a riser line accepted as `0-10V` or `120V` (D194, D52; the
- * texts R2c / R2d wrote, kept for an accepted riser line — D289 (3)): a Relay panel's 0-10V run to its far end (`Fixtures`), an NSPS's or rack's 120V row
- * `120v Power` → `P-NSPS-D Power Supply` / `Equipment rack`; and a relay or Foundry panel's load
- * circuits, `120V` → `Fixtures` (D221) — `exact`: matched by its two ends only, since the panel's
- * 120V feed is another cable. Null when the code, the device's role (T112: its type's, else its
- * category's) or the ends (one device, one placeholder) do not fit the table.
+ * The library's one row per device for a riser line accepted as `0-10V` or a power feed (D194,
+ * D52; T204): a Relay panel's 0-10V run to its far end (`Fixtures`); a **feed** (`isFeedCode`:
+ * 120V, 277V, 208V …) between a device and a placeholder reads From the placeholder — its source,
+ * `120v Power` — To what it feeds (`R2g.to_120v` by role: `P-NSPS-D Power Supply`, `Equipment
+ * rack`; else the device's own name), whichever way round the draft has its ends (D300 (3)); and
+ * a relay or Foundry panel's load circuits, `120V` → `Fixtures` (D221) — `exact`: matched by its
+ * two ends only, since the panel's feed is another cable. Null when the code, the device's role
+ * (T112: its type's, else its category's) or the ends (one device, one placeholder) do not fit.
  */
-export function libraryRow(code: string, a: RealEnd, b: RealEnd): { device: RealEnd; far: RealEnd; from: string; to: string; exact: boolean } | null {
+export function libraryRow(code: string, a: RealEnd, b: RealEnd, params: RuleParams = DEFAULT_PARAMS): { device: RealEnd; far: RealEnd; from: string; to: string; exact: boolean } | null {
   const isDevice = (e: RealEnd) => e.kind === 'device' || e.kind === 'draft';
   const [device, far] = isDevice(a) && b.kind === 'placeholder' ? [a, b] : isDevice(b) && a.kind === 'placeholder' ? [b, a] : [null, null];
   if (!device || !far) return null;
   const role = device.role ?? roleOfCategory(device.category);
   if (code === '0-10V' && role === 'relay_panel') return { device, far, from: device.text, to: far.text, exact: false };
-  if (code === '120V' && role === 'nsps') return { device, far, from: '120v Power', to: 'P-NSPS-D Power Supply', exact: false };
-  if (code === '120V' && role === 'equipment_rack') return { device, far, from: '120v Power', to: 'Equipment rack', exact: false };
-  if (code === '120V' && (role === 'relay_panel' || role === 'foundry_panel') && far.placeholderKind === 'fixtures') return { device, far, from: device.text, to: far.text, exact: true };
-  return null;
+  if (!isFeedCode(code)) return null;
+  if (far.placeholderKind === 'fixtures') return role === 'relay_panel' || role === 'foundry_panel' ? { device, far, from: device.text, to: far.text, exact: true } : null;
+  return { device, far, from: far.text, to: feedTo(params, code, role) ?? device.text, exact: false };
 }
 
-/** A live cable of this code with an end on this device (the library's one row per device). */
+/**
+ * A live cable of this code with an end on this device (the library's one row per device); a
+ * feed's leaves out the panel's load circuits (D221: the cable whose other end is a fixtures
+ * placeholder).
+ */
 async function deviceCableOfCode(store: Store, projectId: string, code: string, deviceId: string): Promise<Record<string, unknown> | null> {
   const rows = await store.db.query<Record<string, unknown>>(
     `SELECT c.* FROM cable c JOIN cable_end e ON e.cable_id = c.id
-     WHERE c.project_id = ? AND c.cable = ? AND e.device_id = ? AND c.deleted_at IS NULL AND e.deleted_at IS NULL ORDER BY c.id LIMIT 1`,
-    [projectId, code, deviceId],
+     WHERE c.project_id = ? AND c.cable = ? AND e.device_id = ? AND c.deleted_at IS NULL AND e.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM cable_end o JOIN placeholder p ON p.id = o.placeholder_id
+                       WHERE o.cable_id = c.id AND o.id <> e.id AND o.deleted_at IS NULL AND p.kind = 'fixtures' AND ?)
+     ORDER BY c.id LIMIT 1`,
+    [projectId, code, deviceId, isFeedCode(code) ? 1 : 0],
   );
   return rows[0] ?? null;
 }
@@ -467,7 +525,7 @@ async function deviceCableOfCode(store: Store, projectId: string, code: string, 
  * The cable and its ends for an accepted draft (D32: From / To written once from the master's
  * templates, then stored): side A on the draft's From end — From its text, To "<signal> to [Level
  * nn ]<far end>"; side B likewise back, or the placeholder's own label as From with no To (as the
- * library's runs, T48). P, 0-10V and 120V are single-row.
+ * library's runs, T48). P, 0-10V and the power feeds are single-row (`isSingleRowCode`).
  * A riser draft's `source_ref` becomes `riser_ref` in its blob form (D191) and its A end names
  * the vertical.
  */
@@ -494,7 +552,7 @@ export function cablePayload(
       cable: code,
       qty: c.qty ?? 1,
       origin: c.origin === 'riser' ? 'riser' : 'manual',
-      single_row: SINGLE_ROW.has(code),
+      single_row: isSingleRowCode(code),
       riser_ref: riser ? { blob: opts.riserBlob ?? null, file: ref!.file ?? null, page: ref!.page, bbox: ref!.bbox, draft: c.id } : null,
       vertical: riser ? `${a.text} ${code}` : null,
       endpoint_confirmed: opts.confirm,
@@ -546,10 +604,11 @@ async function writeCable(
   a: RealEnd,
   b: RealEnd,
   opts: { confirm: boolean; riserBlob?: string | null },
+  params: RuleParams,
 ): Promise<{ cableId: string; linked: boolean }> {
-  // a 0-10V / 120V line meets the library's row for its device: one cable, not two (D194); a
-  // panel's load circuits only the cable with the same two ends (D221)
-  const lib = libraryRow(c.code!, a, b);
+  // a 0-10V line or a power feed meets the library's row for its device: one cable, not two
+  // (D194, T204); a panel's load circuits only the cable with the same two ends (D221)
+  const lib = libraryRow(c.code!, a, b, params);
   // an end that is still a draft has no cable in the baseline yet: nothing to link to
   const draftEnd = a.kind === 'draft' || b.kind === 'draft';
   const existing = draftEnd ? null : lib && !lib.exact ? await deviceCableOfCode(store, projectId, c.code!, lib.device.id) : await matchingCable(store, projectId, c.code!, a, b);
@@ -611,7 +670,7 @@ export async function acceptCable(
     // the reviewer said what the line is: its question is answered (T108)
     if (c.conflicts.includes('code:unknown')) await g.setField('draft_cable', c.id, 'conflicts', c.conflicts.filter((k) => k !== 'code:unknown'));
     await g.setField('draft_cable', c.id, 'state', edited ? 'edited' : 'accepted');
-    if (ends) result = await writeCable(g, store, projectId, c, ends.a, ends.b, opts);
+    if (ends) result = await writeCable(g, store, projectId, c, ends.a, ends.b, opts, data.params);
   });
   const r = result as { cableId: string; linked: boolean } | null;
   const pending = !!r && !!ends && (ends.a.kind === 'draft' || ends.b.kind === 'draft');
@@ -655,7 +714,7 @@ export async function acceptAll(
       await g.setField('draft_cable', c.id, 'candidates', withChosen(withChosen(raw.candidates, 'from', c.ends.from), 'to', c.ends.to));
       await g.setField('draft_cable', c.id, 'state', 'accepted');
       const ends = makeEnds(data, c);
-      if (ends) await writeCable(g, store, String(raw.project_id), c, ends.a, ends.b, { confirm: false, riserBlob: opts.riserBlob });
+      if (ends) await writeCable(g, store, String(raw.project_id), c, ends.a, ends.b, { confirm: false, riserBlob: opts.riserBlob }, data.params);
     }
   });
   return rows.length;
@@ -762,7 +821,7 @@ export async function commitWaitingCables(editor: Editor, store: Store, projectI
       if (l.levelId) await g.setField('cable_end', l.endId, 'level_id', l.levelId);
     }
     for (const t of texts) await g.setField('cable_end', t.endId, 'to_text', t.toText);
-    for (const { c, a, b } of ready) await writeCable(g, store, projectId, c, a, b, { confirm: c.confirmed, riserBlob: opts.riserBlob });
+    for (const { c, a, b } of ready) await writeCable(g, store, projectId, c, a, b, { confirm: c.confirmed, riserBlob: opts.riserBlob }, data.params);
   });
   return ready.length + links.length;
 }

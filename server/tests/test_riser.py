@@ -299,8 +299,86 @@ def test_model_lines_written_backwards_or_passing_through():
     assert ln.guess == "120V" and ln.guess_confidence == rx.MODEL_CONFIDENCE_CAP
     res = rx.build(rx.Riser([sheet]), tower_target())
     (c,) = res.cables
-    assert "endpoint:unresolved" not in c.conflicts and c.from_label == "CT22LCPA"
-    assert any(x["side"] == "from" for x in c.candidates)
+    # a feed: From its source To the panel (T204, D300 (3)); the printed text is the source's
+    assert "endpoint:unresolved" not in c.conflicts and c.to_label == "CT22LCPA"
+    assert c.from_label == "(24) 20A. 120V. FEED CIRCUITS"
+    assert [(x["side"], x["kind"]) for x in c.candidates if x["side"] in ("from", "to")] == [
+        ("to", "draft_device"),
+        ("from", "placeholder"),
+    ]
+
+
+def _one_device_band(name: str, model: str, role: str, category: str) -> tuple:
+    b = rx.Band(page=2, column=0, index=0, top=0.0, bottom=100.0, x0=0.0, x1=500.0)
+    dev = rx.Device(
+        id="new-1",
+        band=b,
+        role=role,
+        category=category,
+        model=model,
+        model_raw=model,
+        name=name,
+        qty=1,
+        qty_source="model",
+        accessories=[],
+        bbox=[10.0, 10.0, 60.0, 80.0],
+        label=name,
+        extraction="model",
+        confidence=0.85,
+    )
+    sheet = rx.Sheet(2, "002", 3000.0, 2000.0, False, [b], [dev], [], 0, 1)
+    return b, sheet, rx.Crop(b"", 1.0, 0.0, 0.0, 500, 100)
+
+
+def test_feeds_read_from_their_source():
+    """T204 (D300 (3)): Landry's Review draft "From EBDK To 120v Power" is backward — a feed
+    comes From the source power To the device. The EBDK's feed line, guessed 120V, is now a draft
+    From `120v Power` To the EBDK; a 277V or 208V feed From its own placeholder; a load-circuit
+    line (D221) and a 0-10V leader still From the device."""
+    line = dict.fromkeys(("to_level_code", "label", "note", "to_device", "from_label"))
+
+    def build(name, model, role, category, label, guess):
+        b, sheet, crop = _one_device_band(name, model, role, category)
+        item = {**line, "line_id": "new-l1", "bbox": [20, 90, 10, 10], "from_device": "new-1"}
+        item.update(to_label=label, label=label, code_guess=guess, confidence=0.8)
+        rx.apply_answer(sheet, b, crop, {"unlabelled_lines": [item]})
+        res = rx.build(rx.Riser([sheet]), tower_target())
+        (c,) = res.cables
+        ends = {x["side"]: x for x in c.candidates if x["side"] in ("from", "to")}
+        return c, ends, {p.label: p for p in res.placeholders}
+
+    # the case Landry saw: the EBDK's normal-power feed
+    c, ends, placeholders = build(
+        "EBDK", "EBDK", "ebdk", "Emergency Equipment", "NORMAL POWER", "120V"
+    )
+    assert (ends["from"]["kind"], ends["from"]["label"]) == ("placeholder", "120v Power")
+    assert (ends["to"]["kind"], ends["to"]["label"]) == ("draft_device", "EBDK")
+    assert ends["from"]["id"] == str(placeholders["120v Power"].id)
+    assert placeholders["120v Power"].kind == "power"
+    assert (c.from_label, c.to_label) == ("NORMAL POWER", "EBDK")
+    assert c.code is None and "code:unknown" in c.conflicts  # still a question (D192)
+    assert "endpoint:unresolved" not in c.conflicts
+    # 277V and 208V printed alone: their own source placeholders
+    assert rx.label_guess("(2) 20A. 277V. FEED CIRCUITS") == "277V"
+    assert rx.label_guess("208V 3PH FEED") == "208V"
+    assert rx.label_guess("UP TO (8) 20A 120-277V") == "120V"  # a range reads as 120V, as before
+    assert rx.label_guess("120/208V 3PH") is None  # which leg is not said
+    for code in ("277V", "208V"):
+        c, ends, placeholders = build(
+            "CT05LCPA", "ERP24", "relay_panel", "Power Distribution", f"{code} FEED", code
+        )
+        assert (ends["from"]["label"], ends["to"]["label"]) == (f"{code[:3]}v Power", "CT05LCPA")
+        assert placeholders[f"{code[:3]}v Power"].kind == "power"
+    # not feeds: a 0-10V leader and a load-circuit line stay From the device
+    c, ends, _ = build(
+        "CT05LCPA", "ERP24", "relay_panel", "Power Distribution", "TO 0-10V CONTROL", "0-10V"
+    )
+    assert (ends["from"]["label"], ends["to"]["label"]) == ("CT05LCPA", "Fixtures")
+    c, ends, _ = build(
+        "CT05LCPA", "ERP24", "relay_panel", "Power Distribution", "TO LOAD CKTS", "120V"
+    )
+    assert (ends["from"]["label"], ends["to"]["label"]) == ("CT05LCPA", "Fixtures")
+    assert (c.from_label, c.to_label) == ("CT05LCPA", "TO LOAD CKTS")
 
 
 def test_trunk_labels_resolve_by_role():
@@ -718,6 +796,20 @@ def test_lines_with_no_bubble(analysed):
         assert load.to_label == load.source_ref["label"]  # what the riser reads stays
     assert res.stats()["code_guesses"]["0-10V"] == 14
     assert res.stats()["code_guesses"]["120V"] == GUESS_120V + LOADS_001
+    # every feed line reads From its source To the device it leaves (T204, D300 (3))
+    feeds = [
+        c
+        for c in lines
+        if any(
+            x["side"] == "code" and x["value"] == "120V" and "reason" not in x for x in c.candidates
+        )
+    ]
+    assert len(feeds) == GUESS_120V
+    for c in feeds:
+        sides = {x["side"]: x for x in c.candidates if x["side"] in ("from", "to")}
+        assert (sides["from"]["kind"], sides["from"]["label"]) == ("placeholder", "120v Power")
+        assert sides["to"]["kind"] == "draft_device" and c.to_label == sides["to"]["label"]
+        assert c.from_label == c.source_ref["label"] or c.from_label == "120v Power"
 
 
 GUESS_120V = 35
@@ -1065,8 +1157,20 @@ def test_riser_job_with_claude_endpoints(session, store, factory):
         to = [x for x in c.candidates if x["side"] == "to"]
         assert [(x["value"], x.get("reason")) for x in code] == [("120V", "load")], c.source_ref
         assert [x["label"] for x in to] == ["Fixtures"], c.source_ref
-    # every line leaves a device on its own band: none passes through, none is written backwards
-    assert all(any(x["side"] == "from" for x in c.candidates or []) for c in unknown)
+
+    # every line leaves a device on its own band: none passes through, none is written backwards;
+    # a feed's device is its To, its source placeholder its From (T204)
+    def near(c):
+        feed = any(
+            x["side"] == "code" and rx.is_feed_code(x["value"]) and "reason" not in x
+            for x in c.candidates or []
+        ) and any(x["side"] == "from" and x["kind"] == "placeholder" for x in c.candidates or [])
+        return "to" if feed else "from"
+
+    assert all(
+        any(x["side"] == near(c) and x["kind"] == "draft_device" for x in c.candidates or [])
+        for c in unknown
+    )
     assert (
         sheet2["unlabelled_lines"] >= 20
         and sum(1 for c in unknown if c.source_ref["sheet"] == "002") == sheet2["unlabelled_lines"]

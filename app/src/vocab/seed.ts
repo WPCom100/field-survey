@@ -34,7 +34,7 @@ export const SEED_VOCAB: Readonly<Record<VocabListKey, readonly string[]>> = {
   photo_caption: STANDARD_PHRASES,
   type: [],
   category: DEVICE_CATEGORIES,
-  cable_code: ['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', 'D'],
+  cable_code: ['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', '277V', '208V', 'D'],
   // the Tower's drawing conventions; the same strings as `DEFAULT_*_PATTERNS` in
   // server/app/jobs/plan_analysis.py (D240)
   room_code_pattern: [String.raw`[A-Z]{2}\d{2}[A-Z]?-[A-Z0-9]{2,6}`],
@@ -79,6 +79,8 @@ export const PLACEHOLDER_KIND_LABEL: Readonly<Record<PlaceholderKind, string>> =
 export const SEED_PLACEHOLDERS: readonly { label: string; kind: PlaceholderKind }[] = [
   { label: 'Fixtures', kind: 'fixtures' },
   { label: '120v Power', kind: 'power' },
+  { label: '277v Power', kind: 'power' },
+  { label: '208v Power', kind: 'power' },
   { label: 'Stations & Sensors', kind: 'station_bus' },
   { label: 'Level 09', kind: 'level_not_in_scope' },
   { label: 'Level 10', kind: 'level_not_in_scope' },

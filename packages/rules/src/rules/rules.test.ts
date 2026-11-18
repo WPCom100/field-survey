@@ -842,7 +842,7 @@ describe('roles (T112, D201): R2e, the 120V To text and the Neuron ID exception 
     const feed = { code: '120V', single_row: true, qty: 1 };
     const nspsType = b.libraryType('P-NSPS-D-KIT', 'Equipment', { role: 'nsps', default_cables: [feed] });
     const nsps = b.device(level, 'Equipment', { display_id: '06M-05', device: 'P-NSPS-D-KIT', library_type_id: nspsType.id });
-    // a gateway of the same category, its type naming no role: the feed has no To by role
+    // a gateway of the same category, its type naming no role: no To by role, so the feed reads To the device
     const gwType = b.libraryType('RSN-DMX8-R', 'Equipment', { default_cables: [feed] });
     const gateway = b.device(level, 'Equipment', { display_id: '06M-06', device: 'RSN-DMX8-R', library_type_id: gwType.id });
     // a rack shell in Equipment Panels: the category names the role
@@ -851,7 +851,7 @@ describe('roles (T112, D201): R2e, the 120V To text and the Neuron ID exception 
     const out = run(b, [R2g]);
     expect(out.proposals.map((p) => [p.subject.entity_id, ...(['from_text', 'to_text'] as const).map((k) => (p.payload.ends as Record<string, unknown>[])[0]![k])])).toEqual([
       [nsps.id, '120v Power', 'P-NSPS-D Power Supply'],
-      [gateway.id, '120v Power', null],
+      [gateway.id, '120v Power', 'RSN-DMX8-R'], // a feed with no To by role runs To the device itself (T204)
       [rack.id, '120v Power', 'Equipment rack'],
     ]);
     expect(out.proposals[0]!.why).toBe('06M-05 is a P-NSPS-D-KIT (library: 120V → P-NSPS-D Power Supply).');

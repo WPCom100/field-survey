@@ -35,7 +35,7 @@ describe('vocabulary editor (T40)', () => {
     await loadStandard(library, store);
     const app = await loadVocab(store, null);
     expect(app.category.map((e) => e.value).sort()).toEqual([...SEED_VOCAB.category.filter((c) => c !== 'Sensor'), 'sensor'].sort());
-    expect(app.cable_code.map((e) => e.value)).toEqual(['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', 'D']); // T111 / D199: the codes, as a list
+    expect(app.cable_code.map((e) => e.value)).toEqual(['X', 'N', 'NG', 'U', 'F', 'P', 'UV', '0-10V', '120V', '277V', '208V', 'D']); // T111 / D199: the codes, as a list
     // the screen's lists: a project's leave the two out
     expect(listsOf('project').map((l) => l.list)).toEqual(VOCAB_LISTS.map((l) => l.list).filter((l) => l !== 'category' && l !== 'cable_code'));
     expect(listsOf('app').map((l) => l.list)).toEqual(VOCAB_LISTS.map((l) => l.list));

@@ -891,7 +891,7 @@ class Push:
                 self.numbering.catch_up(create.entity_kind, uuid.UUID(str(level_id)), n)
             return
         if create.entity_kind == "cable_end" and payload.get("side") == "B":
-            # The far end of a single-row cable (`P`, `0-10V`, `120V`: PLAN §6 R2) is never a
+            # The far end of a single-row cable (`P`, `0-10V`, a feed: PLAN §6 R2) is never a
             # Connections row, so it gets no `C-nn`.
             cable_id = payload.get("cable_id")
             if cable_id and self.head_value(uuid.UUID(str(cable_id)), "single_row"):

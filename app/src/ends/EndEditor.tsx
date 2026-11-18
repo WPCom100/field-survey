@@ -21,7 +21,7 @@ import { pinStyleFor } from '../plan/pins';
 import { useReload } from '../sync/useReload';
 import { Btn, Chip, FormActions, PanelHeader, color, fieldStyles, font, hit, hitSlopTo, radius, space, tabular, tinted } from '../ui';
 import { PlaceholderPicker } from '../vocab/PlaceholderPicker';
-import { setCableTermKit, setEndNote, setEndPlaceholder, setEndStatus, setEndText } from './actions';
+import { setCableTermKit, setConnectionCode, setEndNote, setEndPlaceholder, setEndStatus, setEndText } from './actions';
 import { CABLE_NAME, loadCableEnds, type CableView, type EndView } from './model';
 
 const CHIPS_SHOWN = 4;
@@ -210,6 +210,7 @@ export function EndEditor(props: EndEditorProps) {
             <Text style={styles.muted}>Not recorded for this cable.</Text>
           </View>
         )}
+        <CodeSection view={view} readOnly={readOnly} run={run} />
         <TermKitSection view={view} readOnly={readOnly} run={run} />
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Riser check</Text>
@@ -223,6 +224,38 @@ export function EndEditor(props: EndEditorProps) {
         </View>
         {props.footer}
       </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * The cable's code (T204, D300 (4)): a chip per code of its row kind (`codeChoices` — a feed among
+ * the single-row codes, so 120V ↔ 277V ↔ 208V); a tap changes the code and the texts the old code
+ * generated follow the new one (`setConnectionCode`), a typed text stays.
+ */
+function CodeSection({ view, readOnly, run }: { view: CableView; readOnly: boolean; run: Run }) {
+  if (!view.codeChoices.some((k) => k !== view.code)) return null;
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>Cable code</Text>
+      <View style={styles.rowWrap}>
+        {view.codeChoices.map((k) => {
+          const on = view.code === k;
+          return (
+            <Chip
+              key={k}
+              label={k}
+              small
+              selected={on}
+              disabled={readOnly || on}
+              style={on && !readOnly ? styles.fullStrength : undefined}
+              onPress={() => void run((e) => setConnectionCode(e, view.id, k))}
+              testID={`end.code.${k}`}
+            />
+          );
+        })}
+      </View>
+      <Text style={styles.muted}>From / To texts the old code wrote follow the new one; a text you typed stays.</Text>
     </View>
   );
 }

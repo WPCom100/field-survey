@@ -7,7 +7,7 @@ import { loadLevelPlan } from '../plan/data';
 import { DEMO_LEVEL_07_ID, DEMO_LEVEL_ID, ensureDemoCardExtras, ensureDemoJumpExtras, ensureDemoLevel } from '../plan/demo';
 import { setRuleParam } from '@field-survey/rules';
 
-import { setCableTermKit, setEndNote, setEndStatus, setEndText } from './actions';
+import { setCableTermKit, setConnectionCode, setEndNote, setEndStatus, setEndText } from './actions';
 import { CONNECTION_PHRASES, loadCableEnds, riserCheck } from './model';
 
 const ME = uuidv7();
@@ -134,5 +134,94 @@ describe('photos on the end editor (T65, D128)', () => {
     expect(mine.photos).toMatchObject([{ id, label: 'NEW' }]);
     expect(mine.photos[0]).not.toHaveProperty('links'); // no linked-items line (D134)
     expect(other?.photos ?? []).toEqual([]);
+  });
+});
+
+describe('changing a connection’s code (T204, D300 (4))', () => {
+  const CTX = { change_type: 'Master edit', reason: 'test' } as const;
+
+  async function withFeed() {
+    const store = await Store.open(new BetterSqliteDriver(), { installId: 'i', search: 'like' });
+    const project = uuidv7();
+    let clock = 1_760_300_000_000;
+    const editor = new Editor(store, { projectId: project, userId: ME, now: () => new Date((clock += 1000)).toISOString() });
+    const level = (await editor.create('level', { project_id: project, level: '06M', floor_order: 1, numbering_group_id: uuidv7(), in_scope: true }, CTX)).id;
+    const rack = (await editor.create('device', { level_id: level, category: 'Equipment Panels', device: 'Equipment Rack 18U', display_id: '06M-01' }, CTX)).id;
+    const p120 = (await editor.create('placeholder', { project_id: project, label: '120v Power', kind: 'power' }, CTX)).id;
+    const cable = uuidv7();
+    const [a, b] = [uuidv7(), uuidv7()];
+    await editor.create('cable', { id: cable, project_id: project, cable: '120V', qty: 1, single_row: true, origin: 'library', end_a_id: a, end_b_id: b }, CTX);
+    await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: rack, level_id: level, from_text: '120v Power', to_text: 'Equipment rack' }, CTX);
+    await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'placeholder', placeholder_id: p120, from_text: '120v Power' }, CTX);
+    const ends = async () => (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cable], orderBy: 'side' })).map((e) => [e.from_text, e.to_text ?? null, e.placeholder_id ?? e.device_id]);
+    const placeholder = async (label: string) => (await store.list<Record<string, unknown>>('placeholder', { where: 'project_id = ? AND label = ?', params: [project, label] }))[0];
+    return { store, editor, project, rack, p120, cable, a, ends, placeholder };
+  }
+
+  it('a feed changes among the feeds: the texts its old code wrote follow, a typed one stays, the source placeholder moves', async () => {
+    const { store, editor, rack, p120, cable, a, ends, placeholder } = await withFeed();
+    // the chips: the single-row codes only, so one Connections row stays one
+    expect((await loadCableEnds(store, a))!.codeChoices).toEqual(['P', '0-10V', '120V', '277V', '208V']);
+    await expect(setConnectionCode(editor, cable, 'X')).rejects.toThrow(/can be one of: P · 0-10V · 120V · 277V · 208V/);
+    const ops = await setConnectionCode(editor, cable, '277V');
+    expect(ops[0]).toMatchObject({ change_type: 'Correction', reason: 'Cable code 120V → 277V' });
+    const p277 = await placeholder('277v Power');
+    expect(p277).toMatchObject({ kind: 'power' }); // made in the project: it had none
+    expect(await ends()).toEqual([
+      ['277v Power', 'Equipment rack', rack],
+      ['277v Power', null, p277!.id],
+    ]);
+    expect((await store.get<Record<string, unknown>>('cable', cable))!.cable).toBe('277V');
+    // a From the surveyor typed stays; the far end still follows (onto the existing placeholder)
+    await setEndText(editor, a, 'from_text', 'LP-2A / 14');
+    await setConnectionCode(editor, cable, '120V');
+    expect(await ends()).toEqual([
+      ['LP-2A / 14', 'Equipment rack', rack],
+      ['120v Power', null, p120],
+    ]);
+    expect(await setConnectionCode(editor, cable, '120V')).toEqual([]);
+  });
+
+  it('a two-ended run changes among the two-ended codes; the "<word> to …" To of both device ends follows, a typed one stays', async () => {
+    const { store, editor, project } = await withFeed();
+    const level = (await store.list<Record<string, unknown>>('level', { where: 'project_id = ?', params: [project] }))[0]!.id as string;
+    const panel = (await editor.create('device', { level_id: level, category: 'Power Distribution', device: 'ERP48', panel_name: 'CT06LCPA', display_id: '06M-04' }, CTX)).id;
+    const ufmp = (await editor.create('device', { level_id: level, category: 'Power Distribution', device: 'UFMP4', display_id: '06M-02' }, CTX)).id;
+    const cable = uuidv7();
+    const [a, b] = [uuidv7(), uuidv7()];
+    await editor.create('cable', { id: cable, project_id: project, cable: 'X', qty: 1, single_row: false, origin: 'riser', end_a_id: a, end_b_id: b }, CTX);
+    await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: panel, level_id: level, from_text: 'CT06LCPA', to_text: 'DMX to 06M-02' }, CTX);
+    await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'device', device_id: ufmp, level_id: level, from_text: 'UFMP4', to_text: 'DMX to CT06LCPA' }, CTX);
+    expect((await loadCableEnds(store, a))!.codeChoices).toEqual(['X', 'N', 'NG', 'U', 'F', 'UV', 'D']);
+    await setConnectionCode(editor, cable, 'N');
+    const texts = async () => (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cable], orderBy: 'side' })).map((e) => [e.from_text, e.to_text]);
+    expect(await texts()).toEqual([
+      ['CT06LCPA', 'Network to 06M-02'],
+      ['UFMP4', 'Network to CT06LCPA'],
+    ]);
+    // the template's word follows the code and the rest stays as written; a To in no template is kept
+    await setEndText(editor, a, 'to_text', 'Network to 06M-02 port 2');
+    await setEndText(editor, b, 'to_text', 'Spare pair, panel side');
+    await setConnectionCode(editor, cable, 'NG');
+    expect(await texts()).toEqual([
+      ['CT06LCPA', 'Network & ground to 06M-02 port 2'],
+      ['UFMP4', 'Spare pair, panel side'],
+    ]);
+  });
+
+  it("the project's own nomenclature is what its old code generated", async () => {
+    const { editor, rack, cable, ends, placeholder } = await withFeed();
+    await setRuleParam(editor, 'R2g', 'from', { '208V': '208V Normal' });
+    await setRuleParam(editor, 'R2g', 'far', { '208V': '208V Normal' });
+    await setRuleParam(editor, 'R2g', 'to_120v', { equipment_rack: 'Rack PDU' });
+    await setConnectionCode(editor, cable, '208V');
+    const own = await placeholder('208V Normal');
+    // "Equipment rack" was the default's To, not this project's ("Rack PDU"): typed, so it stays
+    expect(await ends()).toEqual([
+      ['208V Normal', 'Equipment rack', rack],
+      ['208V Normal', null, own!.id],
+    ]);
+    await setConnectionCode(editor, cable, '277V');
+    expect((await ends())[0]).toEqual(['277v Power', 'Equipment rack', rack]);
   });
 });
