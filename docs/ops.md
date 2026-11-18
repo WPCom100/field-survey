@@ -192,7 +192,7 @@ DigitalOcean → Droplet → Power off → Resize → **CPU and RAM only** (keep
 | Disk | `df -h /` and `docker system df` |
 | Prune old images | `docker image prune -f` after an update |
 | Rotate the shared token | new `SURVEY_SHARED_TOKEN` in `.env`, `docker compose up -d api`, then re-enter it on each iPad |
-| Add a team name | `TEAM_NAMES_CSV` in `.env` or `POST /team` |
+| Add a team name | `TEAM_NAMES_CSV` in `.env` or `POST /team` — token mode only. The Droplet is Microsoft-only (`AUTH_MODE=entra`) and has no `TEAM_NAMES_CSV` since 2026-11-18: there a name would make an interim user that holds that person's first sign-in at `merge_pending` (T214) |
 | Retire someone (D269) | `docker compose exec api python -m app.users retire <name> …`: off the team picker and Setup → Assignments, still named on History (nothing is deleted). `list` shows everyone (active / retired, signed in / team picker); `restore <name>` undoes it, as does adding the name in the picker or the person adopting the row at a Microsoft sign-in |
 | Rotate the Claude API key (D189) | new key in the Anthropic Console → `ANTHROPIC_API_KEY` in `server/.env.production` on the PC (and `server/.env` for local runs) → `scp` as in §1.6 → `docker compose up -d worker`; revoke the old key last. `CLAUDE_MODEL` sits beside it (`claude-opus-5-5`; `claude-fable-5-1` to step up) |
 | OCR (tesseract) | in the image via `apt-get install tesseract-ocr` (Dockerfile) and in CI; `docker compose exec worker tesseract --version` to check. On the PC: the UB-Mannheim build at `C:\Program Files\Tesseract-OCR` (or `TESSERACT_CMD`), see §4.1 |
@@ -293,8 +293,9 @@ docker compose exec -T api python -m app.wipe                # after: every "gon
 Add `--all` to both commands (`wipe-projects.sh --run --all`) to empty every table instead,
 users, installs, the app vocabulary and rule defaults too, and delete every blob object (backups stay).
 That is what ran on 2026-11-18 (Landry: "all users, projects, libraries"): afterwards people come back
-at their Microsoft sign-in, and Vocabulary → **Load standard values** brings back the categories and
-cable codes.
+at their Microsoft sign-in, and Vocabulary → **App library** → **Load standard lists** brings back the
+categories and cable codes as drafts to accept (a category's old spellings follow it, D308); each project's
+own lists and placeholders come from Vocabulary → **This project** → **Load standard lists**.
 
 `--run` stops the API and the worker for the delete and starts them again even if it fails. The delete
 is one transaction (the foreign keys are deferred, so a row left pointing at a gone one fails the
