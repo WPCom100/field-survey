@@ -49,8 +49,7 @@ name: Conflicts — resolved in Needs review, both iPads agree
           id: rail.levels
       - tapOn:
           id: nav.projects
-      - tapOn:
-          id: projects.library
+      - runFlow: _projects-library.yaml
       - tapOn:
           id: library.review
           text: 1 in review ▸
@@ -119,8 +118,7 @@ name: Conflicts — resolved in Needs review, both iPads agree
           id: rail.levels
 - tapOn:
     id: nav.projects
-- tapOn:
-    id: projects.library
+- runFlow: _projects-library.yaml
 - tapOn:
     id: library.search
 - inputText: EBDK

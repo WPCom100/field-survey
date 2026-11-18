@@ -59,8 +59,7 @@ name: Sheets — the older DaVinci categories, an ERn device, a Neuron flag by h
 # P-NSPS-D's Neuron ID set by hand (T130)
 - tapOn:
     id: nav.projects
-- tapOn:
-    id: projects.library
+- runFlow: _projects-library.yaml
 - tapOn:
     id: library.search
 - inputText: P-NSPS-D

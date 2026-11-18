@@ -15,8 +15,7 @@ name: Sheets — the current DaVinci categories correct the ERn type
 # a DaVinci type MAESTRO-CLASH-<n>); synced before the upload, so the job finds it
 - tapOn:
     id: nav.projects
-- tapOn:
-    id: projects.library
+- runFlow: _projects-library.yaml
 - tapOn:
     id: library.new
 - tapOn:
@@ -47,7 +46,7 @@ name: Sheets — the current DaVinci categories correct the ERn type
 - runFlow: _davinci.yaml
 - assertVisible:
     id: sources.davinci.status
-    text: 'Done: .*\d+ categor(y|ies) corrected.*, 1 model clash'
+    text: 'Done: .*\d+ categor(y|ies) corrected.*, [1-9]\d* model clash(es)?'   # how many depends on the hand-made types on the server (T198)
 - assertNotVisible:
     id: sources.davinci.status
     text: '.*Neuron flags? corrected.*'
@@ -58,8 +57,7 @@ name: Sheets — the current DaVinci categories correct the ERn type
 # the app library: ERn2 under Equipment Panels; the hand-set flag stands
 - tapOn:
     id: nav.projects
-- tapOn:
-    id: projects.library
+- runFlow: _projects-library.yaml
 # T111: the hand-made type is untouched (a draft with no DaVinci source line); rejected so it
 # clashes with nothing later
 - tapOn:

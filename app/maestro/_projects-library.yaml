@@ -1,0 +1,28 @@
+# Projects → Device-type library, on the Projects screen. A tap while Projects is still sliding in
+# can be lost (T198, sheets): wait for it, and tap again if the Library did not open.
+appId: productions.luminarytechnology.fieldsurvey
+---
+- extendedWaitUntil:
+    visible:
+      id: projects.library
+    timeout: 20000
+- waitForAnimationToEnd:
+    timeout: 3000
+- tapOn:
+    id: projects.library
+- extendedWaitUntil:
+    visible:
+      id: library.search
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      notVisible:
+        id: library.search
+    commands:
+      - tapOn:
+          id: projects.library
+- extendedWaitUntil:
+    visible:
+      id: library.search
+    timeout: 30000

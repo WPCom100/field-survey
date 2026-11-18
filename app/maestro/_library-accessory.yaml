@@ -68,6 +68,8 @@ appId: productions.luminarytechnology.fieldsurvey
       id: library.acc.add
     direction: DOWN
     centerElement: true
+    visibilityPercentage: 50   # just above the editor's fixed footer it never counted as 100 % (T198)
+    timeout: 30000
 - tapOn:
     id: library.acc.add
 # the two slots `_library-type` made come first: the new one is the third

@@ -92,8 +92,7 @@ name: Conflicts — the same fields edited on both iPads, offline
 # 3. the app library: EBDK's aliases, a value of this run and side (a re-run must differ from the last)
 - tapOn:
     id: nav.projects
-- tapOn:
-    id: projects.library
+- runFlow: _projects-library.yaml
 - tapOn:
     id: library.search
 - inputText: EBDK

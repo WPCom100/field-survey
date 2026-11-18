@@ -595,9 +595,34 @@ server_ops() {  # project name, from, to (UTC) -> "<entity_kind>:<field or kind>
       psql "$1" "$2" "$3"
 }
 
+ensure_library_type() {  # model, category: an app-library draft type of that model unless one is live (T198)
+  # Since T196 there is one library on the server: a flow that edits "the EBDK type" finds one only
+  # if an earlier flow made it (setup / drafts accept the riser's EBDK). conflicts makes sure first.
+  local n uid
+  n="$(server_sql "$1" "select count(*) from library_type where deleted_at is null and lower(model) = lower(:'name');")"
+  [ "${n:-0}" -gt 0 ] && return 0
+  uid="$(api GET /me | json_field id)"
+  api POST /library/ops -H "Content-Type: application/json" -d "$(python3 - "$1" "$2" "$uid" <<'PY'
+import datetime, json, sys, uuid
+model, cat, uid = sys.argv[1:4]
+eid = str(uuid.uuid4())
+op = {"op_id": str(uuid.uuid4()), "project_id": "00000000-0000-7000-8000-00000000a11b", "user_id": uid,
+      "install_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "rig")),
+      "client_ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+      "entity_kind": "library_type", "entity_id": eid, "kind": "create", "change_type": "Master edit",
+      "reason": "rig: a type the flow edits",
+      "payload": {"id": eid, "project_id": None, "model": model, "category": cat, "state": "draft"}}
+print(json.dumps({"since": None, "ops": [op]}))
+PY
+)" >/dev/null || die "could not add the library type $1"
+  say "library: $1 ($2) added as a draft"
+}
+
 cmd_conflicts() {  # O2 (T156): a device field, a ruling against a hand edit and an app-library type, on two iPads offline
   cmd_second
   say "conflicts on \"$PROJECT\": A (Ann) makes a seed copy, B (Bob) opens it, both edit the same fields offline, A resolves"
+  server_up
+  ensure_library_type EBDK "Emergency Equipment"
   USER_NAME=Ann cmd_flows --device A offline-setup.yaml
   USER_NAME=Bob cmd_flows --device B conflicts-peer.yaml
   RIG_PROJECT="$PROJECT" cmd_conflict conflicts-edit.yaml conflicts-check.yaml
