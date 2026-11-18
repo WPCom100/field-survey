@@ -47,6 +47,7 @@ name: Sheets — the older DaVinci categories, an ERn device, a Neuron flag by h
     id: add.type.ERn2-W-120 Mk2
 - tapOn:
     id: add.submit
+- runFlow: _type-later.yaml   # a draft type with cable rows asks first (T200)
 - extendedWaitUntil:
     visible: 'NEW · ID assigned at sync|06M-\d+'
     timeout: 10000

@@ -73,6 +73,8 @@ appId: productions.luminarytechnology.fieldsurvey
 - tapOn:
     text: Delete
     rightOf: Cancel
+    above:                 # the alert's, not the footer's red Delete beside Save (also right of Cancel; T198)
+      id: library.save
 - extendedWaitUntil:
     visible:
       id: library.note
@@ -124,6 +126,8 @@ appId: productions.luminarytechnology.fieldsurvey
 - tapOn:
     text: Delete
     rightOf: Cancel
+    above:                 # the alert's, not the footer's red Delete beside Save (also right of Cancel; T198)
+      id: library.save
 - extendedWaitUntil:
     visible:
       id: library.note
@@ -148,6 +152,8 @@ appId: productions.luminarytechnology.fieldsurvey
 - tapOn:
     text: Delete
     rightOf: Cancel
+    above:                 # the alert's, not the footer's red Delete beside Save (also right of Cancel; T198)
+      id: library.save
 - extendedWaitUntil:
     visible:
       id: library.note
@@ -176,6 +182,8 @@ appId: productions.luminarytechnology.fieldsurvey
 - tapOn:
     text: Delete
     rightOf: Cancel
+    above:                 # the alert's, not the footer's red Delete beside Save (also right of Cancel; T198)
+      id: library.save
 - extendedWaitUntil:
     visible:
       id: library.note

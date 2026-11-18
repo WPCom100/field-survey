@@ -90,7 +90,7 @@ appId: productions.luminarytechnology.fieldsurvey
     file: _side-down.yaml
     env:
       ID: card.notes
-- assertVisible: Faceplate cracked      # the type's own chip, a draft, shows at once
+- assertVisible: Faceplate cracked      # the type's own chip (accepted in _library-type) shows at once
 - runFlow:
     file: _side-down.yaml
     env:
@@ -149,15 +149,15 @@ appId: productions.luminarytechnology.fieldsurvey
     timeout: 10000
 - scrollUntilVisible:
     element:
-      id: sugg.reject.Faceplate cracked
+      id: sugg.remove.Faceplate cracked
     direction: DOWN
     centerElement: true
-- tapOn:
-    id: sugg.reject.Faceplate cracked
+- tapOn:                   # accepted (T196: a draft reaches no card), so Remove; Reject is a draft's
+    id: sugg.remove.Faceplate cracked
 - extendedWaitUntil:
     visible:
       id: library.note
-      text: 'Rejected: it leaves the chips.'
+      text: Removed.
     timeout: 10000
 - tapOn:
     id: rail.levels
@@ -180,7 +180,7 @@ appId: productions.luminarytechnology.fieldsurvey
     file: _side-up.yaml
     env:
       ID: card.notes
-- assertNotVisible: Faceplate cracked   # rejected: off the card
+- assertNotVisible: Faceplate cracked   # removed: off the card
 - runFlow:
     file: _side-down.yaml
     env:

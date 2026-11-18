@@ -208,6 +208,14 @@ appId: productions.luminarytechnology.fieldsurvey
 - assertVisible:
     id: sugg.row.Faceplate cracked
     text: DRAFT Faceplate cracked
+# a card offers the library's accepted chips only (T196, D295 (2)): accept it
+- tapOn:
+    id: sugg.accept.Faceplate cracked
+- extendedWaitUntil:
+    visible:
+      id: library.note
+      text: Accepted.
+    timeout: 10000
 # leave and come back: everything kept
 - tapOn:
     id: rail.levels
