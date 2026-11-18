@@ -447,6 +447,15 @@ export function optionalAccessoryOffers(type: TypeLists | null, models: readonly
     .map((a) => ({ model: a.model, expected: a.expected_qty, group: a.group ?? null }));
 }
 
+/**
+ * Whether the device carries an accessory (T201, D300 (11)): a row, or a slot of its type with an
+ * expected quantity ≥ 1 of its own (counted with no row, as `cablesOfDevice` counts it — D288).
+ * The card's Accessories section starts open when it does and folded when it carries none.
+ */
+export function carriesAccessories(card: Pick<DeviceCard, 'accessories' | 'accessoryOffers'>): boolean {
+  return card.accessories.length > 0 || card.accessoryOffers.some((o) => (o.expected ?? 0) >= 1);
+}
+
 const groupKey = (g: AccessoryGroup) => JSON.stringify([g.label, g.min, g.max]);
 
 /** `offers` in blocks by group (see `CardAccessoryOfferBlock`); `rows` = the device's accessories. */

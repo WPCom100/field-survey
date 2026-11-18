@@ -47,6 +47,11 @@ appId: productions.luminarytechnology.fieldsurvey
 # accept the type; its Neuron ID → Needed
 - tapOn:
     id: nav.library
+# the All view folds every category (T201): find it by search
+- tapOn:
+    id: library.search
+- inputText: P-NSPS-D-KIT
+- pressKey: Enter
 - tapOn:
     id: library.type
     text: '.*P-NSPS-D-KIT.*'
@@ -115,6 +120,11 @@ appId: productions.luminarytechnology.fieldsurvey
 # the type's To changes and its Neuron ID goes back to the wires
 - tapOn:
     id: nav.library
+# the All view folds every category (T201): find it by search
+- tapOn:
+    id: library.search
+- inputText: P-NSPS-D-KIT
+- pressKey: Enter
 - tapOn:
     id: library.type
     text: '.*P-NSPS-D-KIT.*'

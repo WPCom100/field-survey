@@ -38,6 +38,11 @@ appId: productions.luminarytechnology.fieldsurvey
       id: library.note
       text: '.*already in the library.*'
     timeout: 10000
+# the All view folds every category (T201): find it by search
+- tapOn:
+    id: library.search
+- inputText: P-NSPS-D-KIT
+- pressKey: Enter
 - tapOn:
     id: library.type
     text: '.*P-NSPS-D-KIT.*'
@@ -208,6 +213,11 @@ appId: productions.luminarytechnology.fieldsurvey
     id: rail.levels
 - tapOn:
     id: nav.library
+# the All view folds every category (T201): find it by search
+- tapOn:
+    id: library.search
+- inputText: P-NSPS-D-KIT
+- pressKey: Enter
 - tapOn:
     id: library.type
     text: '.*P-NSPS-D-KIT.*'

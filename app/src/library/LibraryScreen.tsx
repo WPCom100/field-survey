@@ -1,9 +1,8 @@
 import { OpError, type Editor, type Role, type Store } from '@field-survey/core';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import {
-  ACCESSORY_GROUP,
   CABLE_CODES,
   CATEGORIES,
   NSPS_POWER_SUPPLY,
@@ -19,6 +18,8 @@ import {
   describeCable,
   editorStamp,
   libraryGroups,
+  libraryNarrowed,
+  libraryRows,
   loadLibrary,
   parseAliases,
   rejectType,
@@ -35,6 +36,7 @@ import {
   type LibraryAccessory,
   type LibraryCable,
   type LibraryGroup,
+  type LibraryRow,
   type LibraryType,
   type LibraryView,
   type TypeChangeWarning,
@@ -46,7 +48,7 @@ import { SuggestionList, SuggestionsPane } from './SuggestionEditor';
 import { Banner, Btn, Chip, PAGE_GUTTER, color, fieldStyles, font, radius, space } from '../ui';
 
 /** One row of the virtualised list: a group's header, or a type. */
-type Item = { kind: 'head'; group: LibraryGroup; total: LibraryGroup | null; collapsed: boolean } | { kind: 'type'; type: LibraryType };
+type Item = LibraryRow;
 
 type Pane = { kind: 'type'; id: string } | { kind: 'new' } | { kind: 'suggestions' } | null;
 /** Run an edit; `done` is the line shown after it (a function to word it from what the edit did). */
@@ -121,7 +123,9 @@ export function LibraryScreen(props: {
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState<string | null>(null);
   const [draftsOnly, setDraftsOnly] = useState(false);
-  const [accessoriesOpen, setAccessoriesOpen] = useState(false);
+  // `All`: the heads tapped open (or the selected type's shut), T201
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
+  const listRef = useRef<FlatList<LibraryRow>>(null);
 
   const types = useMemo(() => view?.types ?? [], [view]);
   const selected = pane?.kind === 'type' ? (types.find((t) => t.id === pane.id) ?? null) : null;
@@ -129,16 +133,20 @@ export function LibraryScreen(props: {
   // what each accessory slot adds to its host (T199): the accessory types, by model
   const byModel = useMemo(() => typesByModel(types), [types]);
   const filtered = !!query.trim() || draftsOnly;
-  const items = useMemo((): Item[] => {
-    const out: Item[] = [];
-    for (const g of libraryGroups(types, { query, group, draftsOnly })) {
-      // the accessories stay folded unless asked for (their chip, a search, or the header)
-      const collapsed = g.key === ACCESSORY_GROUP && !accessoriesOpen && !query.trim() && group !== ACCESSORY_GROUP;
-      out.push({ kind: 'head', group: g, total: all.find((a) => a.key === g.key) ?? null, collapsed });
-      if (!collapsed) for (const t of g.types) out.push({ kind: 'type', type: t });
-    }
-    return out;
-  }, [types, all, query, group, draftsOnly, accessoriesOpen]);
+  const narrowed = libraryNarrowed({ query, group, draftsOnly });
+  const selectedId = selected?.id ?? null;
+  const items = useMemo(() => libraryRows(types, { query, group, draftsOnly, toggled, selectedId }), [types, query, group, draftsOnly, toggled, selectedId]);
+  const toggle = (key: string) =>
+    setToggled((s) => {
+      const next = new Set(s);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  // a chip starts its list at the top (T201: `All` after a chip opened mid-list)
+  const pickGroup = (k: string | null) => {
+    setGroup(group === k ? null : k);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  };
 
   const acceptGroup = (g: LibraryGroup) => {
     const n = g.drafts;
@@ -181,13 +189,15 @@ export function LibraryScreen(props: {
                   key={k ?? 'all'}
                   small
                   selected={group === k}
-                  onPress={() => setGroup(group === k ? null : k)}
+                  onPress={() => pickGroup(k)}
+                  testID={k ? undefined : 'library.group.all'}
                   label={`${k ?? 'All'} (${k ? (all.find((g) => g.key === k)?.types.length ?? 0) : types.length})`}
                 />
               ))}
             </ScrollView>
           </View>
           <FlatList
+            ref={listRef}
             data={items}
             keyExtractor={(it) => (it.kind === 'head' ? `h:${it.group.key}` : it.type.id)}
             contentContainerStyle={styles.listBody}
@@ -196,7 +206,7 @@ export function LibraryScreen(props: {
             windowSize={11}
             renderItem={({ item }) =>
               item.kind === 'head' ? (
-                <GroupHead item={item} filtered={filtered} canEdit={!!editor} onToggle={item.group.key === ACCESSORY_GROUP ? () => setAccessoriesOpen(!accessoriesOpen) : undefined} onAcceptAll={acceptGroup} />
+                <GroupHead item={item} filtered={filtered} canEdit={!!editor} onToggle={narrowed ? undefined : () => toggle(item.group.key)} onAcceptAll={acceptGroup} />
               ) : (
                 <TypeRow t={item.type} on={selected?.id === item.type.id} names={props.names} onPress={() => setPane({ kind: 'type', id: item.type.id })} />
               )
@@ -249,7 +259,7 @@ function GroupHead(props: { item: Extract<Item, { kind: 'head' }>; filtered: boo
   const count = props.filtered && group.types.length !== whole.types.length ? `${group.types.length} of ${whole.types.length}` : `${whole.types.length}`;
   return (
     <View style={[styles.row, styles.groupHead]}>
-      <Pressable disabled={!props.onToggle} onPress={props.onToggle} style={styles.grow}>
+      <Pressable disabled={!props.onToggle} onPress={props.onToggle} style={styles.grow} testID={`library.group.head.${group.key}`}>
         <Text style={styles.groupTitle}>
           {props.onToggle ? (collapsed ? '▸ ' : '▾ ') : ''}
           {group.key} <Text style={styles.sub}>({count}{whole.drafts ? ` · ${whole.drafts} draft${whole.drafts === 1 ? '' : 's'}` : ''})</Text>

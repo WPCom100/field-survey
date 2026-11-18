@@ -81,9 +81,8 @@ import {
   setFound,
   setNotes,
   setStatus,
-  setType,
 } from './actions';
-import { accessoryGroupLine, loadDeviceCard, type CardConnection, type CardDraft, type DeviceCard as Card, type HistoryEntry, type JumpTarget } from './model';
+import { accessoryGroupLine, carriesAccessories, loadDeviceCard, type CardConnection, type CardDraft, type DeviceCard as Card, type HistoryEntry, type JumpTarget } from './model';
 import { QUICK_ACTIONS, type ProposalDecider, type QuickActionKey } from './proposals';
 
 const CHIPS_SHOWN = 4;
@@ -131,8 +130,12 @@ type Pending =
 
 type SectionKey = 'accessories' | 'connections' | 'punch' | 'parts' | 'quick' | 'history';
 
-/** How the sections start: Quick actions and History folded, the rest open. The card keeps each one's state while it is open (D266, `docs/ui-plan.md` §6). */
-const SECTIONS_OPEN: Readonly<Record<SectionKey, boolean>> = { accessories: true, connections: true, punch: true, parts: true, quick: false, history: false };
+/**
+ * How the sections start: Quick actions and History folded, the rest open; Accessories (`null`) open
+ * when the device carries one and folded when it carries none (T201, `carriesAccessories`). The card
+ * keeps each one's state while it is open (D266, `docs/ui-plan.md` §6).
+ */
+const SECTIONS_OPEN: Readonly<Record<SectionKey, boolean | null>> = { accessories: null, connections: true, punch: true, parts: true, quick: false, history: false };
 
 export function DeviceCard(props: DeviceCardProps) {
   const { store, editor, deviceId, reloadKey, onEdited } = props;
@@ -141,8 +144,8 @@ export function DeviceCard(props: DeviceCardProps) {
   const [menu, setMenu] = useState(false);
   const [headHeight, setHeadHeight] = useState(0);
   const [pending, setPending] = useState<Pending>(null);
-  const [open, setOpen] = useState<Record<SectionKey, boolean>>(SECTIONS_OPEN);
-  const fold = (k: SectionKey) => ({ open: open[k], onToggle: (v: boolean) => setOpen((o) => ({ ...o, [k]: v })) });
+  const [open, setOpen] = useState<Record<SectionKey, boolean | null>>(SECTIONS_OPEN);
+  const fold = (k: SectionKey) => ({ open: open[k] ?? (!!card && carriesAccessories(card)), onToggle: (v: boolean) => setOpen((o) => ({ ...o, [k]: v })) });
 
   // T185: an edit's reload is never thrown away by a pull or a rules run that lands during it
   useReload({
@@ -301,9 +304,8 @@ export function DeviceCard(props: DeviceCardProps) {
 
         <NotesSection card={card} readOnly={readOnly} run={run} />
 
-        {/* rows: Type, the addresses the device needs or has (T146, D245), Photos */}
+        {/* rows: the addresses the device needs or has (T146, D245), Photos; no Type row since T201 (D300 (12)) */}
         <View>
-          <TypeRow card={card} readOnly={readOnly} run={run} />
           {d.needsNeuronId || d.neuronId ? <AddressRow kind="neuron" card={card} store={store} readOnly={readOnly} run={run} /> : null}
           {d.needsIpAddress || d.ipAddress ? <AddressRow kind="ip" card={card} store={store} readOnly={readOnly} run={run} /> : null}
           {d.needsDmxAddress || d.dmxAddress ? <AddressRow kind="dmx" card={card} store={store} readOnly={readOnly} run={run} /> : null}
@@ -311,7 +313,7 @@ export function DeviceCard(props: DeviceCardProps) {
         </View>
 
         {card.accessories.length || card.accessoryOffers.length ? (
-          <Section title="Accessories" count={card.accessories.length} {...fold('accessories')}>
+          <Section title="Accessories" count={card.accessories.length} {...fold('accessories')} testID="card.section.accessories">
             {card.accessories.map((a) => {
               const top = Math.max(a.expected ?? 2, a.found ?? 0);
               return (
@@ -641,55 +643,6 @@ function NotesSection({ card, readOnly, run }: { card: Card; readOnly: boolean; 
 }
 
 // ------------------------------------------------------------------ rows
-
-/**
- * The master's Type column (T104): a row with the stored text; a tap opens a box with the project's
- * `type` vocabulary as chips (a chip replaces the text); free typing stays. Save writes one op.
- */
-function TypeRow({ card, readOnly, run }: { card: Card; readOnly: boolean; run: Run }) {
-  const d = card.device;
-  const [typing, setTyping] = useState<string | null>(null);
-  const save = (text: string) => void run((e) => setType(e, d.id, text)).then((ok) => ok && setTyping(null));
-  return (
-    <>
-      <Row first minHeight={48} onPress={readOnly ? undefined : () => setTyping(d.type ?? '')} testID="card.type.edit">
-        <Text style={styles.rowLabel}>Type</Text>
-        <View style={styles.rowValues}>
-          <Text style={[styles.rowValue, !d.type && styles.rowEmpty, card.inReview.has('type') && styles.reviewText]} numberOfLines={2} testID="card.type">
-            {d.type ?? '—'}
-          </Text>
-          <Marks card={card} field="type" />
-        </View>
-      </Row>
-      {typing !== null ? (
-        <View style={styles.rowEditor}>
-          <TextInput
-            style={fieldStyles.input}
-            value={typing}
-            onChangeText={setTyping}
-            placeholder="Type (e.g. Echo relay panel)"
-            placeholderTextColor={color.text3}
-            testID="card.type.input"
-            autoFocus
-            returnKeyType="done"
-            onSubmitEditing={() => save(typing)}
-          />
-          {card.typeChips.length ? (
-            <View style={styles.chips}>
-              {card.typeChips.map((c) => (
-                <Chip key={c} label={c} small selected={typing === c} style={styles.chip} onPress={() => setTyping(c)} />
-              ))}
-            </View>
-          ) : null}
-          <FormActions>
-            <Btn title="Cancel" onPress={() => setTyping(null)} />
-            <Btn title="Save" kind="primary" onPress={() => save(typing)} testID="card.type.save" />
-          </FormActions>
-        </View>
-      ) : null}
-    </>
-  );
-}
 
 type AddressKind = 'neuron' | 'ip' | 'dmx';
 

@@ -535,6 +535,42 @@ export function libraryGroups(types: readonly LibraryType[], filter: LibraryFilt
     .map(([key, list]) => ({ key, types: list, drafts: list.filter((t) => t.state === 'draft' && !t.deleted).length }));
 }
 
+/** One line of the Library list: a group's head (its whole group as `total`) or a type. */
+export type LibraryRow = { kind: 'head'; group: LibraryGroup; total: LibraryGroup | null; collapsed: boolean } | { kind: 'type'; type: LibraryType };
+
+export interface LibraryListState extends LibraryFilter {
+  /** `All` only: the groups whose head was tapped, each flipped from its default (folded, or open for the selected type's). */
+  toggled?: ReadonlySet<string>;
+  /** The type open in the editor: in `All` its group starts open. */
+  selectedId?: string | null;
+}
+
+/** True when a chip, a search or Drafts only narrows the list: every group listed is open and its head does not fold. */
+export function libraryNarrowed(state: LibraryFilter): boolean {
+  return !!state.group || !!state.query?.trim() || !!state.draftsOnly;
+}
+
+/**
+ * The Library list (T201, D300 (10), D303): with no chip, search or Drafts only (`All`), every
+ * group is a folded head with its count, so every category shows on one screen — a catalogue's
+ * first category no longer fills the list and passes for the only one; a head's tap opens it, and
+ * the group of the type open in the editor starts open. A chip, a search or Drafts only opens
+ * every group it lists, as before.
+ */
+export function libraryRows(types: readonly LibraryType[], state: LibraryListState = {}): LibraryRow[] {
+  const all = libraryGroups(types);
+  const narrowed = libraryNarrowed(state);
+  const selected = state.selectedId ? (types.find((t) => t.id === state.selectedId) ?? null) : null;
+  const out: LibraryRow[] = [];
+  for (const g of libraryGroups(types, state)) {
+    const startsOpen = selected !== null && groupOf(selected) === g.key;
+    const collapsed = !narrowed && startsOpen === !!state.toggled?.has(g.key);
+    out.push({ kind: 'head', group: g, total: all.find((a) => a.key === g.key) ?? null, collapsed });
+    if (!collapsed) for (const t of g.types) out.push({ kind: 'type', type: t });
+  }
+  return out;
+}
+
 /**
  * "Accept all drafts in <group>" (T114): every draft of the group, each with its own `state` op
  * in one group, so each accept is still recorded as reviewed by this person (prompt Must).

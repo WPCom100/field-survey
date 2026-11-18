@@ -32,7 +32,7 @@ import {
   setStatus,
   setType,
 } from './actions';
-import { STANDARD_PHRASES, accessoryGroupLine, cableDraftTitle, formatValue, loadDeviceCard, optionalCableOffers } from './model';
+import { STANDARD_PHRASES, accessoryGroupLine, cableDraftTitle, carriesAccessories, formatValue, loadDeviceCard, optionalCableOffers } from './model';
 import { NOT_WIRED } from './proposals';
 import { engineFor } from '../rules/engine';
 
@@ -455,6 +455,22 @@ describe('optional cables and accessories of the type (T105)', () => {
     const feed = { id: 'f', model: 'F', aliases: null, state: 'accepted' as const, default_cables: null, optional_cables: [{ ...run('120V', null, null), single_row: true }] };
     const offers = optionalCableOffers(cablesOfDevice(new Map([[feed.id, feed]]), { library_type_id: 'f', device: null }, []), [], 'nsps');
     expect(offers.map((o) => [o.title, o.cable.from, o.cable.far])).toEqual([['120V → P-NSPS-D Power Supply', '120v Power', '120v Power']]);
+  });
+
+  it('the Accessories section starts folded when the device carries none, open when it carries one (T201, D300 (11))', async () => {
+    const { store, editor, deviceId, lib, typeId } = await withType();
+    // a slot with its own expected quantity counts with no row (D288): Back box, expected 1
+    expect(carriesAccessories((await loadDeviceCard(store, deviceId))!)).toBe(true);
+    // slots with no expected quantity only: carries none until a row exists
+    await updateType(lib, store, typeId, { optionalAccessories: [{ model: 'Back box', expected_qty: null }, { model: 'Lens kit', expected_qty: 0 }] });
+    let card = (await loadDeviceCard(store, deviceId))!;
+    expect(card.accessoryOffers.map((o) => o.model)).toEqual(['Back box', 'Lens kit']);
+    expect(carriesAccessories(card)).toBe(false);
+    await addOptionalAccessory(editor, deviceId, 'Back box', null);
+    card = (await loadDeviceCard(store, deviceId))!;
+    expect(carriesAccessories(card)).toBe(true);
+    // no slots, no rows
+    expect(carriesAccessories({ accessories: [], accessoryOffers: [] })).toBe(false);
   });
 
   it('"+ add N → switch" creates the run with both ends in one Field survey group; the offer goes', async () => {

@@ -1,7 +1,7 @@
-# S4 (T158) vocab step 1 (T104 "Device types and the card"): Vocabulary → Lists → Device types:
-# `Echo relay panel` added, Accepted; the relay panel 06M-02's card → Type → Edit…: the chip under
-# the box, tap, Save → the Type line and the header (`CT06LCPB Echo relay panel`) read it, History
-# has a Field survey change of Type. Starts and ends on Levels.
+# S4 (T158) vocab step 1 (T104 "Device types"): Vocabulary → Lists → Device types: `Echo relay
+# panel` added, Accepted. The card's Type row went in T201 (D300 (12)): the field, its ops and the
+# export's Type column stay, so the card half of this step (Type → Edit… → the chip → Save →
+# header and History) went with it. Starts and ends on Levels.
 appId: productions.luminarytechnology.fieldsurvey
 ---
 - tapOn:
@@ -44,49 +44,3 @@ appId: productions.luminarytechnology.fieldsurvey
     timeout: 10000
 - tapOn:
     id: rail.levels
-- runFlow:
-    file: _open-card.yaml
-    env:
-      LEVEL: 06M
-      DEVICE: 06M-02
-- runFlow:
-    file: _side-down.yaml
-    env:
-      ID: card.type.edit
-- tapOn:
-    id: card.type.edit
-- tapOn: Echo relay panel           # the chip under the box
-- assertVisible:
-    id: card.type.input
-    text: Echo relay panel
-- tapOn:
-    id: card.type.save
-- extendedWaitUntil:
-    visible:
-      id: card.type
-      text: Echo relay panel
-    timeout: 10000
-- runFlow:
-    file: _side-up.yaml
-    env:
-      ID: card.model
-- assertVisible:
-    id: card.model
-    text: CT06LCPB Echo relay panel
-- runFlow:
-    file: _side-down.yaml
-    env:
-      ID: card.section.history
-- tapOn:
-    id: card.section.history
-- swipe:                     # the newest entry (this one) opens first under the header
-    start: 86%,70%
-    end: 86%,45%
-    duration: 500
-- waitForAnimationToEnd
-- assertVisible: '.* → Echo relay panel'
-- assertVisible: 'Field survey'
-- tapOn:
-    id: card.close
-- tapOn:
-    id: plan.back

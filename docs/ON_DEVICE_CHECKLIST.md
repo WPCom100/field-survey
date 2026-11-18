@@ -914,6 +914,18 @@ Question for Landry (D298 (5)): when you place 20 units of a draft type in a row
 - [ ] **Nothing in a project edits a type.** Inside a project (card, Setup, Review drafts) there is no way to change a type's cables, aliases or state, except the first-use question (T200). Every such edit is in Library. → saw:
 - [ ] **The first-use prompt on a first project.** On the first project after the re-import, place or add one device of a catalogue type: the `Set up <model>` dialog asks Required / Optional per cable. Answer it as you mean it for every project (this is the real library now). Then go through the T200 section. → saw:
 
+## T201 — Library "All" chip; accessories closed when empty; Type row off the card  ·  Needs: no new build (it ships with M6e's JS update, T212)
+
+**Why it matters:** your note "the all chip just shows the first filter category". The chip itself was working, but at catalogue size (≈ 1,130 types) the first category's rows filled the whole screen, so All looked like a single category. All now lists every category as a folded header with its count, and you tap one to open it.
+
+- [ ] **All shows every category.** Library → tap a category chip (e.g. `Station`), then **All**: the list starts at the top and shows every category as a `▸` header with its count (`Power Distribution (n)`, `Station (n)` … `Accessories (not placeable)`, `Rejected and deleted` last). Tap a header: `▾` and its types open under it; tap it again and it folds. → saw:
+- [ ] **A chip, a search or Drafts only opens the list as before.** With a chip, a search (`P-NSPS`) or Drafts only on, every group listed is open and its header does not fold. Clear them and All folds again. → saw:
+- [ ] **The type you are editing stays in view.** In All, open a type from a search, clear the search: its category is open with the type highlighted; the others are folded. + New type → Add: the new draft's group is open. → saw:
+- [ ] **Accessories start folded when there are none.** Open the card of a device that carries no accessory (its type lists accessories with no expected quantity, e.g. a relay panel's optional ERP cards, or none at all): `Accessories 0` is folded; tap it and the `+ add …` offers show. A device that has an accessory row, or whose type expects one (e.g. a Back box `expected 1`), opens the section at once. → saw:
+- [ ] **No Type row on the card.** A device card goes Status → Notes → Neuron ID / IP / DMX (when needed) → Photos, with no **Type** line. A device that had a Type from the master still shows it in the card's header (`CT06LCPB Echo relay panel`) and in the export's Type column. → saw:
+
+Decision D303 (Claude's reading of D300 (10), T201): the All view lists every category as a folded header (tap to open; the selected type's category starts open), and a chip, a search or Drafts only opens every group it lists. The Accessories group is no longer the only folded one. → Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

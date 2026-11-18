@@ -29,6 +29,7 @@ import {
   editorStamp,
   groupOf,
   libraryGroups,
+  libraryRows,
   loadLibrary,
   matchesQuery,
   parseAliases,
@@ -40,6 +41,7 @@ import {
   typeChangeWarning,
   typesByModel,
   updateType,
+  type LibraryRow,
 } from './model';
 
 const CTX: EditContext = { change_type: 'Master edit', reason: 't' };
@@ -489,6 +491,46 @@ describe('library roles (T112, D201)', () => {
     expect(await acceptAllDrafts(lib, store, ACCESSORY_GROUP)).toBe(1);
     await expect(acceptAllDrafts(lib, store, REJECTED_GROUP)).rejects.toThrow(/one by one/);
     expect((await store.get('library_type', gone))!).toMatchObject({ state: 'rejected' });
+  });
+
+  it('All after a chip lists every category (T201, D300 (10)): folded heads in All, a tap or the selected type opens one', async () => {
+    const { store, userId, lib } = await setup();
+    const make = (model: string, category: string | null, extra: Record<string, unknown> = {}) =>
+      lib.create('library_type', { project_id: null, model, category, state: 'draft', created_by_id: userId, ...extra }, CTX).then((r) => r.id);
+    // a catalogue whose first category is long enough to fill the screen
+    for (let i = 1; i <= 40; i++) await make(`ERN-${String(i).padStart(2, '0')}`, 'Power Distribution');
+    const st = await make('P-ACP-1', 'Station');
+    await make('P-TS7-E', 'Touchscreen');
+    await make('UH-WM-KIT', 'Station', { accessory_only: true });
+    const { types } = await loadLibrary(store);
+    const heads = (rows: LibraryRow[]) => rows.filter((r) => r.kind === 'head').map((r) => [r.group.key, r.collapsed]);
+    const models = (rows: LibraryRow[]) => rows.flatMap((r) => (r.kind === 'type' ? [r.type.model] : []));
+
+    // a chip: its group only, open
+    const station = libraryRows(types, { group: 'Station' });
+    expect(heads(station)).toEqual([['Station', false]]);
+    expect(models(station)).toEqual(['P-ACP-1']);
+    // then All: every category, each a folded head, no type rows — another category's type is one tap away
+    const all = libraryRows(types, { group: null });
+    expect(heads(all)).toEqual([
+      ['Power Distribution', true],
+      ['Touchscreen', true],
+      ['Station', true],
+      [ACCESSORY_GROUP, true],
+    ]);
+    expect(models(all)).toEqual([]);
+    const tapped = libraryRows(types, { toggled: new Set(['Touchscreen']) });
+    expect(models(tapped)).toEqual(['P-TS7-E']);
+    expect(heads(tapped).find((h) => h[0] === 'Touchscreen')).toEqual(['Touchscreen', false]);
+    // the type open in the editor keeps its group open; a tap on that head folds it
+    expect(models(libraryRows(types, { selectedId: st }))).toEqual(['P-ACP-1']);
+    expect(models(libraryRows(types, { selectedId: st, toggled: new Set(['Station']) }))).toEqual([]);
+    // a search or Drafts only opens every group it lists (a tapped head does not fold it there)
+    expect(models(libraryRows(types, { query: 'ern-0', toggled: new Set(['Power Distribution']) }))).toHaveLength(9);
+    expect(models(libraryRows(types, { draftsOnly: true }))).toHaveLength(43);
+    // the head's count is the whole group's, whatever the filter
+    const head = libraryRows(types, { query: 'ern-01' })[0]!;
+    expect(head.kind === 'head' && [head.group.types.length, head.total?.types.length]).toEqual([1, 40]);
   });
 
   it('the field-addition picker searches its choices the same way (T114) and offers drafts, flagged, never rejected or deleted ones', async () => {
