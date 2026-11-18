@@ -926,6 +926,18 @@ Question for Landry (D298 (5)): when you place 20 units of a draft type in a row
 
 Decision D303 (Claude's reading of D300 (10), T201): the All view lists every category as a folded header (tap to open; the selected type's category starts open), and a chip, a search or Drafts only opens every group it lists. The Accessories group is no longer the only folded one. → Approve / change:
 
+## T202 — Lists headed by name and path; the side panel keeps its scroll  ·  Needs: no new build (it ships with M6e's JS update, T212)
+
+**Why it matters:** your notes that the lists should be headed by device name and cable path rather than by ID, and that going back from a connection should leave the side panel where it was instead of at the top.
+
+- [ ] **Devices are headed by their Device text.** On a level's plan, Devices tab: each row starts with the Device text in bold (`CT06LCPB Echo relay panel …`) with the ID small beside it (`06M-04`), then status · room under it. A device with no Device text is headed by its category. A new device still shows `06M-?` with the NEW badge beside its name. → saw:
+- [ ] **Connections are headed by their path.** Conns tab: each row starts with `<code> · <From> → <To>` (e.g. `X · CT06LCPA → DMX to CT06LCPB`) with the `C-nn` small beside it, and `this end ↔ other end · status` under it. Where an end's From or To text is empty, the row names that end instead (the device ID or placeholder). Is this the wording you want to read at a glance on a busy floor? → saw:
+- [ ] **Search still finds by ID.** Search `06M-04` and then `C-14`: the device and the connection still come up, even though the ID is no longer the bold part. → saw:
+- [ ] **Back from a connection keeps the card where it was.** Open a device with many connections, scroll the card down to a connection low on it, open that connection, then tap back: the card is still scrolled to that connection (not back at the top), and any section you had opened or folded is as you left it. Do the same with a punch item opened from the card. → saw:
+- [ ] **Back keeps each list where it was.** On the Conns tab (then Punch, then Devices), scroll down, open a row low in the list, tap back: the list is still at that row. Then tap a pin on the plan instead: the list goes to that device's row, as before. → saw:
+
+Decision D304 (Claude's reading of D300 (13), (14), T202): an empty From / To on a connection row falls back to the name of its end, and a device with no Device text is headed by its category; the card stays open underneath a connection or item you open from it, so going back returns it exactly as it was. → Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

@@ -107,6 +107,7 @@ import { useIdentityKey, useReload } from '../sync/useReload';
 import type { PhotoTarget } from '../photo/model';
 import { PhotoFlow, pickFromLibrary, type PhotoRequest } from '../photo/PhotoFlow';
 import { BackButton, Btn, Chip, Icon, RAIL_WIDTH, Shell, Swatch, color, font, hit, radius, shadow, space, tabular, type IconName, type ShellNav } from '../ui';
+import { useScrollReturn } from '../ui/scrollReturn';
 
 import { loadLevelPlan, pinLabel, type LevelPlan, type PlanDevice, type PlanSheet } from './data';
 import { PIN_PX } from './drawPins';
@@ -133,6 +134,7 @@ import {
   NO_BADGES,
   TABS,
   TAB_LABEL,
+  deviceRowText,
   loadLevelLists,
   rowMatches,
   searchIds,
@@ -643,6 +645,14 @@ export function PlanScreen(props: PlanScreenProps) {
 
   // `sheetTick` re-reads the cache after "Download plan".
   const sheetUri = useMemo(() => (plan?.sheet ? resolveSheetUri(plan.sheet) : null), [plan, resolveSheetUri, sheetTick]);
+  /** A side pane that takes the panel's place (placing, the grid, adding a device): the card is not kept under it. */
+  const sidePane = !!((placing && plan?.sheet && sheetUri) || (gridOpen && plan?.sheet) || (adding && editor && plan?.sheet));
+  /** The lists hide under any pane, the card included (they stay mounted). */
+  const listsHidden = sidePane || !!adding || !!detail || gridOpen || !!(cardOpen && selectedId);
+  // T202 (D300 (14)): back from a pane opened from a list returns the list to where it was
+  const { scrollProps: listScrollProps, forget: forgetListScroll } = useScrollReturn(listsHidden, (y) =>
+    listRef.current?.scrollToOffset({ offset: y, animated: false }),
+  );
   // When the viewer was handed the sheet, for the load time in the plan log (T141).
   const sheetOpenedAt = useRef(0);
   useEffect(() => {
@@ -714,13 +724,15 @@ export function PlanScreen(props: PlanScreenProps) {
       if (!id) return;
       if (from === 'plan') {
         const index = firstRowOf.get(id);
+        // the list goes to the pin's row, so back does not return it to where it was (T202)
+        if (index !== undefined) forgetListScroll();
         if (index !== undefined) listRef.current?.scrollToIndex({ index, viewPosition: 0.4, animated: true });
       } else {
         const pin = deviceById.get(id)?.pin;
         if (pin) reveal([pin], REVEAL_ZOOM);
       }
     },
-    [firstRowOf, deviceById, reveal],
+    [firstRowOf, deviceById, reveal, forgetListScroll],
   );
 
   const onPageSingleTap = useCallback(
@@ -1485,9 +1497,13 @@ export function PlanScreen(props: PlanScreenProps) {
               onJump={onJump}
               canOpenLevels={!!onOpenLevel}
             />
-          ) : cardOpen && selectedId ? (
+          ) : null}
+          {/* The card stays mounted under a pane opened from it, so it comes back as it was, scrolled where it was (T202). */}
+          {cardOpen && selectedId && !sidePane && (!detail || detail.from === 'card') ? (
+            <View style={[styles.lists, detail ? styles.hidden : null]}>
             <DeviceCard
               key={selectedId}
+              hidden={!!detail}
               store={store}
               editor={editor}
               deviceId={selectedId}
@@ -1520,9 +1536,10 @@ export function PlanScreen(props: PlanScreenProps) {
               onOpenEnd={(endId) => setDetail({ kind: 'end', id: endId, from: 'card' })}
               onOpenItem={(kind, id) => setDetail({ kind, id, from: 'card' })}
             />
+            </View>
           ) : null}
           {/* The lists stay mounted under an open card, so their scroll position survives. */}
-          <View style={[styles.lists, (placing && plan?.sheet && sheetUri) || adding || detail || gridOpen || (cardOpen && selectedId) ? styles.hidden : null]}>
+          <View style={[styles.lists, listsHidden ? styles.hidden : null]}>
           <View style={styles.tabs} accessibilityRole="tablist">
             {TABS.map((t) => {
               const n = t === 'devices' ? visible.length : rowsByTab[t].length;
@@ -1578,6 +1595,7 @@ export function PlanScreen(props: PlanScreenProps) {
           )}
           <FlatList
             ref={listRef}
+            {...listScrollProps}
             data={tabData}
             extraData={picked ?? selectedId}
             keyExtractor={(r) => r.id}
@@ -1951,11 +1969,21 @@ function ListRowView({ row, selected, picking, onPress }: { row: ListRow; select
       {picking ? <Text style={[styles.pickBox, selected && styles.pickBoxOn]}>{selected ? '☑' : '☐'}</Text> : null}
       {row.tab === 'connections' ? <Swatch {...st} size={20} /> : <Text style={styles.rowNum}>{row.label}</Text>}
       <View style={styles.rowMain}>
-        <View style={styles.rowLine}>
-          {row.tab === 'connections' ? <Text style={styles.rowId}>{row.label}</Text> : null}
-          <BadgeStrip b={row.badges} />
-        </View>
-        <Text style={styles.rowTitle} numberOfLines={1}>{row.title}</Text>
+        {row.tab === 'connections' ? (
+          // headed by its path, the C-nn small beside it (D300 (13), T202)
+          <View style={styles.rowLine}>
+            <Text style={styles.rowHead} numberOfLines={1}>{row.title}</Text>
+            <Text style={styles.rowIdSmall}>{row.label}</Text>
+            <BadgeStrip b={row.badges} />
+          </View>
+        ) : (
+          <>
+            <View style={styles.rowLine}>
+              <BadgeStrip b={row.badges} />
+            </View>
+            <Text style={styles.rowTitle} numberOfLines={1}>{row.title}</Text>
+          </>
+        )}
         <Text style={styles.rowSub} numberOfLines={1}>{row.sub}</Text>
       </View>
     </Pressable>
@@ -1964,19 +1992,22 @@ function ListRowView({ row, selected, picking, onPress }: { row: ListRow; select
 
 function DeviceRow({ device, badges, selected, picking, onPress }: { device: PlanDevice; badges: Badges; selected: boolean; picking?: boolean; onPress: () => void }) {
   const st = pinStyleFor(device.status);
+  const text = deviceRowText(device, UNSURVEYED);
   return (
     <Pressable style={({ pressed }) => [styles.row, selected && styles.rowSelected, pressed && !selected && styles.pressedBg, device.deleted && styles.rowDeleted]} onPress={onPress} testID={`plan.device.${device.label}`}>
       {picking ? <Text style={[styles.pickBox, selected && styles.pickBoxOn]}>{selected ? '☑' : '☐'}</Text> : null}
       <Swatch {...st} size={20} />
       <View style={styles.rowMain}>
+        {/* headed by its Device text, the ID small beside it (D300 (13), T202) */}
         <View style={styles.rowLine}>
-          <Text style={styles.rowId}>{device.label}</Text>
+          <Text style={styles.rowHead} numberOfLines={1}>{text.head}</Text>
+          <Text style={styles.rowIdSmall}>{device.label}</Text>
           <BadgeStrip b={badges} />
           {device.fieldAddition ? <Text style={chipStyles.badgePlain}>+</Text> : null}
           {!device.pin ? <Text style={chipStyles.badgePlain}>{device.pinElsewhere ? 'other sheet' : 'not placed'}</Text> : null}
         </View>
         <Text style={styles.rowSub} numberOfLines={1}>
-          {[device.device ?? device.category, device.status ?? UNSURVEYED, device.room].filter(Boolean).join(' · ')}
+          {text.sub}
         </Text>
       </View>
       <View style={styles.rowRight}>
@@ -2089,7 +2120,8 @@ const styles = StyleSheet.create({
   rowSelected: { backgroundColor: color.primaryTint },
   rowMain: { flex: 1, minWidth: 0 },
   rowLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  rowId: { ...font.calloutBold, ...tabular, color: color.text },
+  rowHead: { ...font.calloutBold, color: color.text, flexShrink: 1 },
+  rowIdSmall: { ...font.caption, ...tabular, color: color.text2 },
   rowSub: { ...font.caption, lineHeight: 16, color: color.text3, marginTop: 1 },
   rowRight: { alignItems: 'flex-end', gap: 2 },
   rowCount: { ...font.caption, ...tabular, color: color.text2 },

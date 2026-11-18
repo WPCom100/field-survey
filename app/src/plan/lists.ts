@@ -9,8 +9,9 @@
  * is "this item is open" for punch and parts and "the device has an open punch item" for a
  * connection. Rows without a device match only when Category is not being filtered.
  *
- * A connection row names both ends, `06M-04 ↔ ERP24` (D167): each end's device ID, or the
- * placeholder's text (D26) where an end is not a device. A connection-number search (D163)
+ * A connection row is headed by its path, `X · 06M-01 → DMX to CT06LCPB` (`connectionHead`, D300 (13)),
+ * its `C-nn` small beside it, and names both ends under it, `06M-04 ↔ ERP24` (D167): each end's device
+ * ID, or the placeholder's text (D26) where an end is not a device. A connection-number search (D163)
  * also returns the two end devices, so the Devices tab lists them and the plan shows their pins.
  *
  * A punch or part row is found by what it shows (T163): its device's ID and Device text (D148,
@@ -180,7 +181,7 @@ export async function loadLevelLists(
         id,
         tab: 'connections',
         label: displayNumber('cable_end', e),
-        title: [str(cable?.cable), str(e.to_text) ?? str(e.from_text)].filter(Boolean).join(' → ') || '(no text yet)',
+        title: connectionHead(str(cable?.cable), str(e.from_text) ?? endLabel(e), str(e.to_text) ?? endLabel(far)),
         sub: [`${endLabel(e)} ↔ ${endLabel(far)}`, str(e.status) ?? 'Not started'].join(' · '),
         farDeviceId: str(far?.device_id),
         ...inherited,
@@ -256,6 +257,26 @@ export async function loadLevelLists(
   parts.sort(byLabel);
 
   return { deviceBadges, connections, punch, parts };
+}
+
+/**
+ * A connection row's head (D300 (13), T202): `<code> · <From> → <To>` — the end's stored From / To
+ * texts (D32), each falling back to the name of its end (this end for From, the far end for To) while
+ * empty. The `C-nn` is shown small beside it, not in it.
+ */
+export function connectionHead(code: string | null, from: string, to: string): string {
+  return `${code ?? '?'} · ${from} → ${to}`;
+}
+
+/**
+ * A device row's head and line under it (D300 (13), T202): headed by its Device text (its category
+ * while it has none), the ID shown small beside it by the row; status and room under it.
+ */
+export function deviceRowText(d: Pick<PlanDevice, 'device' | 'category' | 'status' | 'room'>, unsurveyed: string): { head: string; sub: string } {
+  return {
+    head: d.device ?? d.category ?? '(no device text)',
+    sub: [d.status ?? unsurveyed, d.room].filter(Boolean).join(' · '),
+  };
 }
 
 /** Labels of the devices (`06M-04`, `06M-?` while NEW) and placeholders (D26) the ends point at, by id. */

@@ -1,5 +1,6 @@
-# F2 (T155, rig plan wave 1): the plan's side lists on a fresh copy of the master. Conns rows name
-# both ends (T95); a C-nn search lists that run and its two end devices, a device search that
+# F2 (T155, rig plan wave 1): the plan's side lists on a fresh copy of the master. Back from a
+# connection opened low on the card or the Conns list finds the panel where it was (T202). Conns
+# rows are headed by their path and name both ends (T95, T202); a C-nn search lists that run and its two end devices, a device search that
 # device only; a search for B1-S3 or its room finds its punch item #8 by the row's shown text (T163);
 # B1's Punch list shows #8's Device text from its device and follows a Relocated
 # room at once (T81); B2's Neuron ID item reads "Missing all Device Neuron
@@ -18,5 +19,6 @@ name: F2 — punch, parts and Conns lists
     env:
       LEVEL: 06M
 - runFlow: _plan-tools.yaml     # T177: Filter, Legend, the rail's sidebar overlay
+- runFlow: _side-scroll-back.yaml   # T202: back from a connection keeps the card's and the list's scroll
 - runFlow: _lists-conns.yaml
 - runFlow: _lists-punch.yaml

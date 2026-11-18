@@ -36,6 +36,7 @@ import type { Badges } from '../plan/lists';
 import { pinStyleFor } from '../plan/pins';
 import { UNPLACE_REASON, unplaceDevice } from '../placement/actions';
 import { useReload } from '../sync/useReload';
+import { useScrollReturn } from '../ui/scrollReturn';
 import {
   BADGE,
   Badge,
@@ -118,6 +119,11 @@ export type DeviceCardProps = {
   onOpenEnd?: (endId: string) => void;
   /** Open a punch item or missing part in the item editor (T162). */
   onOpenItem?: (kind: 'punch' | 'part', id: string) => void;
+  /**
+   * A pane opened from the card (a connection, an item) covers it: the card stays mounted, its
+   * sections as they were, and goes back to its scroll offset when the pane closes (D300 (14), T202).
+   */
+  hidden?: boolean;
 };
 
 type Pending =
@@ -145,6 +151,8 @@ export function DeviceCard(props: DeviceCardProps) {
   const [headHeight, setHeadHeight] = useState(0);
   const [pending, setPending] = useState<Pending>(null);
   const [open, setOpen] = useState<Record<SectionKey, boolean | null>>(SECTIONS_OPEN);
+  const scrollRef = useRef<ScrollView>(null);
+  const { scrollProps } = useScrollReturn(!!props.hidden, (y) => scrollRef.current?.scrollTo({ y, animated: false }));
   const fold = (k: SectionKey) => ({ open: open[k] ?? (!!card && carriesAccessories(card)), onToggle: (v: boolean) => setOpen((o) => ({ ...o, [k]: v })) });
 
   // T185: an edit's reload is never thrown away by a pull or a rules run that lands during it
@@ -274,7 +282,7 @@ export function DeviceCard(props: DeviceCardProps) {
 
       {error ? <Banner tone="danger" text={error} style={styles.banner} /> : null}
 
-      <ScrollView style={styles.flex} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+      <ScrollView ref={scrollRef} {...scrollProps} style={styles.flex} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         {d.deleted ? (
           <Banner
             tone="danger"

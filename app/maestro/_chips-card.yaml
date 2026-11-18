@@ -57,9 +57,9 @@ appId: productions.luminarytechnology.fieldsurvey
 - assertVisible: ✓ Not installed
 - tapOn:
     id: end.back
-# the N end
+# the N end: above C-23, and back from C-23 keeps the card scrolled there (T202), so up
 - runFlow:
-    file: _side-down.yaml
+    file: _side-up.yaml
     env:
       ID: card.conn.C-17
 - runFlow:

@@ -16,9 +16,9 @@ appId: productions.luminarytechnology.fieldsurvey
       id: plan.tab.connections
       text: Conns 1
     timeout: 5000
-- assertVisible:
+- assertVisible:            # headed by its path `<code> · <From> → <To>`, the C-nn small beside it (T202)
     id: plan.row.connections.C-14
-    text: '.*X → DMX to CT06LCPB.*06M-01 ↔ 06M-02 · Not installed.*'
+    text: '.*X · .* → DMX to CT06LCPB.*C-14.*06M-01 ↔ 06M-02 · Not installed.*'
 - tapOn:
     id: plan.tab.devices
 - assertVisible:

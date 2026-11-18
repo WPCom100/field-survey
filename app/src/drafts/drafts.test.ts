@@ -464,7 +464,7 @@ describe('cable drafts (T44, D6, D191)', () => {
     const waiting = 'UFMP4 (draft on 02, not placed yet)';
     const conn = (await loadDeviceCard(store, ids.panel))!.connections.find((c) => c.cable === 'X' && c.to === 'DMX to Level 02 UFMP4')!;
     expect(conn).toMatchObject({ farDraft: waiting, jump: null });
-    const conns = (await loadLevelLists(store, PROJECT, ids.l06m, '06M', [])).connections.find((r) => r.title === 'X → DMX to Level 02 UFMP4')!;
+    const conns = (await loadLevelLists(store, PROJECT, ids.l06m, '06M', [])).connections.find((r) => r.title === 'X · CT06LCPA → DMX to Level 02 UFMP4')!;
     expect(conns.sub).toBe(`06M-04 ↔ ${waiting} · Not started`);
     const view = (await loadCableEnds(store, conn.id))!;
     expect(view.ends[1]!.endpoint).toEqual({ kind: 'draft', draftId: ids.dE, label: waiting });
@@ -552,8 +552,8 @@ describe('cable drafts (T44, D6, D191)', () => {
     // the 01 Connections list has it now, the 02 one no longer
     const on01 = (await loadLevelLists(store, PROJECT, ids.l01, '01', [])).connections.map((r) => r.title);
     const on02 = (await loadLevelLists(store, PROJECT, ids.l02, '02', [])).connections.map((r) => r.title);
-    expect(on01).toContain('X → DMX to Level 06M CT06LCPA');
-    expect(on02).not.toContain('X → DMX to Level 06M CT06LCPA');
+    expect(on01).toContain('X · UFMP4 → DMX to Level 06M CT06LCPA');
+    expect(on02).not.toContain('X · UFMP4 → DMX to Level 06M CT06LCPA');
   });
 
   it('a linked end that moved floors: an edited To stays, a move onto the far end\'s floor drops "Level nn" (T167)', async () => {

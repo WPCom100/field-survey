@@ -1,0 +1,58 @@
+# T202 (D300 (14)): back from a pane opened from the side panel returns the panel to where it was.
+# The card: 06M-01's C-23 sits below the fold when the card opens; scroll to it, open it, back, and
+# C-23 is on screen without scrolling (the card stays mounted under the end editor and goes back to
+# its offset). The Conns list: scroll to C-23's row, open it, back, the row is still on screen.
+# Starts and ends on 06M's plan, the card closed, the Devices tab open.
+appId: productions.luminarytechnology.fieldsurvey
+---
+- tapOn:
+    id: plan.tab.devices
+- tapOn:
+    id: plan.device.06M-01
+- extendedWaitUntil:
+    visible:
+      id: card.section.connections
+    timeout: 10000
+- assertNotVisible:              # low on the card: off screen until the card is scrolled
+    id: card.conn.C-23
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.conn.C-23
+- runFlow:
+    file: _open-end.yaml
+    env:
+      CONN: C-23
+- tapOn:
+    id: end.back
+- extendedWaitUntil:             # no swipe: the card is back where it was
+    visible:
+      id: card.conn.C-23
+    timeout: 5000
+- assertVisible:
+    id: card.conn.C-23
+- tapOn:
+    id: card.close
+
+# the Conns list: its row opens the end editor; back shows the row again, the list where it was
+- tapOn:
+    id: plan.tab.connections
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: plan.row.connections.C-23
+- tapOn:
+    id: plan.row.connections.C-23
+- extendedWaitUntil:
+    visible:
+      id: end.back
+      text: Connections
+    timeout: 10000
+- tapOn:
+    id: end.back
+- extendedWaitUntil:
+    visible:
+      id: plan.row.connections.C-23
+    timeout: 5000
+- tapOn:
+    id: plan.tab.devices

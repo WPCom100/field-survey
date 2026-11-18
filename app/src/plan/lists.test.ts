@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { loadLevelPlan } from './data';
 import { DEMO_LEVEL_ID, ensureDemoLevel } from './demo';
 import { EMPTY_FILTER, matchesFilter } from './filters';
-import { connectionMatches, loadLevelLists, rowMatches, searchIds, wordsMatch, type ListRow } from './lists';
+import { connectionHead, connectionMatches, deviceRowText, loadLevelLists, rowMatches, searchIds, wordsMatch, type ListRow } from './lists';
 
 const ME = uuidv7();
 let ts = 1_760_000_000_000;
@@ -101,7 +101,8 @@ describe('side lists', () => {
     }
     const { lists } = await load(store, pid);
     expect(lists.connections).toHaveLength(2);
-    expect(lists.connections.map((c) => c.title).sort()).toEqual(['N → 06M-04', 'N → Stations & Sensors']);
+    // headed by the path, `<code> · <From> → <To>`; an empty From names the end itself (T202)
+    expect(lists.connections.map((c) => c.title).sort()).toEqual([`N · ${done.label} → Stations & Sensors`, `N · ${issue.label} → 06M-04`].sort());
     expect(lists.connections[0]!.label).toBe('NEW');
 
     const issueOnly = keep(lists.connections, { ...EMPTY_FILTER, statuses: ['Issue'] });
@@ -326,6 +327,38 @@ describe('side lists', () => {
       expect((await search('XXB1-C005')).has(s4)).toBe(false);
     });
   }
+
+  it('heads a device row by its Device text and a connection row by its path; search still finds by ID (T202)', async () => {
+    const { store, plan, pid } = await demo();
+    const [near, far] = plan.devices;
+    // device rows: Device text, else its category; status and room under it
+    expect(deviceRowText({ device: 'ERP24 Echo relay panel', category: 'Power Distribution', status: null, room: 'Elec 06M' }, 'Unsurveyed')).toEqual({
+      head: 'ERP24 Echo relay panel',
+      sub: 'Unsurveyed · Elec 06M',
+    });
+    expect(deviceRowText({ device: null, category: 'Station', status: 'Issue', room: null }, 'Unsurveyed')).toEqual({ head: 'Station', sub: 'Issue' });
+    expect(deviceRowText({ device: null, category: null, status: null, room: null }, 'Unsurveyed').head).toBe('(no device text)');
+
+    // connection rows: the stored From / To, an empty one named by its end
+    const cable = uuidv7();
+    const a = uuidv7();
+    const b = uuidv7();
+    await store.apply(op('cable', cable, 'create', pid, { project_id: pid, cable: 'X' }));
+    await store.apply(op('cable_end', a, 'create', pid, { cable_id: cable, side: 'A', level_id: DEMO_LEVEL_ID, endpoint_kind: 'device', device_id: near!.id, from_text: 'CT06LCPA', to_text: 'DMX to CT06LCPB' }));
+    await store.apply(op('cable_end', b, 'create', pid, { cable_id: cable, side: 'B', level_id: DEMO_LEVEL_ID, endpoint_kind: 'device', device_id: far!.id }));
+    await store.db.exec('UPDATE cable_end SET display_id = ? WHERE id = ?', ['C-41', a]);
+    const { lists } = await load(store, pid);
+    const row = (id: string) => lists.connections.find((c) => c.id === id)!;
+    expect(row(a)).toMatchObject({ title: 'X · CT06LCPA → DMX to CT06LCPB', label: 'C-41' });
+    expect(row(b)).toMatchObject({ title: `X · ${far!.label} → ${near!.label}`, label: 'NEW' });
+    expect(connectionHead(null, 'a', 'b')).toBe('? · a → b');
+
+    // the ID is no longer the head, but a search by it still finds the row and the device
+    const ids = (await searchIds(store, DEMO_LEVEL_ID, 'C-41', lists.connections))!;
+    expect([ids.has(a), ids.has(near!.id), ids.has(far!.id)]).toEqual([true, true, true]);
+    const byDevice = (await searchIds(store, DEMO_LEVEL_ID, near!.label, lists.connections))!;
+    expect(byDevice.has(near!.id)).toBe(true);
+  });
 
   it('wordsMatch: every term starts a word', () => {
     const text = 'b1-s3 pi1002 s3 - corridor xxb1-c005, north';
