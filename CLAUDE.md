@@ -154,7 +154,7 @@ Model and effort per task are in `TASKS.md` (D61). Do not switch tasks mid-sessi
 
 ## 8. Things that are easy to get wrong
 
-- A cable is **one** record with two ends; per-floor rows are generated. Never store a cable twice.
+- A cable is **one** record with two ends; per-floor rows are generated. Never store a cable twice. A cable draft between two floors is one draft too, listed under both levels (`CableDraftRow.levelKeys`: its own, then its far end's) and accepted once (T211, D313).
 - From/To are generated **once** from templates and then stored and editable (D32); the export writes the stored text verbatim.
 - Conflicts are per **field**, detected by comparing `base_op_id` with the field head; same user on two iPads never conflicts (D37). First-arrived value is official with an "in review" badge; nothing is overwritten.
 - `NEW` records have no display number until the server assigns one. Never show or store a provisional number. Device IDs are server-assigned too (D93, D118 — stations `<level>-S<n>` and sensors `<level>-D<n>` included): the iPad shows `<level>-?` + `NEW` until the `assign` op arrives and never asks for a tag. Pin labels on the plan show the device type, not the ID (D119).

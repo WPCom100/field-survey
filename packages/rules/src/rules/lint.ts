@@ -464,8 +464,10 @@ export const LintLockedDrafts: Rule = {
   run(ctx) {
     const byLevel = new Map<string, number>();
     for (const dr of ctx.snap.drafts ?? []) {
-      if (dr.deleted_at != null || dr.state !== 'proposed' || !dr.level_id) continue;
-      byLevel.set(dr.level_id, (byLevel.get(dr.level_id) ?? 0) + 1);
+      if (dr.deleted_at != null || dr.state !== 'proposed') continue;
+      // a cross-floor cable draft is one to review on its far end's level too (T211)
+      const at = new Set([dr.level_id, dr.to_level_id].filter((x): x is string => !!x));
+      for (const id of at) byLevel.set(id, (byLevel.get(id) ?? 0) + 1);
     }
     for (const level of ctx.index.level.values()) {
       if (level.state !== 'baseline_locked') continue;

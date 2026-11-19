@@ -292,6 +292,21 @@ describe('duplicates, links, pins, locks', () => {
     );
     expect(found(b, [LintLockedDrafts])).toEqual([['lint.locked_drafts', locked.id, 'Level B2 is locked with 2 unreviewed drafts']]);
   });
+
+  it('counts a cross-floor cable draft on its far end\'s level too (T211)', () => {
+    const b = new Build();
+    const b2 = b.level('B2', { state: 'baseline_locked', baseline_locked_at: '2026-10-10' });
+    const b1 = b.level('B1', { state: 'baseline_locked', baseline_locked_at: '2026-10-10' });
+    // the DMX run from B1's relay panel down to B2's: one draft, on B1, its far end on B2
+    b.snap.drafts.push({ id: 'dc-1', kind: 'cable', level_id: b1.id, to_level_id: b2.id, state: 'proposed', deleted_at: null });
+    b.snap.drafts.push({ id: 'dc-2', kind: 'cable', level_id: b1.id, to_level_id: b1.id, state: 'proposed', deleted_at: null });
+    expect(found(b, [LintLockedDrafts]).sort()).toEqual(
+      [
+        ['lint.locked_drafts', b1.id, 'Level B1 is locked with 2 unreviewed drafts'],
+        ['lint.locked_drafts', b2.id, 'Level B2 is locked with 1 unreviewed draft'],
+      ].sort(),
+    );
+  });
 });
 
 describe('accessory groups and max quantities (T113, D197 (4), D202)', () => {

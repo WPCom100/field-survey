@@ -179,7 +179,7 @@ export class RuleEngine {
     }));
     s.drafts = [
       ...draftDevices.map((r) => ({ id: String(r.id), kind: 'device' as const, level_id: (r.level_id as string | null) ?? null, state: String(r.state), deleted_at: null })),
-      ...draftCables.map((r) => ({ id: String(r.id), kind: 'cable' as const, level_id: (r.level_id as string | null) ?? null, state: String(r.state), deleted_at: null })),
+      ...draftCables.map((r) => ({ id: String(r.id), kind: 'cable' as const, level_id: (r.level_id as string | null) ?? null, to_level_id: (r.to_level_id as string | null) ?? null, state: String(r.state), deleted_at: null })),
     ];
     s.photos = photos.map((r) => ({
       id: String(r.id),

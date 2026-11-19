@@ -210,10 +210,11 @@ async function loadReadiness(store: Store, levels: Row[]): Promise<Readiness[]> 
   for (const l of levels) {
     const id = String(l.id);
     const [review] = await store.db.query<{ n: number }>(
+      // a cross-floor cable draft counts on its far end's level too (T211)
       `SELECT (SELECT count(*) FROM draft_device WHERE level_id = ? AND deleted_at IS NULL AND state = 'proposed')
-            + (SELECT count(*) FROM draft_cable WHERE level_id = ? AND deleted_at IS NULL AND state = 'proposed')
+            + (SELECT count(*) FROM draft_cable WHERE (level_id = ? OR to_level_id = ?) AND deleted_at IS NULL AND state = 'proposed')
             + (SELECT count(*) FROM review_item WHERE level_id = ? AND deleted_at IS NULL AND state = 'open') AS n`,
-      [id, id, id],
+      [id, id, id, id],
     );
     const toReview = review?.n ?? 0;
     let state: Readiness['state'] = 'setup';

@@ -67,8 +67,9 @@ riser's spellings map to the BOM's models (`ERP-FT-241P` → `ERP24-FT-241P`, `E
 **Bubbles.** A lone `X` / `N` / `NG` / `U` / `F` / `P` / `UV` token ringed by ≥ 30 small curve
 fragments (real bubbles carry 52–161; the `WHT / F` finish labels under stations 0–15). The
 letter is the wire identification code, never a quantity. `U` bubbles are the Unison chain links
-between device types — counted in `stats.sheets[].unison_links`, never proposed: the library's
-R2e makes the bus rows.
+between device types — counted in `stats.sheets[].unison_links`, never proposed as cables (D301:
+one Unison connection per station and sensor, not a bus row); on a text sheet each is traced for
+where its level's chain lands (**Unison landings**, below).
 
 **Rack output labels.** Text printed right beside a bubble (`DMX TO B3A CANYON`, `SPARE DMX OUT`,
 `TO ERn4 LEVEL 16`, `TO EQUIP RACK LEVEL 06`) names that run's far end outright.
@@ -114,6 +115,24 @@ model lists the lines itself. A **load-circuit** label — the relay panels' `TO
 Foundry panels' `TO LOAD`, `LOAD CKTS` (`is_load_label`) — is the panel's 120V load wiring to the
 fixtures (T132, D221): guessed `120V` at 0.5 with `reason: load`, the model's guess never
 replacing it, on both sheets; sheet 001 has 25 of them.
+
+**Unison landings (T211, D313; D301).** Where each level's Unison chain lands — the input T208's
+one-connection-per-station-and-sensor reads. On a text sheet every `U` chip's line is followed
+like a run's (`trace_runs` → `_landings`, the same walk through the ink): a chip whose trace
+reaches exactly one NSPS or equipment rack (`HOST_ROLES`, R2e's hosts; the rack's P-ACP is inside
+its outline), with no ring of another code on the way, lands its band's chain on that host — on
+the band or another. One `Landing` per (band, host), `chips` counting the band's chips that reach
+it. A line with no bubble leaving that host whose ink the trace followed is the landing's line
+seen from the host's end: it is folded into the landing (`Line.landing`) and makes no draft. The
+landing is written on the host's draft as `source_ref.unison: [{kind: riser_unison, file, page,
+sheet, band, bbox (the chip), chip, level_code, level_id, chips, traced, lines?}]` — on a BOM draft
+the riser met (D28), beside its `source_ref.riser`. It is **never a cable draft**: Landry,
+2026-11-18, "record the landing, no cable". Sheet 001: **11 landings, one per band** — B1 has no
+host of its own and its chain runs down to **B2's P-NSPS-DIN** (B2's line `l96` is that line, so
+98 of the 99 lines are drafted); 06 and 01 land on the equipment rack, the rest on their own NSPS;
+on 03 and 02 two chips reach the NSPS. Sheet 002 (no text layer) traces nothing: a level whose
+riser shows no landing is asked once per level (T208). The prompts are unchanged (the model still
+reads `l96`; its answer for a folded line is not drafted), so the recorded answers still replay.
 
 ## The Claude API pass (PLAN §7.3, D21, D189, D190 (4))
 
@@ -175,9 +194,10 @@ Everything as trusted ops by the uploading user (`Master edit`, reason `Riser ex
 | `placeholder` create | a far-end label names a seed placeholder the project lacks (`fixture_run` from `DMX TO …`, `spare`, `external`, `Level nn` as `level_not_in_scope`) |
 | `draft_device` create | a riser symbol with no BOM draft of its model family on its level — `level_basis = riser_band`, `extraction` `text` (0.9) or `model` (≤ 0.85), `source_ref = {kind: riser_symbol, file, page, sheet, band, bbox, label, qty, model, level_code}`, `name` for panels (the tag) and racks (`Equipment Rack 18U`), accessories with their own `source_ref`; `source_ref.bom` when it draws down a pooled BOM line |
 | `draft_device` set | the merge (D28): a BOM draft of the same model family on the level gets `source_ref.riser` (`shared_with` when several BOM lines share one symbol), `name` from the panel tag (D10), `conflicts` (`qty:bom≠riser`, `cards:bom≠riser`, `pairing:ebdk≠erp`, `network:no_N_run`), `confidence` raised only when the counts agree |
+| (on either) `source_ref.unison` | a host's Unison landings (T211): one entry per level whose chain lands on it, on the riser draft's create or the merged BOM draft's `source_ref` set — no op of its own |
 | `draft_device` delete | a pooled BOM line whose riser placements add up (option cards summed per venue): reason `Placed by the riser: n drafts on levels …` |
 | `draft_cable` create | one per run (a run drawn with a bubble at each end once, D206): `code`, `qty 1`, `origin riser`, `from_label` / `to_label` / `to_level_id`, `candidates[]` (`{side: from|to, kind: draft_device|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`; a panic run with an EBDK at one end reads From the EBDK whichever end the trace or the model read first, T206),|to, kind: draft_device\|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`), `source_ref = {kind: riser_bubble, file, page, sheet, band, bbox, label, bubble, note, level_code, traced?, twin?: {bubble, band, bbox}}`, `extraction`, `confidence`, `conflicts` |
-| `draft_cable` create (line) | one per line with no bubble (D192): `code` **null**, conflict `code:unknown`, `candidates` with the guess as `{side: code, value, confidence, source: label\|model, reason?: load}` (never the code) and, for a guessed `0-10V` / `120V`, the library's placeholder (`Fixtures` / `120v Power`, D194; `Fixtures` for a load-circuit line, D221) as the To; `source_ref = {kind: riser_line, …, bbox, line, label, note}` |
+| `draft_cable` create (line) | one per line with no bubble (D192) that is not a Unison landing's line (T211): `code` **null**, conflict `code:unknown`, `candidates` with the guess as `{side: code, value, confidence, source: label\|model, reason?: load}` (never the code) and, for a guessed `0-10V` / `120V`, the library's placeholder (`Fixtures` / `120v Power`, D194; `Fixtures` for a load-circuit line, D221) as the To; `source_ref = {kind: riser_line, …, bbox, line, label, note}` |
 | `review_item` create | `source_conflict` (D30): the riser's count per (level, model family) against the project's live devices on a surveyed floor, `subject = {entity_kind: draft_device, entity_id, field: qty, level_code, model}`, `candidates = [{side: riser}, {side: bom}, {side: master}]` |
 
 Conflicts the reviewer sees on a draft (D11 — anything flagged or under 0.7 waits in Needs
@@ -210,7 +230,10 @@ Sheet 001: 11 bands (12, 11, 10, 09, 06, 04, 03, 02, 01, B1, B2), **93 devices**
 (X 46, N 5, F 3, P 15, NG 1, UV 1) and 41 Unison links; 13 bubbles carry a rack output label;
 56 bubbles traced, 15 of them a run's other end → **56 runs** (X 31), 41 of them traced and 2
 unresolved without the model (`stats.endpoints_traced`, `twins_folded`, `sheets[].traced`,
-`sheets[].twins`).
+`sheets[].twins`); 99 lines with no bubble, 98 drafted (B2's `l96` is B1's Unison landing); **11
+Unison landings** (`sheets[].unison_landings`, `stats.unison_landings` as `{level, host,
+host_level, lines}`). The DMX run from B1's CTB1LCPB down to B2's CTB2LCPB (`b68`, its chip at B2
+`b71` folded in) is one draft on B1 with `to_level_id` B2 — what the iPad lists it under B2 by.
 Every device count on B2–06 matches the drawing and the master's Devices tab (Phase 1f §3), and
 the pooled BOM totals equal the placements (ERP24 ×9, ERP48 ×6, EBDK 15, UFMP8 ×5). Sheet 002:
 two columns, 6 + 9 bands, read by the model. TP-9 (`test_tp9_device_keys_and_the_master_cross_check`):
@@ -242,6 +265,18 @@ makes the cable with both ends once one endpoint is a record, or links the match
 seeded master already has. An end that is still an unplaced draft device names it
 (`cable_end.draft_device_id`, no device) and is linked by one `device_id` op when the draft is
 placed (D235); the export writes it `Unsurveyed` with its To. Both ends unplaced drafts wait.
+
+**Cross-floor runs (T211, D300 (15), D313).** A draft whose far end is on another project level —
+the To end's level, else `to_level_id` (a placeholder To, or none chosen) — is listed under both
+levels (`CableDraftRow.levelKeys`): on its own with `→ B2` in the Level column, on the far one
+`from B1`, its panel saying it is one cable between the two. It counts on both: the level chips'
+open counts, the header, Accept all, the lock table, the dashboard's "to review" and
+`lint.locked_drafts` (SQL over `level_id` and `to_level_id`). One row, one Accept (D2): accepted
+on either level it shows accepted on both. Change… on the To keeps `to_level_id` in step (same op
+group). **+ Draft cable** with the same code and two ends as an open draft (either way round; a
+draft device that has become a device counts as that device) offers "Open that draft" first, with
+"Add anyway" beside it. Each level's **Unison landing** is listed read-only under the Cables tab of
+the chain's level and the host's (`landingsOn`), its riser crop on a tap; nothing to accept.
 - Trunk lines on a text sheet are traced (T107); on sheet 002 (outlined, no text layer) the
   model still reads them, and a run whose bubble has no vector ink (CT02LCPB) goes to the model
   with the trace's hint.

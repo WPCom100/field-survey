@@ -364,12 +364,34 @@ export async function promoteExcluded(editor: Editor, projectId: string, batch: 
 
 // ------------------------------------------------------------------ cable drafts
 
-/** Set (or clear) a side's endpoint; stored as the chosen entry in the draft's candidates. */
-export async function setEndpoint(editor: Editor, store: Store, draftId: string, side: Side, pick: Endpoint | null): Promise<Op | null> {
+/** The level a picked end is on, read from its record (a riser candidate carries none): null for a placeholder with no level. */
+async function endLevelOf(store: Store, e: Endpoint): Promise<string | null> {
+  const table = e.kind === 'draft_device' ? 'draft_device' : e.kind === 'device' ? 'device' : 'placeholder';
+  const row = await store.get<Record<string, unknown>>(table, e.id);
+  const id = row?.level_id;
+  return typeof id === 'string' && id ? id : e.levelId;
+}
+
+/**
+ * Set (or clear) a side's endpoint; stored as the chosen entry in the draft's candidates. A To
+ * picked on another level than the draft's own sets `to_level_id` to it, and one on its own level
+ * (or with none) clears it, in the same group — so the draft is listed, and counted, under the
+ * level its far end is on now (T211). Clearing a choice leaves `to_level_id` as it was.
+ */
+export async function setEndpoint(editor: Editor, store: Store, draftId: string, side: Side, pick: Endpoint | null): Promise<Op[]> {
   const raw = await store.get<Record<string, unknown>>('draft_cable', draftId);
   if (!raw) throw new DraftError('That draft is not on this iPad.');
   if (raw.state !== 'proposed') throw new DraftError('Reopen the draft to change its endpoints.');
-  return editor.setField('draft_cable', draftId, 'candidates', withChosen(raw.candidates, side, pick), ctx(`Draft review: ${side} end ${pick ? `→ ${pick.label}` : 'cleared'}`));
+  let toLevel: string | null | undefined;
+  if (side === 'to' && pick) {
+    const at = await endLevelOf(store, pick);
+    toLevel = at && at !== raw.level_id ? at : null;
+    if (toLevel === ((raw.to_level_id as string | null) ?? null)) toLevel = undefined;
+  }
+  return editor.group(ctx(`Draft review: ${side} end ${pick ? `→ ${pick.label}` : 'cleared'}`), async (g) => {
+    await g.setField('draft_cable', draftId, 'candidates', withChosen(raw.candidates, side, pick));
+    if (toLevel !== undefined) await g.setField('draft_cable', draftId, 'to_level_id', toLevel);
+  });
 }
 
 /** The side of a draft that holds its code's placeholder: a feed's source is its From (T204), any other run's far end its To. */

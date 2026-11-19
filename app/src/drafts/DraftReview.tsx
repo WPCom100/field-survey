@@ -45,10 +45,14 @@ import {
   cablesOn,
   devicesOn,
   endpointChoices,
+  landingText,
+  landingsOn,
   levelCounts,
   loadDraftReview,
   matchChoices,
   mismatchList,
+  openDraftLike,
+  otherLevelText,
   pct,
   splitLevelCodes,
   type CableDraftRow,
@@ -60,6 +64,7 @@ import {
   type LevelKey,
   type Side,
   type SortKey,
+  type UnisonLanding,
 } from './model';
 import { SourceCrops } from './SourceCrop';
 
@@ -201,8 +206,10 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
   const devices = devicesOn(data, level.key, filter, sort);
   const cables = cablesOn(data, level.key, filter, sort);
   const mismatches = mismatchList(data, level.key);
+  const landings = landingsOn(data, level.key);
   const selDevice = data.devices.find((d) => d.id === selected) ?? null;
   const selCable = data.cables.find((c) => c.id === selected) ?? null;
+  const selLanding = tab === 'cables' ? (landings.find((l) => l.id === selected) ?? null) : null;
   const riserBlob = batches ? riserBlobFor(batches, typeof selCable?.sourceRef?.file === 'string' ? selCable.sourceRef.file : null) : null;
   const ready = readyCables(data).length;
 
@@ -262,7 +269,14 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
 
       <View style={styles.body}>
         <ScrollView style={styles.left} contentContainerStyle={styles.leftBody}>
-          {tab === 'devices' ? <DeviceTable rows={devices} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} /> : <CableTable rows={cables} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />}
+          {tab === 'devices' ? (
+            <DeviceTable rows={devices} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />
+          ) : (
+            <>
+              <CableTable rows={cables} levelKey={level.key} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />
+              <Landings rows={landings} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />
+            </>
+          )}
           <Text style={styles.h2}>Mismatch list ({level.code})</Text>
           {mismatches.length ? (
             mismatches.map((m, i) => (
@@ -292,6 +306,13 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
                 data={data}
                 levelId={level.levelId}
                 reveal={revealInPanel}
+                onOpen={(c) => {
+                  // the draft for that cable already (T211): open it, on this level when it is listed here
+                  setAdding(false);
+                  setSelected(c.id);
+                  setFilter('open');
+                  if (!c.levelKeys.includes(level.key)) setLevelKey(c.levelKeys[0] ?? level.key);
+                }}
                 onAdd={(f) =>
                   run(() =>
                     addCableDraft(editor, projectId, data, { ...f, levelId: level.levelId }).then((r) => {
@@ -309,6 +330,8 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
             <DevicePanel key={selDevice.id} d={selDevice} data={data} batches={batches} identity={identity} editor={editor} store={store} run={run} />
           ) : selCable ? (
             <CablePanel key={selCable.id} projectId={projectId} c={selCable} data={data} batches={batches} identity={identity} editor={editor} store={store} riserBlob={riserBlob} run={run} reveal={revealInPanel} />
+          ) : selLanding ? (
+            <LandingPanel key={selLanding.id} l={selLanding} identity={identity} batches={batches} />
           ) : null}
         </ScrollView>
       </View>
@@ -370,12 +393,12 @@ function Th({ col, title }: { col: StyleProp<TextStyle>; title: string }) {
   );
 }
 
-function CableTable({ rows, selected, onSelect }: { rows: CableDraftRow[]; selected: string | null; onSelect: (id: string) => void }) {
+function CableTable({ rows, levelKey, selected, onSelect }: { rows: CableDraftRow[]; levelKey: string; selected: string | null; onSelect: (id: string) => void }) {
   return (
     <View>
       <View style={styles.thead}>
-        {['Code', 'From', 'To', 'To-lvl', 'Conf', 'Src', ''].map((h, i) => (
-          <Th key={i} col={[styles.cCode, styles.cFrom, styles.cTo, styles.cQty, styles.cConf, styles.cSrc, styles.cState][i]} title={h} />
+        {['Code', 'From', 'To', 'Level', 'Conf', 'Src', ''].map((h, i) => (
+          <Th key={i} col={[styles.cCode, styles.cFrom, styles.cTo, styles.cLvl, styles.cConf, styles.cSrc, styles.cState][i]} title={h} />
         ))}
       </View>
       {rows.map((c) => (
@@ -387,7 +410,9 @@ function CableTable({ rows, selected, onSelect }: { rows: CableDraftRow[]; selec
           <Text style={[styles.cTo, !c.ends.to && styles.warn]} numberOfLines={1}>
             {c.ends.to?.label ?? (c.toLabel ? `“${c.toLabel}”` : '— pick')}
           </Text>
-          <Text style={styles.cQty}>{c.toLevelCode ?? ''}</Text>
+          <Text style={[styles.cLvl, c.levelKeys[0] !== levelKey && styles.accent]} numberOfLines={1} testID={c.levelKeys.length > 1 ? `drafts.cable.level.${c.levelKeys[0] === levelKey ? 'to' : 'from'}` : undefined}>
+            {otherLevelText(c, levelKey)}
+          </Text>
           <Text style={[styles.cConf, c.confidence != null && c.confidence < 0.7 && styles.warn]}>{pct(c.confidence)}</Text>
           <Text style={styles.cSrc}>{c.src}</Text>
           {c.waiting ? <Text style={[styles.cState, styles.warn]}>✓ waits for placing</Text> : <StateCell state={c.state} flagged={c.flagged} />}
@@ -670,6 +695,11 @@ function CablePanel({
           ? `Added by hand: ${c.fromLabel ?? '?'} → ${c.toLabel ?? '?'}${c.toLevelCode ? ` · level ${c.toLevelCode}` : ''}`
           : `The riser reads: ${c.fromLabel ?? '?'} → ${c.toLabel ?? '(nothing)'} ${c.toLevelCode ? `· level ${c.toLevelCode}` : ''} · confidence ${pct(c.confidence)}`}
       </Text>
+      {c.farLevelCode ? (
+        <Text style={styles.dim} testID="draft.cable.floors">
+          One cable between {c.levelCode ?? '?'} and {c.farLevelCode}: listed under both levels. Accepting it on either accepts it for both.
+        </Text>
+      ) : null}
       {(['from', 'to'] as const).map((side) => (
         <View key={side} style={styles.end}>
           <Text style={w.label}>{side === 'from' ? 'From' : 'To'}</Text>
@@ -706,6 +736,42 @@ function CablePanel({
           <Btn title="Reopen" small onPress={() => void run(() => reopenDraft(editor, 'cable', c), 'Reopened')} />
         </>
       )}
+    </>
+  );
+}
+
+/**
+ * Where each level's Unison chain lands (T211), read from the riser and listed under the chain's
+ * level and the host's. No cable is drafted for it (D301: each station and sensor gets its own
+ * Unison connection), so there is nothing to accept; a tap shows the riser crop.
+ */
+function Landings({ rows, selected, onSelect }: { rows: UnisonLanding[]; selected: string | null; onSelect: (id: string) => void }) {
+  if (!rows.length) return null;
+  return (
+    <View>
+      <Text style={styles.h2}>Unison landings ({rows.length})</Text>
+      <Text style={styles.dim}>Where each level’s stations and sensors land, read from the riser. Nothing to accept here.</Text>
+      {rows.map((l) => (
+        <Pressable key={l.id} onPress={() => onSelect(l.id)} style={[styles.tr, selected === l.id && styles.trOn]} testID={`drafts.landing.${l.levelCode ?? '?'}`}>
+          <Text style={styles.landing}>{landingText(l)}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function LandingPanel({ l, identity, batches }: { l: UnisonLanding; identity: ReturnType<typeof useIdentity>; batches: Batch[] | null }) {
+  return (
+    <>
+      <Text style={styles.h2}>Unison landing</Text>
+      <Line k="Stations and sensors of" v={l.levelCode ?? '?'} testID="draft.landing.level" />
+      <Line k="Land on" v={`${l.host.label}${l.host.kind === 'device' ? ' (in the baseline)' : ''}`} testID="draft.landing.host" />
+      <Text style={styles.dim}>
+        Read from the riser{l.chips > 1 ? ` (${l.chips} chips of ${l.levelCode ?? '?'} reach it)` : ''}. No cable is drafted for it: each station and sensor gets its own Unison connection. Nothing to accept here.
+      </Text>
+      {l.hostState === 'rejected' ? <Text style={styles.warn}>Its host draft is rejected.</Text> : null}
+      <Text style={w.label}>Riser crop</Text>
+      <SourceCrops identity={identity} batches={batches} sources={l.source ? [l.source] : []} />
     </>
   );
 }
@@ -887,7 +953,19 @@ function AddDevice({ levels, levelId, onAdd }: { levels: DraftReviewData['levels
  * the list" row; such an end waits for a pick before Accept. The ends' levels set the draft's
  * (`cableDraftFields`); the connection's From / To are written from the picks on Accept (D32).
  */
-function AddCable({ data, levelId, reveal, onAdd }: { data: DraftReviewData; levelId: string | null; reveal: (field: TextInput | null) => void; onAdd: (f: Omit<NewCableDraft, 'levelId'>) => void }) {
+function AddCable({
+  data,
+  levelId,
+  reveal,
+  onAdd,
+  onOpen,
+}: {
+  data: DraftReviewData;
+  levelId: string | null;
+  reveal: (field: TextInput | null) => void;
+  onAdd: (f: Omit<NewCableDraft, 'levelId'>) => void;
+  onOpen: (c: CableDraftRow) => void;
+}) {
   const [code, setCode] = useState<string | null>(null);
   const [ends, setEnds] = useState<Record<Side, DraftEndInput | null>>({ from: null, to: null });
   const [open, setOpen] = useState<Side | null>('from');
@@ -896,6 +974,9 @@ function AddCable({ data, levelId, reveal, onAdd }: { data: DraftReviewData; lev
     setOpen(side === 'from' && !ends.to ? 'to' : null);
   };
   const ready = !!code && !!endInputLabel(ends.from) && !!endInputLabel(ends.to);
+  // the same code and two ends as an open draft — a cross-floor one listed on its other level too (T211): offer it (D2)
+  const same = code && ends.from && 'pick' in ends.from && ends.to && 'pick' in ends.to ? openDraftLike(data, code, ends.from.pick, ends.to.pick) : null;
+  const sameLevels = same ? same.levelKeys.map((k) => data.levels.find((l) => l.key === k)?.code ?? '?').join(' and ') : '';
   return (
     <View style={styles.form}>
       <Text style={styles.h2}>Add a cable draft</Text>
@@ -922,7 +1003,19 @@ function AddCable({ data, levelId, reveal, onAdd }: { data: DraftReviewData; lev
           </View>
         );
       })}
-      <Btn title="Add draft" testID="drafts.new.addCable" primary small disabled={!ready} onPress={() => code && ends.from && ends.to && onAdd({ code, from: ends.from, to: ends.to })} />
+      {same ? (
+        <View style={styles.same} testID="drafts.new.same">
+          <Text style={styles.warn}>
+            Already drafted: {same.code} {same.ends.from?.label ?? '?'} → {same.ends.to?.label ?? '?'}, listed under {sameLevels}. It is one cable: open that draft instead of adding a second.
+          </Text>
+          <View style={styles.btnRow}>
+            <Btn title="Open that draft" testID="drafts.new.openSame" primary small onPress={() => onOpen(same)} />
+            <Btn title="Add anyway" testID="drafts.new.addCable" small disabled={!ready} onPress={() => code && ends.from && ends.to && onAdd({ code, from: ends.from, to: ends.to })} />
+          </View>
+        </View>
+      ) : (
+        <Btn title="Add draft" testID="drafts.new.addCable" primary small disabled={!ready} onPress={() => code && ends.from && ends.to && onAdd({ code, from: ends.from, to: ends.to })} />
+      )}
     </View>
   );
 }
@@ -989,6 +1082,10 @@ const styles = StyleSheet.create({
   cName: { flex: 2, ...font.caption, color: color.text2 },
   cCat: { flex: 2, ...font.caption, color: color.text2 },
   cQty: { width: 44, ...font.callout, ...tabular, color: color.text },
+  cLvl: { width: 64, ...font.caption, color: color.text },
+  accent: { color: color.primary },
+  landing: { flex: 1, ...font.caption, color: color.text },
+  same: { gap: space.sm, padding: space.sm, borderRadius: radius.control, borderWidth: 1, borderColor: color.warning },
   cConf: { width: 44, ...font.callout, ...tabular, color: color.text },
   cSrc: { width: 46, ...font.caption, color: color.text2 },
   cState: { width: 92, ...font.caption, color: color.text },

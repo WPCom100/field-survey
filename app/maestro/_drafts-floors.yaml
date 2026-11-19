@@ -1,0 +1,73 @@
+# S2 (T211, D300 (15)): a cross-floor riser run is one draft listed on both floors. On B2 the DMX
+# run from B1's Echo relay panel CTB1LCPB down to CTB2LCPB (a chip at each end on the riser, one
+# run, D206) is listed "from B1", and its panel says it is one cable between B1 and B2. B2 also
+# lists the Unison landings: B1's stations and sensors and its own on B2's P-NSPS-D, read from the
+# riser, nothing to accept (Landry: record the landing, no cable). Confirm endpoint on B2 → on B1
+# the run has left Open and is under Accepted, "→ B2". Starts on Review drafts; ends there on B1,
+# Cables tab, filter Open.
+appId: productions.luminarytechnology.fieldsurvey
+---
+- tapOn:
+    id: drafts.level.B2
+- tapOn:
+    id: drafts.tab.cables
+- tapOn:
+    id: drafts.filter.open
+- extendedWaitUntil:
+    visible:
+      id: drafts.cable.level.from
+      text: from B1
+    timeout: 10000
+# the Unison landings under the table: B1's chain and B2's own, both on B2's NSPS
+- assertVisible:
+    id: drafts.landing.B1
+    text: 'B1’s stations and sensors → .*P-NSPS-D.*'
+- assertVisible:
+    id: drafts.landing.B2
+    text: 'B2’s stations and sensors → .*P-NSPS-D.*'
+- tapOn:
+    id: drafts.landing.B1
+- assertVisible:
+    id: draft.landing.level
+    text: 'Stations and sensors of B1'
+- assertVisible:
+    id: draft.landing.host
+    text: 'Land on .*P-NSPS-D.*'
+# the run from B1, opened on B2
+- tapOn:
+    id: drafts.cable.level.from
+    text: from B1
+- assertVisible:
+    id: draft.cable.floors
+    text: 'One cable between B1 and B2.*'
+- assertVisible: '.*CTB1LCPB \(draft, B1\).*'
+- assertVisible: '.*CTB2LCPB \(draft, B2\).*'
+- runFlow:
+    file: _drafts-panel.yaml
+    env:
+      ID: draft.cable.confirm
+- tapOn:
+    id: draft.cable.confirm
+- extendedWaitUntil:
+    visible:
+      id: drafts.notice
+      text: 'Accepted — both ends are drafts: it waits for one of them to be placed'
+    timeout: 15000
+- assertNotVisible:
+    id: drafts.cable.level.from
+    text: from B1
+# on B1: no second draft to accept — it is the same one, accepted
+- tapOn:
+    id: drafts.level.B1
+- assertNotVisible:
+    id: drafts.cable.level.to
+    text: → B2
+- tapOn:
+    id: drafts.filter.accepted
+- extendedWaitUntil:
+    visible:
+      id: drafts.cable.level.to
+      text: → B2
+    timeout: 10000
+- tapOn:
+    id: drafts.filter.open

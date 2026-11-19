@@ -387,6 +387,22 @@ class Line:
     note: str | None = None
     code: str | None = None  # always None; lets `_Build.cable` read a line as a bubble
     output_label: str | None = None
+    landing: str | None = None  # the Unison landing whose line this is (T211): no draft
+
+
+@dataclass
+class Landing:
+    """Where a level's Unison chain lands (T211, D301): a `U` chip whose line the trace follows
+    to one NSPS or equipment rack, on the chip's band or another (B1's stations and sensors
+    land on B2's P-NSPS-DIN). Recorded on the host's draft (`source_ref.unison`), never drafted
+    as a cable: the stations' and sensors' own Unison connections are made from it."""
+
+    id: str  # u1, u2… per sheet
+    band: Band  # the chip's band: the level whose chain lands here
+    bbox: list[float]  # the chip, page points
+    host: Device
+    chips: int = 1  # chips of the band whose trace reaches this host
+    lines: list[str] = field(default_factory=list)  # lines with no bubble that are its ink
 
 
 @dataclass
@@ -402,6 +418,7 @@ class Sheet:
     unison_links: int
     columns: int
     lines: list[Line] = field(default_factory=list)
+    landings: list[Landing] = field(default_factory=list)
 
     def band_devices(self, band: Band) -> list[Device]:
         return [d for d in self.devices if d.band is band]
@@ -442,6 +459,7 @@ class Riser:
                     "unlabelled_lines": len(s.lines),
                     "traced": sum(1 for b in s.bubbles if b.endpoint_source == "trace"),
                     "twins": sum(1 for b in s.bubbles if b.merged_into),
+                    "unison_landings": len(s.landings),
                 }
                 for s in self.sheets
             ]
@@ -1477,8 +1495,9 @@ def trace_runs(
     and their recorded answers quote it so) — the draft turns it round, From the EBDK (T206,
     D300 (6): only an EBDK creates a panic output; `_Build.cable`). A run drawn
     with a bubble at each end is one run: the bubble on the higher band keeps it, the other is
-    `merged_into` it (D206)."""
-    if not sheet.bands or not sheet.bubbles:
+    `merged_into` it (D206). Then the `U` chips: where each level's Unison chain lands
+    (`_landings`, T211)."""
+    if not sheet.bands:
         return
     x0 = min(b.x0 for b in sheet.bands) - 5
     x1 = max(b.x1 for b in sheet.bands) + 5
@@ -1556,22 +1575,20 @@ def trace_runs(
             return None
         return min(hit, key=lambda h: (h[0][2] - h[0][0]) * (h[0][3] - h[0][1]))[1]
 
-    resolved: dict[str, tuple[Device, Device]] = {}
-    for b in sheet.bubbles:
-        own: Box = (b.bbox[0], b.bbox[1], b.bbox[0] + b.bbox[2], b.bbox[1] + b.bbox[3])
+    def follow(own: Box, code: str) -> _Trace:
+        """The ink joined to the ring `own`, followed to the devices it reaches: through rings
+        of the same code, stopped by a device outline, a ring of another code (`foreign`) or a
+        dead end."""
         visited: list[Box] = [own]
-        hits: dict[int, tuple[int, Device]] = {}  # id(device) → (hops, device)
-        via: list[Bubble] = []
-        dead: list[tuple[float, float]] = []
-        foreign = False
+        t = _Trace()
         queue = [(i, 0) for i in at(own)]
-        seen = {i for i, _ in queue}
+        t.seen = {i for i, _ in queue}
         while queue:
             i, hops = queue.pop(0)
             for p in ink[i]:
                 d = device_at(p, drawn, edge=True)
                 if d is not None:
-                    hits.setdefault(id(d), (hops, d))
+                    t.hits.setdefault(id(d), (hops, d))
                     continue
                 nxt = joined(p, i)
                 ring = next((r for r in visited if _at_ring(p, r)), None)
@@ -1579,27 +1596,34 @@ def trace_runs(
                     outside = p[0] < ring[0] or p[0] > ring[2]
                     d = device_at(p, loose, edge=False) if not nxt and outside else None
                     if d is not None and d.role not in UNISON_ROLES:
-                        hits.setdefault(id(d), (hops, d))  # a stub straight into an EBDK
+                        t.hits.setdefault(id(d), (hops, d))  # a stub straight into an EBDK
                     continue
                 other = next(((r, v) for r, v in rings.near(p) if _at_ring(p, r)), None)
                 if other is not None:
-                    r, (code, o) = other
-                    if code != b.code:
-                        foreign = True  # a Unison link or another run: not this line
+                    r, (text, o) = other
+                    if text != code:
+                        t.foreign = True  # a Unison link or another run: not this line
                         continue
                     visited.append(r)
                     if o is not None:
-                        via.append(o)
+                        t.via.append(o)
                     nxt = at(r)
                 elif not nxt:
                     if (d := device_at(p, loose, edge=False)) is not None:
-                        hits.setdefault(id(d), (hops, d))
+                        t.hits.setdefault(id(d), (hops, d))
                     else:
-                        dead.append(p)
+                        t.dead.append(p)
                 for j in nxt:
-                    if j not in seen:
-                        seen.add(j)
+                    if j not in t.seen:
+                        t.seen.add(j)
                         queue.append((j, hops + 1))
+        return t
+
+    resolved: dict[str, tuple[Device, Device]] = {}
+    for b in sheet.bubbles:
+        own: Box = (b.bbox[0], b.bbox[1], b.bbox[0] + b.bbox[2], b.bbox[1] + b.bbox[3])
+        tr = follow(own, b.code)
+        hits, via, dead, foreign = tr.hits, tr.via, tr.dead, tr.foreign
         reached = sorted(hits.values(), key=lambda h: h[0])
         near = [d for _, d in reached if d.band is b.band]
         if dead or foreign or len(reached) != 2 or not near:
@@ -1638,6 +1662,64 @@ def trace_runs(
             keep, drop = (b, o) if order[id(b.band)] <= order[id(o.band)] else (o, b)
             keep.twin, drop.merged_into = drop, keep.id
             break
+
+    _landings(sheet, words, curves, follow, ink)
+
+
+@dataclass
+class _Trace:
+    """What one trace reached (`trace_runs.follow`)."""
+
+    hits: dict[int, tuple[int, Device]] = field(default_factory=dict)  # id(device) → (hops, d)
+    via: list[Bubble] = field(default_factory=list)  # run bubbles passed through
+    dead: list[tuple[float, float]] = field(default_factory=list)
+    foreign: bool = False
+    seen: set[int] = field(default_factory=set)  # the ink pieces followed
+
+
+HOST_ROLES = (bx.ROLE_NSPS, bx.ROLE_RACK)
+"""What a Unison chain lands on (T211; R2e's hosts): an NSPS, else an equipment rack (its P-ACP)."""
+
+
+def _landings(
+    sheet: Sheet,
+    words: list[Tok],
+    curves: list[tuple[float, float, float, float]],
+    follow: Any,
+    ink: list[Seg],
+) -> None:
+    """Each level's Unison landing (T211, D301): every `U` chip's line is followed like a run's
+    (`follow`); a chip whose trace reaches exactly one NSPS or equipment rack, with no ring of
+    another code on the way, lands its band's chain on that host — on the band or another, as
+    B1's chain runs down to B2's P-NSPS-DIN. One landing per (band, host). A line with no bubble
+    leaving that host (`lines_of`) whose ink the trace followed is the landing's line, seen from
+    the host's end: it is the landing's, not a cable draft of its own (`Line.landing`)."""
+    found: dict[tuple[int, int], Landing] = {}
+    for band in sheet.bands:
+        for t, _ in _bubble_tokens(band, words, curves):
+            if t.text != "U":
+                continue
+            bb = _grow(_bbox([t]), 9, 3)
+            tr = follow((bb[0], bb[1], bb[0] + bb[2], bb[1] + bb[3]), "U")
+            hosts = [d for _, d in tr.hits.values() if d.role in HOST_ROLES]
+            if tr.foreign or len(hosts) != 1:
+                continue
+            host = hosts[0]
+            key = (id(band), id(host))
+            if key in found:
+                found[key].chips += 1
+            else:
+                found[key] = Landing(id=f"u{len(found) + 1}", band=band, bbox=bb, host=host)
+            ld = found[key]
+            for ln in sheet.lines:
+                if ln.landing or ln.band is not host.band or ln.from_device != host.id:
+                    continue
+                x, y, w, h = ln.bbox
+                box = (x - 2, y - 2, x + w + 2, y + h + 2)
+                if any(all(_in_box(p, box, 0) for p in ink[i]) for i in tr.seen):
+                    ln.landing = ld.id
+                    ld.lines.append(ln.id)
+    sheet.landings = list(found.values())
 
 
 # ----------------------------------------------------------------- analyse
@@ -2227,6 +2309,7 @@ class Result:
     findings: list[dict[str, Any]]
     merged: int
     split: int
+    landings: list[dict[str, Any]] = field(default_factory=list)  # T211
 
     def stats(self) -> dict[str, Any]:
         by_level: dict[str, int] = defaultdict(int)
@@ -2265,6 +2348,7 @@ class Result:
             "findings": self.findings,
             "flagged": sum(1 for d in self.drafts if d.conflicts or d.confidence < LOW_CONFIDENCE),
             "drafts_by_level": dict(sorted(by_level.items())),
+            "unison_landings": self.landings,
         }
 
 
@@ -2294,6 +2378,7 @@ class _Build:
         }
         self.touched: dict[Any, dict[str, Any]] = {}  # BOM draft id → fields set so far
         self.has_bom = bool(target.bom)
+        self.landings: list[dict[str, Any]] = []  # T211, for the stats
 
     # ---------------------------------------------------------- helpers
 
@@ -2650,7 +2735,47 @@ class _Build:
                     if not b.merged_into:  # the run's other end (T107)
                         self.cable(sheet, band, level_id, code, devs, b)
                 for ln in sheet.band_lines(band):
-                    self.cable(sheet, band, level_id, code, devs, ln)
+                    if not ln.landing:  # a Unison landing's line is the landing's (T211)
+                        self.cable(sheet, band, level_id, code, devs, ln)
+
+    # ----------------------------------------------------------- Unison landings
+
+    def run_landings(self) -> None:
+        """Each traced Unison landing (T211) on its host's draft, `source_ref.unison`: the
+        level whose chain lands there, the chip that shows it, the lines folded into it. Never
+        a cable draft (D301): the stations' and sensors' Unison connections are made from it."""
+        for sheet in self.riser.sheets:
+            for ld in sheet.landings:
+                if ld.host.draft_id is None:
+                    continue
+                level_id, code = self.level_of(ld.band)
+                entry = {
+                    **self.source_ref(sheet, ld.band, ld.bbox, "riser_unison", chip=ld.id),
+                    "level_code": code,
+                    "level_id": str(level_id) if level_id is not None else None,
+                    "chips": ld.chips,
+                    "traced": True,
+                    **({"lines": ld.lines} if ld.lines else {}),
+                }
+                self.landings.append(
+                    {
+                        "level": code,
+                        "host": ld.host.name or ld.host.label,
+                        "host_level": ld.host.band.level_code,
+                        "lines": ld.lines,
+                    }
+                )
+                draft = next((d for d in self.drafts if d.id == ld.host.draft_id), None)
+                if draft is not None:
+                    draft.source_ref.setdefault("unison", []).append(entry)
+                    continue
+                # merged into a BOM draft (D28): its source_ref as the merge set it, plus this
+                bom = next((b for b in self.t.bom if b.id == ld.host.draft_id), None)
+                if bom is None:
+                    continue
+                ref = dict(self.touched.get(bom.id, {}).get("source_ref") or bom.source_ref)
+                ref["unison"] = [*(ref.get("unison") or []), entry]
+                self.edit(bom, "source_ref", ref)
 
     def cable(
         self,
@@ -2917,6 +3042,7 @@ def build(riser: Riser, target: Target) -> Result:
     b = _Build(riser, target)
     b.run_devices()
     b.run_master()
+    b.run_landings()
     b.run_cables()
     return Result(
         drafts=b.drafts,
@@ -2928,4 +3054,5 @@ def build(riser: Riser, target: Target) -> Result:
         findings=b.findings,
         merged=b.merged,
         split=b.split,
+        landings=b.landings,
     )

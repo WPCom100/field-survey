@@ -68,8 +68,12 @@ export async function loadLockTable(store: Store, projectId: string): Promise<Lo
        SELECT level_id FROM draft_device WHERE project_id = ? AND deleted_at IS NULL AND state = 'proposed' AND level_id IS NOT NULL
        UNION ALL
        SELECT level_id FROM draft_cable WHERE project_id = ? AND deleted_at IS NULL AND state = 'proposed' AND level_id IS NOT NULL
+       UNION ALL
+       SELECT to_level_id FROM draft_cable WHERE project_id = ? AND deleted_at IS NULL AND state = 'proposed'
+         AND to_level_id IS NOT NULL AND (level_id IS NULL OR to_level_id <> level_id)
      ) GROUP BY level_id`,
-    [projectId, projectId],
+    // a cross-floor cable draft is listed, and counted, on its far end's level too (T211)
+    [projectId, projectId, projectId],
   );
   const unconfirmed = await counts(
     store,

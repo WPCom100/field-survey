@@ -113,6 +113,39 @@ export type CableDraftRow = {
   codeWas?: string | null;
   /** The code differs from the one the draft came with (T128): Accept writes `edited`. */
   codeEdited: boolean;
+  /**
+   * The levels the draft is listed under (T211, D300 (15)): its own first, then its far end's
+   * when that is another project level (`cableLevelKeys`). One draft, one record (D2): accepted on
+   * either, it is accepted on both.
+   */
+  levelKeys: LevelKey[];
+  /** The far end's level when it is another (the second of `levelKeys`), and its code. */
+  farLevelId: string | null;
+  farLevelCode: string | null;
+};
+
+/**
+ * Where a level's Unison chain lands, read from the riser (T211; Landry: record the landing, no
+ * cable — D301): the host draft (an NSPS or a rack) whose `source_ref.unison` names the level.
+ * Listed under the chain's level and the host's; nothing to accept.
+ */
+export type UnisonLanding = {
+  /** `<host draft id>:<level code>`, for selection. */
+  id: string;
+  hostId: string;
+  /** The host as an endpoint reads (`endpointLabel`: the device it became, else the draft). */
+  host: Endpoint;
+  hostKey: LevelKey;
+  hostLevelCode: string | null;
+  hostState: DraftState;
+  /** The level whose stations and sensors land there. */
+  levelId: string | null;
+  levelCode: string | null;
+  key: LevelKey;
+  /** Chips of that level whose line reaches the host, and lines with no bubble folded into it. */
+  chips: number;
+  lines: string[];
+  source: DraftSource | null;
 };
 
 /** A riser line's guessed code (D194); `reason` `load` — a load-circuit label, 120V to Fixtures (D221). */
@@ -134,6 +167,8 @@ export type DraftReviewData = {
   levels: ReviewLevel[];
   devices: DeviceDraftRow[];
   cables: CableDraftRow[];
+  /** Each level's Unison landing the riser shows (T211). */
+  landings: UnisonLanding[];
   placeholders: { id: string; label: string; kind: string; levelId: string | null }[];
   /** Live devices of the project, for the endpoint pickers. */
   devicesLive: { id: string; levelId: string; label: string; displayId: string | null; panelName: string | null; category: string | null; role: Role; device: string | null; baselineRef: string | null }[];
@@ -182,7 +217,7 @@ export function cropBox(ref: Record<string, unknown> | null | undefined): [numbe
   return d! > 0 && e! > 0 ? [a!, c!, d!, e!] : null;
 }
 
-export const RISER_KINDS: ReadonlySet<string> = new Set(['riser_symbol', 'riser_bubble', 'riser_text', 'riser_line']);
+export const RISER_KINDS: ReadonlySet<string> = new Set(['riser_symbol', 'riser_bubble', 'riser_text', 'riser_line', 'riser_unison']);
 
 function sourceOf(ref: Record<string, unknown>, batchId: string | null): DraftSource | null {
   const page = num(ref.page);
@@ -195,7 +230,7 @@ function sourceOf(ref: Record<string, unknown>, batchId: string | null): DraftSo
   if (RISER_KINDS.has(String(ref.kind))) {
     const sheet = str(ref.sheet) ?? `p.${page}`;
     const lvl = str(ref.level_code);
-    const mark = ref.bubble ? ` · bubble ${String(ref.bubble)}` : ref.line ? ` · line ${String(ref.line)}` : '';
+    const mark = ref.bubble ? ` · bubble ${String(ref.bubble)}` : ref.line ? ` · line ${String(ref.line)}` : ref.chip ? ` · Unison chip ${String(ref.chip)}` : '';
     return { kind: 'riser', label: `Riser ${sheet}${lvl ? ` · level ${lvl}` : ''}${mark}`, file: str(ref.file), batchId, page, bbox: cropBox(ref) };
   }
   return null;
@@ -545,6 +580,9 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
       codeGuess: codeGuessOf(c.candidates),
       codeWas: codeWasOf(c.candidates),
       codeEdited: false,
+      levelKeys: [],
+      farLevelId: null,
+      farLevelCode: null,
     };
     row.codeEdited = row.codeWas !== undefined && row.codeWas !== row.code;
     // a draft-device endpoint shows that draft's current label
@@ -553,6 +591,9 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
       const dd = end?.kind === 'draft_device' ? draftDevice.get(end.id) : undefined;
       if (end && dd && !end.levelId) end.levelId = dd.levelId;
     }
+    row.levelKeys = cableLevelKeys(row, (id) => codeOf.has(id));
+    row.farLevelId = row.levelKeys[1] ?? null;
+    row.farLevelCode = levelCode(row.farLevelId);
     return row;
   });
 
@@ -580,13 +621,15 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
     if (open) l.open++;
   };
   for (const d of devices) bump(levelKeyOf(d.levelId, d.sourceRef, d.levelBasis), d.levelCode, 'devices', d.state === 'proposed');
-  for (const c of cables) bump(levelKeyOf(c.levelId, c.sourceRef), c.levelCode, 'cables', c.state === 'proposed');
+  // a cross-floor draft counts on both its levels (T211): one draft, listed twice
+  for (const c of cables) for (const key of c.levelKeys) bump(key, key === c.farLevelId ? c.farLevelCode : c.levelCode, 'cables', c.state === 'proposed');
 
   const params = await loadRuleParams(store, projectId);
   const data: DraftReviewData = {
     levels: levelRows,
     devices,
     cables,
+    landings: [],
     codes: cableCodes(params),
     params,
     placeholders: placeholders.map((p) => ({ id: p.id, label: p.label, kind: p.kind, levelId: p.level_id })),
@@ -610,7 +653,112 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
       if (end) c.ends[side] = endpointLabel(data, end);
     }
   }
+  data.landings = unisonLandings(data, levels.map((l) => l.id));
   return data;
+}
+
+/**
+ * The levels a cable draft is listed under (T211, D300 (15)): its own (`levelKeyOf`), then its
+ * far end's when that is another project level — the To end's level, else the draft's
+ * `to_level_id` (a To that is a placeholder, or not chosen yet). Read from the ends, never from a
+ * second wire chip on the far floor, so a run drawn with a chip at its source only is listed too.
+ */
+export function cableLevelKeys(c: Pick<CableDraftRow, 'levelId' | 'sourceRef' | 'ends' | 'toLevelId'>, isLevel: (id: string) => boolean): LevelKey[] {
+  const home = levelKeyOf(c.levelId, c.sourceRef);
+  const to = c.ends.to;
+  const far = to?.levelId ? to.levelId : c.toLevelId;
+  return far && far !== home && isLevel(far) ? [home, far] : [home];
+}
+
+/**
+ * The level column (T211): on the draft's own level its far end's level (`→ B2`); on the far
+ * level, where it is listed too, where it comes from (`from B1`) — one draft, listed on both.
+ */
+export function otherLevelText(c: Pick<CableDraftRow, 'levelKeys' | 'levelCode' | 'farLevelCode'>, key: LevelKey): string {
+  if (c.levelKeys[0] !== key) return `from ${c.levelCode ?? '?'}`;
+  return c.farLevelCode ? `→ ${c.farLevelCode}` : '';
+}
+
+/** The draft is listed under `key` (T211): its own level, or its far end's. */
+export const listedOn = (c: Pick<CableDraftRow, 'levelKeys'>, key: LevelKey): boolean => c.levelKeys.includes(key);
+
+/**
+ * Each host draft's `source_ref.unison` entries (T211), one landing per entry: the level whose
+ * chain lands on it (its id when this iPad has that level, else its code) and the host as it
+ * reads now — the device it has become (`deviceForDraft`), else the draft. In the chains' floor
+ * order. A rejected host keeps its landing (the riser still shows it).
+ */
+export function unisonLandings(data: Pick<DraftReviewData, 'devices' | 'devicesLive' | 'levels'>, floorOrder: readonly string[]): UnisonLanding[] {
+  const known = new Set(floorOrder);
+  const order = new Map(floorOrder.map((id, i) => [id, i]));
+  const code = (id: string | null) => (id ? (data.levels.find((l) => l.levelId === id)?.code ?? null) : null);
+  const out: UnisonLanding[] = [];
+  for (const d of data.devices) {
+    const list = json<unknown[]>(d.sourceRef?.unison);
+    if (!Array.isArray(list)) continue;
+    const dev = deviceForDraft(data, d);
+    const host: Endpoint = dev ? { kind: 'device', id: dev.id, label: dev.label, levelId: dev.levelId } : { kind: 'draft_device', id: d.id, label: draftDeviceLabel(d), levelId: d.levelId };
+    for (const v of list) {
+      if (!v || typeof v !== 'object') continue;
+      const u = v as Record<string, unknown>;
+      const id = str(u.level_id);
+      const levelId = id && known.has(id) ? id : null;
+      const levelCode = code(levelId) ?? str(u.level_code);
+      out.push({
+        id: `${d.id}:${levelCode ?? '?'}`,
+        hostId: d.id,
+        host,
+        hostKey: levelKeyOf(d.levelId, d.sourceRef, d.levelBasis),
+        hostLevelCode: d.levelCode,
+        hostState: d.state,
+        levelId,
+        levelCode,
+        key: levelKeyOf(levelId, { level_code: levelCode }),
+        chips: num(u.chips) ?? 1,
+        lines: strings(u.lines),
+        source: sourceOf(u, d.importBatchId),
+      });
+    }
+  }
+  const rank = (l: UnisonLanding) => (l.levelId != null ? (order.get(l.levelId) ?? Infinity) : Infinity);
+  return out.sort((a, b) => rank(a) - rank(b) || (a.levelCode ?? '').localeCompare(b.levelCode ?? '', undefined, { numeric: true }));
+}
+
+/** A landing's row text (T211): `B1’s stations and sensors → P-NSPS-D (draft, B2)`. */
+export function landingText(l: Pick<UnisonLanding, 'levelCode' | 'host' | 'hostState'>): string {
+  const host = `${l.host.label}${l.host.kind === 'device' ? ' (in the baseline)' : ''}`;
+  return `${l.levelCode ?? '?'}’s stations and sensors → ${host}${l.hostState === 'rejected' ? ' · host draft rejected' : ''}`;
+}
+
+/** The landings listed under a level (T211): its own chain's, and every chain that lands on a host there. */
+export function landingsOn(data: Pick<DraftReviewData, 'landings'>, key: LevelKey): UnisonLanding[] {
+  return data.landings.filter((l) => l.key === key || l.hostKey === key);
+}
+
+/** An end's identity for "the same connection" (T211): a draft device that has become a device (`deviceForDraft`) is that device. */
+export function endIdentity(data: Pick<DraftReviewData, 'devices' | 'devicesLive'>, e: Pick<Endpoint, 'kind' | 'id'>): string {
+  if (e.kind === 'draft_device') {
+    const d = data.devices.find((x) => x.id === e.id);
+    const dev = d ? deviceForDraft(data, d) : null;
+    if (dev) return `device:${dev.id}`;
+  }
+  return `${e.kind}:${e.id}`;
+}
+
+/**
+ * An open cable draft with this code and these two ends, either way round (T211): what + Draft
+ * cable offers instead of a second draft for one cable (D2) — Landry's duplicate of the DMX run
+ * from B1 to B2, added by hand on B2 where the draft was not listed. Open (proposed) drafts only;
+ * a draft whose ends are not both resolved does not match.
+ */
+export function openDraftLike(data: Pick<DraftReviewData, 'cables' | 'devices' | 'devicesLive'>, code: string, a: Pick<Endpoint, 'kind' | 'id'>, b: Pick<Endpoint, 'kind' | 'id'>): CableDraftRow | null {
+  const want = [endIdentity(data, a), endIdentity(data, b)].sort().join('|');
+  return (
+    data.cables.find((c) => {
+      if (c.state !== 'proposed' || c.code !== code || !c.ends.from || !c.ends.to) return false;
+      return [endIdentity(data, c.ends.from), endIdentity(data, c.ends.to)].sort().join('|') === want;
+    }) ?? null
+  );
 }
 
 // ------------------------------------------------------------------ accessory drafts (T126)
@@ -692,7 +840,7 @@ export function devicesOn(data: DraftReviewData, key: LevelKey, f: DraftFilter, 
 }
 
 export function cablesOn(data: DraftReviewData, key: LevelKey, f: DraftFilter, sort: SortKey = 'confidence'): CableDraftRow[] {
-  const rows = data.cables.filter((c) => levelKeyOf(c.levelId, c.sourceRef) === key && matchesFilter(c, f));
+  const rows = data.cables.filter((c) => listedOn(c, key) && matchesFilter(c, f));
   // open lines with no wire code first (T108: "What is this cable?"), then by the sort
   const asking = (c: CableDraftRow) => c.state === 'proposed' && c.unknownCode;
   return sortRows(rows, sort, (c) => `${c.code ?? ''} ${c.fromLabel ?? ''}`).sort((a, b) => Number(asking(b)) - Number(asking(a)));
@@ -711,7 +859,7 @@ function sortRows<T extends { confidence: number | null; state: DraftState; id: 
 /** The header counts of one level: devices, cables, and the open drafts that wait in Needs review. */
 export function levelCounts(data: DraftReviewData, key: LevelKey): { devices: number; cables: number; review: number; bulk: number } {
   const ds = data.devices.filter((d) => levelKeyOf(d.levelId, d.sourceRef, d.levelBasis) === key && d.state !== 'rejected');
-  const cs = data.cables.filter((c) => levelKeyOf(c.levelId, c.sourceRef) === key && c.state !== 'rejected');
+  const cs = data.cables.filter((c) => listedOn(c, key) && c.state !== 'rejected');
   const review = [...ds, ...cs].filter((r) => r.state === 'proposed' && r.flagged).length;
   return { devices: ds.length, cables: cs.length, review, bulk: bulkDevices(data, key).length + bulkCables(data, key).length };
 }
@@ -735,7 +883,7 @@ export function bulkDevices(data: DraftReviewData, key: LevelKey, min = BULK_MIN
 export function bulkCables(data: DraftReviewData, key: LevelKey, min = BULK_MIN): CableDraftRow[] {
   return data.cables.filter(
     (c) =>
-      levelKeyOf(c.levelId, c.sourceRef) === key &&
+      listedOn(c, key) &&
       c.state === 'proposed' &&
       c.confidence != null &&
       c.confidence >= min &&
@@ -760,7 +908,7 @@ export function mismatchList(data: DraftReviewData, key: LevelKey): Mismatch[] {
     for (const text of deviceMismatches(d, code, nRun.has(d.id))) out.push({ draftId: d.id, kind: 'device', text });
   }
   for (const c of data.cables) {
-    if (levelKeyOf(c.levelId, c.sourceRef) !== key || c.state !== 'proposed') continue;
+    if (!listedOn(c, key) || c.state !== 'proposed') continue;
     for (const text of cableMismatches(c)) out.push({ draftId: c.id, kind: 'cable', text });
   }
   return out;

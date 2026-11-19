@@ -47,6 +47,8 @@ import { loadCableEnds } from '../ends/model';
 import { loadLevelLists } from '../plan/lists';
 import { typeForDraft, type DeviceType } from '../library/neuron';
 import { loadDeviceCard } from '../card/model';
+import { loadLockTable } from '../setup/lock';
+import { loadDashboard } from '../dashboard/model';
 import { engineFor } from '../rules/engine';
 import { batchFor, cropUrl, excludedLines, extractionLine, promotedKeys, riserBlobFor, type Batch } from './api';
 import {
@@ -64,11 +66,15 @@ import {
   endpointOptions,
   flaggedDraftCounts,
   isChoiceConflict,
+  landingText,
+  landingsOn,
   levelCounts,
   levelKeyOf,
   loadDraftReview,
   matchChoices,
   mismatchList,
+  openDraftLike,
+  otherLevelText,
   sourcesOf,
   splitLevelCodes,
   srcBadge,
@@ -159,7 +165,7 @@ describe('draft review read model (T44)', () => {
     const data = await loadDraftReview(store, PROJECT);
     expect(data.levels.map((l) => [l.code, l.devices, l.cables])).toEqual([
       ['01', 3, 0],
-      ['02', 1, 0],
+      ['02', 1, 1], // c1, 06M → 02's UFMP4, is listed on its far end's level too (T211)
       ['06', 1, 0],
       ['06M', 2, 4],
       ['Pool', 1, 0],
@@ -792,6 +798,149 @@ describe('cable drafts pick their ends, never typed (T207, D300 (7))', () => {
     // an end this iPad no longer has
     await expect(addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'X', from: { pick: { kind: 'device', id: uuidv7(), label: 'gone', levelId: k.l06m } }, to: { pick: panel } })).rejects.toThrow(/From end is not on this iPad/);
     expect(await store.list('draft_cable', { where: 'origin = ?', params: ['manual'] })).toEqual([]);
+  });
+});
+
+describe('cross-floor riser drafts show on both floors (T211, D300 (15))', () => {
+  const MASTER = { change_type: 'Master edit', reason: 'test' } as const;
+  const idsOf = (rows: { id: string }[]) => rows.map((r) => r.id);
+
+  it("one draft listed under its own level and its far end's, the source named there, counted on both", async () => {
+    const { store, ids: k } = await setup();
+    const data = await loadDraftReview(store, PROJECT);
+    // c1: the DMX run from 06M's panel down to 02's UFMP4 — one draft, on 06M, its far end on 02
+    const c1 = row(data.cables, k.c1);
+    expect(c1).toMatchObject({ levelKeys: [k.l06m, k.l02], farLevelId: k.l02, farLevelCode: '02', levelCode: '06M' });
+    expect(idsOf(cablesOn(data, k.l02, 'open'))).toEqual([k.c1]);
+    expect(idsOf(cablesOn(data, k.l06m, 'open'))).toContain(k.c1);
+    expect(data.cables.filter((c) => c.id === k.c1)).toHaveLength(1); // never two rows (D2)
+    // the level column: where it goes on its own level, where it comes from on the far one
+    expect(otherLevelText(c1, k.l06m)).toBe('→ 02');
+    expect(otherLevelText(c1, k.l02)).toBe('from 06M');
+    expect(otherLevelText(row(data.cables, k.c2), k.l06m)).toBe(''); // a run on its own floor
+    // counted on both: the chip's open count, the header count, the bulk
+    expect(data.levels.find((l) => l.levelId === k.l02)).toMatchObject({ cables: 1, open: 2 });
+    expect(levelCounts(data, k.l02)).toMatchObject({ cables: 1 });
+    // the other runs on 06M stay there alone
+    expect(row(data.cables, k.c2).levelKeys).toEqual([k.l06m]);
+    expect(row(data.cables, k.c3).levelKeys).toEqual([k.l06m]);
+  });
+
+  it('accepting it on the far level accepts it for both: one accept, one record, one cable', async () => {
+    const { store, editor, ids: k } = await setup();
+    let data = await loadDraftReview(store, PROJECT);
+    const open06m = cablesOn(data, k.l06m, 'open').length;
+    const onFar = cablesOn(data, k.l02, 'open').find((c) => c.id === k.c1)!;
+    const res = await acceptCable(editor, store, data, onFar, { confirm: true });
+    expect(res).toMatchObject({ waiting: false, pending: true });
+    data = await loadDraftReview(store, PROJECT);
+    // gone from both levels' open lists, accepted on both, the same row
+    expect(idsOf(cablesOn(data, k.l02, 'open'))).toEqual([]);
+    expect(idsOf(cablesOn(data, k.l06m, 'open'))).not.toContain(k.c1);
+    expect(cablesOn(data, k.l06m, 'open')).toHaveLength(open06m - 1);
+    expect(idsOf(cablesOn(data, k.l02, 'accepted'))).toEqual([k.c1]);
+    expect(idsOf(cablesOn(data, k.l06m, 'accepted'))).toEqual([k.c1]);
+    expect(data.levels.find((l) => l.levelId === k.l02)!.open).toBe(1); // only its UFMP4 draft
+    expect(await store.list('draft_cable', { where: 'id = ?', params: [k.c1] })).toHaveLength(1);
+    const made = await store.db.query<{ n: number }>(`SELECT count(*) AS n FROM cable WHERE cable = 'X' AND deleted_at IS NULL`);
+    expect(made[0]!.n).toBe(1);
+    // accepted from either level, Accept on the other refuses: it is not a second draft
+    await expect(acceptCable(editor, store, data, row(data.cables, k.c1), { confirm: true })).rejects.toThrow(/This draft is accepted/);
+  });
+
+  it("is listed by its far end, not by a chip on that floor: a To on another level, else to_level_id", async () => {
+    const { store, editor, ids: k } = await setup();
+    const dc = async (f: Record<string, unknown>) =>
+      (await editor.create('draft_cable', { project_id: PROJECT, qty: 1, origin: 'riser', state: 'proposed', level_basis: 'riser_band', confidence: 0.9, code: 'X', ...f }, MASTER)).id;
+    // a run drawn with a chip at its source only: no to_level_id written, its To the 02 draft
+    const sourceOnly = await dc({ level_id: k.l01, from_label: 'PI1002', candidates: [{ side: 'from', kind: 'draft_device', id: k.dA, label: 'PI1002' }, { side: 'to', kind: 'draft_device', id: k.dE, label: 'UFMP4' }] });
+    // a far end named by a placeholder: to_level_id says the floor
+    const byLevel = await dc({ level_id: k.l01, to_level_id: k.l06, candidates: [{ side: 'from', kind: 'draft_device', id: k.dA, label: 'PI1002' }, { side: 'to', kind: 'placeholder', id: k.canyon, label: 'B3A Canyon' }] });
+    // the To end on the draft's own level wins over a stale to_level_id
+    const stale = await dc({ level_id: k.l06m, to_level_id: k.l02, candidates: [{ side: 'from', kind: 'draft_device', id: k.dD, label: 'CT06LCPA' }, { side: 'to', kind: 'draft_device', id: k.dRack, label: 'Equipment Rack 18U' }] });
+    // a far level this project lacks lists nothing extra
+    const offProject = await dc({ level_id: k.l01, to_level_id: uuidv7(), candidates: [] });
+    const data = await loadDraftReview(store, PROJECT);
+    expect(row(data.cables, sourceOnly).levelKeys).toEqual([k.l01, k.l02]);
+    expect(row(data.cables, byLevel).levelKeys).toEqual([k.l01, k.l06]);
+    expect(row(data.cables, stale).levelKeys).toEqual([k.l06m]);
+    expect(row(data.cables, offProject).levelKeys).toEqual([k.l01]);
+    expect(idsOf(cablesOn(data, k.l02, 'open'))).toEqual(expect.arrayContaining([k.c1, sourceOnly]));
+    expect(idsOf(cablesOn(data, k.l06, 'open'))).toEqual([byLevel]);
+  });
+
+  it('a To changed by hand keeps to_level_id in step, in the same group', async () => {
+    const { store, editor, ids: k } = await setup();
+    // c3 (06M, N, far end unresolved) → the 02 UFMP4 draft: listed on 02 too
+    let ops = await setEndpoint(editor, store, k.c3, 'to', { kind: 'draft_device', id: k.dE, label: 'UFMP4', levelId: null });
+    expect(ops.map((o) => o.field)).toEqual(['candidates', 'to_level_id']);
+    expect(new Set(ops.map((o) => o.group_id)).size).toBe(1);
+    let data = await loadDraftReview(store, PROJECT);
+    expect(row(data.cables, k.c3)).toMatchObject({ toLevelId: k.l02, levelKeys: [k.l06m, k.l02] });
+    // back onto its own floor: cleared
+    ops = await setEndpoint(editor, store, k.c3, 'to', { kind: 'device', id: k.rack, label: '06M-01 Equipment Rack 18U', levelId: k.l06m });
+    expect(ops.map((o) => [o.field, o.now])).toEqual([['candidates', expect.anything()], ['to_level_id', null]]);
+    data = await loadDraftReview(store, PROJECT);
+    expect(row(data.cables, k.c3)).toMatchObject({ toLevelId: null, levelKeys: [k.l06m] });
+    // a From change, or the same level again, writes no to_level_id
+    expect((await setEndpoint(editor, store, k.c3, 'to', { kind: 'device', id: k.panel, label: '06M-04 CT06LCPA', levelId: k.l06m })).map((o) => o.field)).toEqual(['candidates']);
+    expect((await setEndpoint(editor, store, k.c3, 'from', { kind: 'draft_device', id: k.dE, label: 'UFMP4', levelId: k.l02 })).map((o) => o.field)).toEqual(['candidates']);
+  });
+
+  it('adding by hand the cable an open draft already is offers that draft (D2): same code, the same two ends either way round', async () => {
+    const { store, editor, ids: k } = await setup();
+    let data = await loadDraftReview(store, PROJECT);
+    const end = (id: string) => endpointChoices(data, k.l02).find((x) => x.end.id === id)!.end;
+    // Landry's case on 02: the 02 UFMP4 up to 06M's panel (c1's ends, the panel draft as the device it is)
+    expect(openDraftLike(data, 'X', end(k.dE), end(k.panel))?.id).toBe(k.c1);
+    expect(openDraftLike(data, 'X', end(k.panel), end(k.dE))?.id).toBe(k.c1);
+    expect(openDraftLike(data, 'X', { kind: 'draft_device', id: k.dD }, end(k.dE))?.id).toBe(k.c1);
+    expect(openDraftLike(data, 'N', end(k.panel), end(k.dE))).toBeNull(); // another code
+    expect(openDraftLike(data, 'X', end(k.rack), end(k.dE))).toBeNull(); // another end
+    // once accepted it is no longer open: nothing offered (a second would meet its cable on Accept)
+    await acceptCable(editor, store, data, row(data.cables, k.c1), { confirm: true });
+    data = await loadDraftReview(store, PROJECT);
+    expect(openDraftLike(data, 'X', end(k.panel), end(k.dE))).toBeNull();
+  });
+
+  it("the lock table and the dashboard count it on the far level too", async () => {
+    const { store, ids: k } = await setup();
+    const lock = await loadLockTable(store, PROJECT);
+    const drafts = (id: string) => lock.find((l) => l.id === id)!.drafts;
+    // 02: its UFMP4 draft and c1; 06M: its two device drafts and its four cable drafts
+    expect(drafts(k.l02)).toBe(2);
+    expect(drafts(k.l06m)).toBe(6);
+    // the dashboard's readiness: 02's UFMP4 draft and c1 to review
+    const ready = (await loadDashboard(store, PROJECT)).readiness;
+    expect(ready.find((r) => r.levelId === k.l02)!.toReview).toBe(2);
+    expect(ready.find((r) => r.levelId === k.l06m)!.toReview).toBe(6);
+  });
+
+  it('Unison landings: read from the host draft, listed under the chain\'s level and the host\'s, nothing to accept', async () => {
+    const { store, editor, ids: k } = await setup();
+    // the riser lands 01's chain on the 02 UFMP4 (a stand-in host here) and 02's own on it too
+    const ref = (await store.get<Record<string, unknown>>('draft_device', k.dE))!.source_ref as Record<string, unknown>;
+    const chip = (code: string, levelId: string | null, extra: Record<string, unknown> = {}) => ({ kind: 'riser_unison', file: 'riser.pdf', page: 1, sheet: '001', band: 'p1c0b9', bbox: [1398, 2132, 21, 10], chip: 'u10', level_code: code, level_id: levelId, chips: 1, traced: true, ...extra });
+    await editor.setField('draft_device', k.dE, 'source_ref', { ...ref, unison: [chip('01', k.l01, { lines: ['l96'] }), chip('02', k.l02, { chip: 'u11' }), chip('12', null, { chip: 'u1' })] }, MASTER);
+    let data = await loadDraftReview(store, PROJECT);
+    expect(data.landings.map((l) => [l.levelCode, l.key, l.hostKey, l.host.label])).toEqual([
+      ['01', k.l01, k.l02, 'UFMP4 (draft, 02)'],
+      ['02', k.l02, k.l02, 'UFMP4 (draft, 02)'],
+      ['12', 'code:12', k.l02, 'UFMP4 (draft, 02)'],
+    ]);
+    expect(landingsOn(data, k.l01).map((l) => l.levelCode)).toEqual(['01']);
+    expect(landingsOn(data, k.l02).map((l) => l.levelCode)).toEqual(['01', '02', '12']);
+    expect(landingsOn(data, k.l06m)).toEqual([]);
+    const l01 = landingsOn(data, k.l01)[0]!;
+    expect(l01).toMatchObject({ lines: ['l96'], chips: 1, source: { kind: 'riser', label: 'Riser 001 · level 01 · Unison chip u10', page: 1, bbox: [1398, 2132, 21, 10] } });
+    expect(landingText(l01)).toBe('01’s stations and sensors → UFMP4 (draft, 02)');
+    // no cable draft and no count: the levels' numbers are what they were
+    expect(data.cables.some((c) => c.code === 'U')).toBe(false);
+    expect(data.levels.find((l) => l.levelId === k.l01)).toMatchObject({ cables: 0 });
+    // once the host is placed, the landing names the device it became
+    await editor.create('device', { level_id: k.l02, category: 'Foundry panel', device: 'UFMP4', baseline_ref_id: k.dE, origin: 'baseline' }, MASTER);
+    data = await loadDraftReview(store, PROJECT);
+    expect(landingText(landingsOn(data, k.l01)[0]!)).toBe('01’s stations and sensors → 02-? UFMP4 (in the baseline)');
   });
 });
 

@@ -596,10 +596,10 @@ def test_build_without_a_bom_or_endpoints(analysed):
         and crow["source_ref"]["kind"] == "riser_bubble"
     )
     stats = res.stats()
-    assert stats["cable_drafts"] == RUNS_001 + LINES_001 and stats["placeholders_added"] == 15
+    assert stats["cable_drafts"] == RUNS_001 + LINE_DRAFTS_001 and stats["placeholders_added"] == 15
     assert sum(1 for c in runs if "endpoint:unresolved" in c.conflicts) == 2
     assert stats["endpoints_traced"] == RUNS_001 - 13 - 2 and stats["twins_folded"] == TWINS_001
-    assert stats["cables_unknown_code"] == LINES_001
+    assert stats["cables_unknown_code"] == LINE_DRAFTS_001
     assert "None" not in stats["cables_by_code"]
     assert sum(stats["cables_by_code"].values()) == RUNS_001
 
@@ -607,6 +607,10 @@ def test_build_without_a_bom_or_endpoints(analysed):
 LINES_001 = 99
 """Lines with no bubble on sheet 001 (D192): per band the load arrows, the 0-10V leaders, the
 feed arrows, the EBDK sense feeds, the NSPS / rack feeds and the trunk runs out of the band."""
+
+LINE_DRAFTS_001 = LINES_001 - 1
+"""The lines drafted: all but B2's l96, the line B1's Unison chain lands on B2's P-NSPS-DIN by,
+seen from the NSPS — the landing's, not a cable of its own (T211, D301)."""
 
 
 RUNS_001 = 56
@@ -669,6 +673,116 @@ def test_runs_traced_to_their_far_ends(analysed, riser_pdf):
     crop3 = rx.band_crop(riser_pdf, s1, band(analysed, "03"))
     p3 = rx.band_prompt(s1, band(analysed, "03"), crop3, list(TOWER_LEVELS))
     assert "trace: reaches d1; stops 26 pt from CT02LCPB (level 02)" in p3
+
+
+@needs_fixture
+def test_a_cross_floor_run_is_one_draft_with_its_far_level(analysed):
+    """T211, D300 (15): the DMX run from B1's Echo relay panel down to B2's, drawn with a chip
+    at each end, is one draft (D2, D206) on B1 whose far end is B2's panel, `to_level_id` B2 —
+    what the iPad lists it under B2 by. A run drawn with a chip at its source only (B1's DMX up
+    to the rack on 01, B2's network up to it) carries its far level the same way."""
+    t = tower_target()
+    res = rx.build(analysed, t)
+    drafts = {d.id: d for d in res.drafts}
+    b1b2 = [c for c in res.cables if c.code == "X" and c.level_code == "B1" and c.to_level_id]
+    down = next(c for c in b1b2 if c.source_ref["bubble"] == "b68")
+    assert down.level_id == t.levels["B1"] and down.to_level_id == t.levels["B2"]
+    assert (down.from_label, down.to_label) == ("CTB1LCPB", "CTB2LCPB")
+    assert down.source_ref["twin"]["bubble"] == "b71" and not down.conflicts
+    ends = {x["side"]: x for x in down.candidates}
+    assert drafts[uuid.UUID(ends["from"]["id"])].level_code == "B1"
+    to = drafts[uuid.UUID(ends["to"]["id"])]
+    assert (to.name, to.level_code, to.level_id) == ("CTB2LCPB", "B2", t.levels["B2"])
+    # the chip at B2 is that run's other end: no second draft from B2
+    assert not any(c.source_ref.get("bubble") == "b71" for c in res.cables)
+    assert not any(
+        c.level_code == "B2" and c.code == "X" and c.to_level_id == t.levels["B1"]
+        for c in res.cables
+    )
+    # a chip at the source only: the far level all the same
+    up = next(c for c in b1b2 if c.source_ref["bubble"] == "b66")
+    assert up.to_level_id == t.levels["01"] and up.to_label == rx.RACK_NAME
+    net = next(c for c in res.cables if c.source_ref.get("bubble") == "b69")
+    assert net.level_id == t.levels["B2"] and net.to_level_id == t.levels["01"]
+
+
+@needs_fixture
+def test_unison_landings(analysed):
+    """T211 (D301; Landry: record the landing, no cable): every `U` chip's line is followed;
+    the chip whose trace reaches one NSPS or rack lands its band's chain there. B1 has no
+    host of its own: its chain runs down to B2's P-NSPS-DIN. The landings ride on the host's
+    draft (`source_ref.unison`); no cable draft is made for them, and B2's line with no bubble
+    that is B1's landing seen from the NSPS (l96) is folded into it."""
+    s1 = analysed.sheets[0]
+    got = {ld.band.level_code: ld for ld in s1.landings}
+    assert list(got) == SHEET_001_LEVELS  # one per band, in band order
+    assert {k: (ld.host.band.level_code, ld.host.role) for k, ld in got.items()} == {
+        **{k: (k, "nsps") for k in ("12", "11", "10", "09", "04", "03", "02", "B2")},
+        "06": ("06", "equipment_rack"),  # into the rack's P-ACP
+        "01": ("01", "equipment_rack"),
+        "B1": ("B2", "nsps"),
+    }
+    b1, b2 = got["B1"], got["B2"]
+    assert b1.host is b2.host and b1.host.model == "P-NSPS-D"
+    assert b1.lines == ["l96"] and next(ln for ln in s1.lines if ln.id == "l96").landing == b1.id
+    assert sum(1 for ln in s1.lines if ln.landing) == 1
+    assert got["03"].chips == 2 and got["02"].chips == 2  # two chips of each reach its NSPS
+    assert analysed.stats()["sheets"][0]["unison_landings"] == 11
+    assert analysed.sheets[1].landings == []  # no text layer: nothing traced (the model's)
+    # the build: on the host's draft, never a cable
+    t = tower_target()
+    res = rx.build(analysed, t)
+    nsps = next(d for d in res.drafts if d.level_code == "B2" and d.role == "nsps")
+    land = nsps.row()["source_ref"]["unison"]
+    json.dumps(land)
+    assert [(u["level_code"], u["level_id"]) for u in land] == [
+        ("B1", str(t.levels["B1"])),
+        ("B2", str(t.levels["B2"])),
+    ]
+    assert land[0]["kind"] == "riser_unison" and land[0]["chip"] == b1.id
+    assert land[0]["lines"] == ["l96"] and land[0]["traced"] and land[0]["bbox"] == b1.bbox
+    assert land[0]["band"] == b1.band.key and land[0]["sheet"] == "001"
+    rack01 = next(d for d in res.drafts if d.level_code == "01" and d.role == "equipment_rack")
+    assert [u["level_code"] for u in rack01.source_ref["unison"]] == ["01"]
+    off = next(d for d in res.drafts if d.level_code == "12" and d.role == "nsps")
+    assert off.source_ref["unison"][0]["level_id"] is None  # 12 is not a project level
+    assert sum(len(d.source_ref.get("unison", [])) for d in res.drafts) == 11
+    assert not any(c.code == "U" for c in res.cables)
+    assert not any(c.source_ref.get("line") == "l96" for c in res.cables)
+    stats = res.stats()["unison_landings"]
+    assert {(x["level"], x["host_level"]) for x in stats} >= {("B1", "B2"), ("B2", "B2")}
+    assert len(stats) == 11
+
+
+def test_a_landing_on_a_bom_draft():
+    """A host that met a BOM draft (D28) carries the landing on that draft's source_ref, beside
+    the riser symbol the merge put there."""
+    b, sheet, _ = _one_device_band("", "P-NSPS-D", "nsps", "Equipment")
+    b.level_code = "03"
+    dev = sheet.devices[0]
+    sheet.landings = [rx.Landing(id="u1", band=b, bbox=[1, 2, 3, 4], host=dev)]
+    r = rx.Riser([sheet])
+    levels = {"03": uuid.uuid4()}
+    bom = rx.BomDraft(
+        id=uuid.uuid4(),
+        level_id=levels["03"],
+        level_code="03",
+        level_basis="venue",
+        model="P-NSPS-D",
+        candidates=[],
+        qty=1,
+        name=None,
+        accessories=[],
+        source_ref={"kind": "bom_line", "page": 2, "line": 7},
+        conflicts=[],
+        confidence=0.9,
+        venue="Level 3",
+    )
+    res = rx.build(r, rx.Target(levels=levels, bom=[bom]))
+    assert not res.drafts and res.merged == 1
+    ref = next(e.now for e in res.edits if e.draft_id == bom.id and e.field == "source_ref")
+    assert ref["kind"] == "bom_line" and ref["riser"]["kind"] == "riser_symbol"
+    assert [(u["level_code"], u["chip"]) for u in ref["unison"]] == [("03", "u1")]
 
 
 @needs_fixture
@@ -816,7 +930,7 @@ def test_lines_with_no_bubble(analysed):
     t = tower_target()
     res = rx.build(analysed, t)
     lines = [c for c in res.cables if c.source_ref["kind"] == "riser_line"]
-    assert len(lines) == LINES_001
+    assert len(lines) == LINE_DRAFTS_001  # B2's l96 is B1's Unison landing (T211)
     assert all(c.code is None and "code:unknown" in c.conflicts for c in lines)
     ctl = next(
         c for c in lines if c.from_label == "CT03LCPB" and "0-10V" in (c.source_ref["label"] or "")
@@ -1114,7 +1228,8 @@ def test_riser_job_without_a_claude_key(session, store, factory):
     s = batch.stats
     assert s["claude"].startswith("unavailable") and s["claude_bands"] is None
     assert s["levels"] == SHEET_001_LEVELS and s["device_drafts"] == 93
-    assert s["cable_drafts"] == RUNS_001 + LINES_001 and s["cables_unknown_code"] == LINES_001
+    assert s["cable_drafts"] == RUNS_001 + LINE_DRAFTS_001
+    assert s["cables_unknown_code"] == LINE_DRAFTS_001
     assert s["placeholders_added"] == 15 and s["sheets"][0]["unlabelled_lines"] == LINES_001
     assert s["endpoints_traced"] == 41 and s["sheets"][0]["twins"] == TWINS_001
     rows = session.scalars(select(DraftDevice).where(DraftDevice.project_id == project_id)).all()
@@ -1125,12 +1240,19 @@ def test_riser_job_without_a_claude_key(session, store, factory):
         r.source_ref["kind"] == "riser_symbol" and r.source_ref["file"] == "riser.pdf" for r in rows
     )
     assert {r.level_id for r in rows if r.source_ref["level_code"] == "01"} == {levels["01"].id}
+    # B1's and B2's Unison land on B2's NSPS (T211): on its draft, stored as written
+    nsps = next(r for r in rows if r.source_ref["level_code"] == "B2" and r.role == "nsps")
+    assert [(u["level_code"], u["level_id"]) for u in nsps.source_ref["unison"]] == [
+        ("B1", str(levels["B1"].id)),
+        ("B2", str(levels["B2"].id)),
+    ]
+    assert len(s["unison_landings"]) == 11
     cables = session.scalars(select(DraftCable).where(DraftCable.project_id == project_id)).all()
-    assert len(cables) == RUNS_001 + LINES_001 and all(
+    assert len(cables) == RUNS_001 + LINE_DRAFTS_001 and all(
         c.origin == "riser" and c.state == "proposed" for c in cables
     )
     unknown = [c for c in cables if c.code is None]
-    assert len(unknown) == LINES_001 and all(
+    assert len(unknown) == LINE_DRAFTS_001 and all(
         c.conflicts and "code:unknown" in c.conflicts for c in unknown
     )
     canyon = next(c for c in cables if c.source_ref.get("label") == "DMX TO B3A CANYON")
@@ -1148,7 +1270,7 @@ def test_riser_job_without_a_claude_key(session, store, factory):
             Op.entity_kind.in_(("draft_device", "draft_cable", "placeholder")),
         )
     ).all()
-    assert len(ops) == 93 + RUNS_001 + LINES_001 + 15 == s["ops"] and all(
+    assert len(ops) == 93 + RUNS_001 + LINE_DRAFTS_001 + 15 == s["ops"] and all(
         o.state == "applied" and o.kind == "create" for o in ops
     )
     assert all(
@@ -1404,5 +1526,5 @@ def test_claude_cost_and_recording(tmp_path):
     assert json.loads((tmp_path / "rec.json").read_text())[key]["data"] == {"ok": True}
 
 
-TOWER_UNKNOWN_CODE = 221
+TOWER_UNKNOWN_CODE = 220  # 221 lines, B2's l96 folded into B1's Unison landing (T211)
 """Lines with no bubble on the Tower's riser, both sheets, with the recorded answers (T108)."""

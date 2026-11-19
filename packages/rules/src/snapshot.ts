@@ -211,6 +211,8 @@ export interface DraftRow extends Deletable {
   id: string;
   kind: 'device' | 'cable';
   level_id: string | null;
+  /** A cable draft's far end's level when it is another (T211): the draft is listed, and counts, there too. */
+  to_level_id?: string | null;
   state: string;
 }
 

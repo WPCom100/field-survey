@@ -5,8 +5,9 @@
 # riser's DIN, Confirm endpoint → waits for placing (T137, T44, T129); the mismatch list (a line
 # selects its draft; SR / LR goes once accepted with a pick and comes back on Reopen), Accept all
 # asks first (T44, T133); an excluded BOM line promoted (T44); on 03 the NSPS's N line answers a hand
-# N draft and comes back when it is rejected (T133); the 06M rack placed, the F run to it made at
-# once with its far end waiting, surveyed from the placed end (T136).
+# N draft and comes back when it is rejected (T133); on B2 the DMX run from B1's relay panel listed
+# "from B1" with B2's Unison landings, accepted on B2 and found accepted on B1 (T211); the 06M rack
+# placed, the F run to it made at once with its far end waiting, surveyed from the placed end (T136).
 appId: productions.luminarytechnology.fieldsurvey
 name: Drafts — the riser's cable drafts, endpoints, mismatches, a waiting cable
 ---
@@ -23,6 +24,7 @@ name: Drafts — the riser's cable drafts, endpoints, mismatches, a waiting cabl
 - runFlow: _drafts-mismatch.yaml
 - runFlow: _drafts-excluded.yaml
 - runFlow: _drafts-nline.yaml
+- runFlow: _drafts-floors.yaml     # T211: B1's DMX run listed on B2, accepted there; the Unison landings
 - runFlow: _drafts-waiting.yaml
 # Cable / riser: side B of the made run is the 01 draft
 - tapOn:
