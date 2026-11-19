@@ -14,7 +14,7 @@
  */
 
 import type { EditBatch, EditContext, Editor, Op, Store } from '@field-survey/core';
-import { CABLE_CODES, DEFAULT_PARAMS, DEVICE_CATEGORIES, PANIC_CODE, codePlaceholder, codePlaceholderLabels, feedTo, hashUuid, isFeedCode, isPanicOutputRole, isSingleRowCode, type RuleParams } from '@field-survey/rules';
+import { DEFAULT_PARAMS, DEVICE_CATEGORIES, PANIC_CODE, codePlaceholder, codePlaceholderLabels, feedTo, hashUuid, isFeedCode, isPanicOutputRole, isSingleRowCode, type RuleParams } from '@field-survey/rules';
 import { canonicalCategory, roleOfCategory, type Role } from '@field-survey/core';
 
 import { panicInputOnPlaceholder, writePanicSource } from '../ends/panic';
@@ -235,35 +235,92 @@ export async function addDeviceDraft(editor: Editor, projectId: string, f: NewDe
   return id;
 }
 
-export type NewCableDraft = { levelId: string | null; code: string; fromLabel: string; toLabel: string; toLevelId?: string | null; qty?: number };
+/**
+ * One end of a cable draft added by hand (T207, D300 (7)): a device, draft device or placeholder
+ * picked from the list (`endpointChoices`), or — only for what the list lacks — the text as
+ * written, which leaves the end for a reviewer to pick before Accept (as a riser end not found).
+ */
+export type DraftEndInput = { pick: Endpoint } | { text: string };
+
+/** `levelId`: the level the draft was added on (the review's level chip). */
+export type NewCableDraft = { levelId: string | null; code: string; from: DraftEndInput; to: DraftEndInput; qty?: number };
+
+/** What the screen shows for an end input: the pick's label, or the typed text in quotes. */
+export function endInputLabel(e: DraftEndInput | null): string | null {
+  if (!e) return null;
+  return 'pick' in e ? e.pick.label : e.text.trim() ? `“${e.text.trim()}”` : null;
+}
+
+/**
+ * The stored fields of a cable draft added by hand (T207): each picked end is the side's chosen
+ * hand pick in `candidates` (as Change… writes it, `withChosen`), so the draft opens with its ends
+ * set and Accept writes the connection's From / To once from the D32 templates (`cablePayload`,
+ * `libraryRow`); a typed end has no candidate. `from_label` / `to_label` keep what each end was
+ * written as — a pick's From text (`endOrDraft`: panel tag, `Equipment rack`, Device text, the
+ * placeholder's label), a typed end its text. The draft is listed on the level it was added on
+ * when either picked end is there (or neither has a level), else on its From end's level (its To
+ * end's when From has none); `to_level_id` is the To end's level when that is another.
+ */
+export function cableDraftFields(data: DraftReviewData, f: Pick<NewCableDraft, 'levelId' | 'from' | 'to'>): {
+  level_id: string | null;
+  to_level_id: string | null;
+  from_label: string;
+  to_label: string;
+  candidates: Record<string, unknown>[];
+} {
+  const side = (e: DraftEndInput, which: string) => {
+    if ('pick' in e) {
+      const real = endOrDraft(data, e.pick);
+      if (!real) throw new DraftError(`The ${which} end is not on this iPad any more: pick it again.`);
+      return { pick: e.pick, text: real.text, levelId: real.levelId ?? e.pick.levelId };
+    }
+    const text = e.text.trim();
+    if (!text) throw new DraftError(`Pick the ${which} end, or type it if it is not in the list.`);
+    return { pick: null, text, levelId: null };
+  };
+  const a = side(f.from, 'From');
+  const b = side(f.to, 'To');
+  if (a.pick && b.pick && a.pick.kind === b.pick.kind && a.pick.id === b.pick.id) throw new DraftError('From and To are the same: pick another end.');
+  const here = f.levelId;
+  const level = here && (a.levelId === here || b.levelId === here) ? here : (a.levelId ?? b.levelId ?? here);
+  return {
+    level_id: level,
+    to_level_id: b.levelId && b.levelId !== level ? b.levelId : null,
+    from_label: a.text,
+    to_label: b.text,
+    candidates: withChosen(withChosen([], 'from', a.pick), 'to', b.pick),
+  };
+}
 
 /** A code of `codes` (the project's, `cableCodes` — T121), else why not. */
 function checkCode(code: string, codes: readonly string[]): void {
   if (!codes.includes(code)) throw new DraftError(`Cable code must be one of: ${codes.join(' · ')}.`);
 }
 
-/** `codes`: the project's cable codes (`DraftReviewData.codes`); the master's ten by default. */
-export async function addCableDraft(editor: Editor, projectId: string, f: NewCableDraft, codes: readonly string[] = CABLE_CODES): Promise<string> {
-  checkCode(f.code, codes);
-  if (!f.fromLabel.trim() || !f.toLabel.trim()) throw new DraftError('Say where it runs from and to.');
+/**
+ * + Draft cable (T207): a cable draft added by hand, its ends picked (`cableDraftFields`); `data`
+ * gives the project's cable codes (`DraftReviewData.codes`, T121) and the records the picks name.
+ * Returns the draft's id and the level it is listed on.
+ */
+export async function addCableDraft(editor: Editor, projectId: string, data: DraftReviewData, f: NewCableDraft): Promise<{ id: string; levelId: string | null }> {
+  checkCode(f.code, data.codes);
+  const fields = cableDraftFields(data, f);
+  const said = (e: DraftEndInput) => ('pick' in e ? e.pick.label : e.text.trim());
   const { id } = await editor.create(
     'draft_cable',
     {
       project_id: projectId,
-      level_id: f.levelId,
-      to_level_id: f.toLevelId ?? null,
+      ...fields,
       code: f.code,
       qty: wholePositive(f.qty ?? 1, 'Quantity'),
-      from_label: f.fromLabel.trim(),
-      to_label: f.toLabel.trim(),
       origin: 'manual',
       level_basis: 'manual',
       extraction: 'manual',
       state: 'proposed',
     },
-    ctx(`Draft review: cable draft added by hand (${f.code} ${f.fromLabel.trim()} → ${f.toLabel.trim()})`),
+    ctx(`Draft review: cable draft added by hand (${f.code} ${said(f.from)} → ${said(f.to)})`),
   );
-  return id;
+  return { id, levelId: fields.level_id };
 }
 
 /** An excluded BOM line as the batch stats keep it (D188). */

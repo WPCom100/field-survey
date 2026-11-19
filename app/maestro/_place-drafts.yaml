@@ -1,7 +1,9 @@
 # F4: Setup → 4 Review drafts on 06M (from Setup): three hand device drafts, accepted — MAESTRO-EQ
 # Equipment ×1 (role other: no master device stands for it), MAESTRO-ST Station ×2 and MAESTRO-SN
 # Sensor ×2 (the seed's 06M has no station or sensor) — and an N cable draft 06M-04 → MAESTRO-EQ,
-# Confirm endpoint ✓: made at once on 06M-04, its far end waiting for the draft (T136, D235).
+# both ends picked in the add form, nothing typed (T207: 06M-04 straight from the level's list, the
+# draft found by a search), Confirm endpoint ✓: made at once on 06M-04, its far end waiting for the
+# draft (T136, D235).
 appId: productions.luminarytechnology.fieldsurvey
 ---
 - tapOn:
@@ -26,19 +28,38 @@ appId: productions.luminarytechnology.fieldsurvey
       MODEL: MAESTRO-SN
       CAT: Sensor
       QTY: '2'
-# the cable: + Draft cable N, then both ends picked with Change…
+# the cable: + Draft cable N, both ends picked in the add form (T207)
 - tapOn:
     id: drafts.tab.cables
 - tapOn:
     id: drafts.addCable
 - tapOn:
     id: drafts.new.code.N
+- assertVisible: 'On 06M \(.*\)'           # From's list is open on this level: no search needed
 - tapOn:
-    id: drafts.new.from
-- inputText: 06M-04
+    id: drafts.new.from.option
+    text: '▣ 06M-04.*'
+- extendedWaitUntil:                       # From picked: its list closes and To's opens
+    visible:
+      id: drafts.new.to.search
+    timeout: 10000
+- assertVisible:
+    id: drafts.new.from.value
+    text: '06M-04 .*'
 - tapOn:
-    id: drafts.new.to
+    id: drafts.new.to.search
 - inputText: MAESTRO-EQ
+- waitForAnimationToEnd
+- tapOn:
+    id: drafts.new.to.option
+    text: '◌ .*MAESTRO-EQ.*'
+- extendedWaitUntil:                       # To picked: the list closes
+    notVisible:
+      id: drafts.new.to.search
+    timeout: 10000
+- assertVisible:
+    id: drafts.new.to.value
+    text: '.*MAESTRO-EQ.*\(draft, 06M\)'
 - tapOn:
     id: drafts.new.addCable
 - extendedWaitUntil:
@@ -46,28 +67,8 @@ appId: productions.luminarytechnology.fieldsurvey
       id: drafts.notice
       text: Draft added
     timeout: 10000
-- tapOn:
-    id: draft.cable.change.from
-- tapOn:
-    id: draft.cable.search
-- inputText: 06M-04
-- waitForAnimationToEnd
-- tapOn:
-    id: draft.cable.option
-    text: '▣ 06M-04.*'
-- extendedWaitUntil:          # the picker closes on a pick
-    notVisible:
-      id: draft.cable.search
-    timeout: 10000
-- tapOn:
-    id: draft.cable.change.to
-- tapOn:
-    id: draft.cable.search
-- inputText: MAESTRO-EQ
-- waitForAnimationToEnd
-- tapOn:
-    id: draft.cable.option
-    text: '◌ .*MAESTRO-EQ.*'
+# the draft opens with both ends set: nothing to Change…
+- assertVisible: 'Added by hand: .* → .*MAESTRO-EQ.*'
 - extendedWaitUntil:
     visible: '.*MAESTRO-EQ.*\(not placed yet\).*'
     timeout: 10000

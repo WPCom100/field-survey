@@ -23,6 +23,7 @@ import {
   commitWaitingCables,
   deviceBlockers,
   editDevice,
+  endInputLabel,
   foldAccessory,
   foldBlockers,
   promoteExcluded,
@@ -33,6 +34,8 @@ import {
   setCableCode,
   setEndpoint,
   type DeviceChoice,
+  type DraftEndInput,
+  type NewCableDraft,
 } from './actions';
 import { excludedLines, listImports, promotedKeys, riserBlobFor, type Batch, type ExcludedRow } from './api';
 import {
@@ -41,9 +44,10 @@ import {
   bulkDevices,
   cablesOn,
   devicesOn,
-  endpointOptions,
+  endpointChoices,
   levelCounts,
   loadDraftReview,
+  matchChoices,
   mismatchList,
   pct,
   splitLevelCodes,
@@ -52,6 +56,7 @@ import {
   type DraftFilter,
   type DraftReviewData,
   type Endpoint,
+  type EndpointGroup,
   type LevelKey,
   type Side,
   type SortKey,
@@ -282,7 +287,23 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
             tab === 'devices' ? (
               <AddDevice levels={data.levels} levelId={level.levelId} onAdd={(f) => run(() => addDeviceDraft(editor, projectId, f).then((id) => (setSelected(id), setAdding(false), 'Draft added')))} />
             ) : (
-              <AddCable levels={data.levels} codes={data.codes} levelId={level.levelId} onAdd={(f) => run(() => addCableDraft(editor, projectId, f, data.codes).then((id) => (setSelected(id), setAdding(false), 'Draft added')))} />
+              <AddCable
+                key={level.key}
+                data={data}
+                levelId={level.levelId}
+                reveal={revealInPanel}
+                onAdd={(f) =>
+                  run(() =>
+                    addCableDraft(editor, projectId, data, { ...f, levelId: level.levelId }).then((r) => {
+                      setSelected(r.id);
+                      setAdding(false);
+                      // listed on its ends' level when neither is on this one (T207): show it there
+                      if (r.levelId && r.levelId !== level.levelId) setLevelKey(r.levelId);
+                      return 'Draft added';
+                    }),
+                  )
+                }
+              />
             )
           ) : selDevice ? (
             <DevicePanel key={selDevice.id} d={selDevice} data={data} batches={batches} identity={identity} editor={editor} store={store} run={run} />
@@ -645,7 +666,9 @@ function CablePanel({
         </View>
       ) : null}
       <Text style={styles.dim}>
-        The riser reads: {c.fromLabel ?? '?'} → {c.toLabel ?? '(nothing)'} {c.toLevelCode ? `· level ${c.toLevelCode}` : ''} · confidence {pct(c.confidence)}
+        {c.origin === 'manual'
+          ? `Added by hand: ${c.fromLabel ?? '?'} → ${c.toLabel ?? '?'}${c.toLevelCode ? ` · level ${c.toLevelCode}` : ''}`
+          : `The riser reads: ${c.fromLabel ?? '?'} → ${c.toLabel ?? '(nothing)'} ${c.toLevelCode ? `· level ${c.toLevelCode}` : ''} · confidence ${pct(c.confidence)}`}
       </Text>
       {(['from', 'to'] as const).map((side) => (
         <View key={side} style={styles.end}>
@@ -693,41 +716,126 @@ function cableNote(r: { linked: boolean; waiting: boolean; pending: boolean }): 
   return r.linked ? 'Accepted — the baseline already had this cable; the riser crop is now on it' : 'Accepted — the cable is made';
 }
 
-/**
- * Change… on a cable end. The box sits low in the side panel, so while it has focus the panel
- * scrolls it near its top and the results list above the keyboard (T187): on focus when the
- * keyboard is already up, else once the keyboard has shown (its inset is in place by then).
- */
+/** Change… on a cable end: the end picker over this side's level, its riser candidates first (T207). */
 function EndpointPicker({ c, side, data, reveal, onPick }: { c: CableDraftRow; side: Side; data: DraftReviewData; reveal: (field: TextInput | null) => void; onPick: (e: Endpoint | null) => void }) {
+  return (
+    <View style={styles.form}>
+      <EndList data={data} levelId={side === 'from' ? c.levelId : (c.toLevelId ?? c.levelId)} candidates={c.candidates[side]} base="draft.cable" reveal={reveal} onPick={onPick} />
+      {c.chosen[side] ? <Btn title="Clear my choice" small onPress={() => onPick(null)} /> : null}
+    </View>
+  );
+}
+
+const GROUPS: readonly EndpointGroup[] = ['riser', 'level', 'other', 'placeholder'];
+/** Rows a group lists before "n more": the search narrows the rest. */
+const GROUP_ROWS = 60;
+
+/**
+ * The end picker (T207, D300 (7): "don't waste time typing names. Select the devices directly"):
+ * a search over `endpointChoices` — the riser's reading of this end, this level, the other levels
+ * (folded behind one row until a search or a tap, while this level lists anything), the
+ * placeholders — every row picked with one tap. `onType` (the add form only) offers the search's
+ * text "as typed" for what the list lacks. The box can sit low in the side panel, so while it has
+ * focus the panel scrolls it near its top and the results above the keyboard (T187): on focus when
+ * the keyboard is already up, else once the keyboard has shown (its inset is in place by then).
+ */
+function EndList({
+  data,
+  levelId,
+  candidates,
+  base,
+  reveal,
+  onPick,
+  onType,
+}: {
+  data: DraftReviewData;
+  levelId: string | null;
+  candidates?: readonly Endpoint[];
+  base: string;
+  reveal: (field: TextInput | null) => void;
+  onPick: (e: Endpoint) => void;
+  onType?: (text: string) => void;
+}) {
   const [q, setQ] = useState('');
+  const [others, setOthers] = useState(false);
   const input = useRef<TextInput>(null);
-  const options = endpointOptions(data, c, side, q).slice(0, 40);
+  const all = useMemo(() => endpointChoices(data, levelId, candidates), [data, levelId, candidates]);
+  const shown = useMemo(() => matchChoices(all, q), [all, q]);
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
       if (input.current?.isFocused()) reveal(input.current);
     });
     return () => sub.remove();
   }, [reveal]);
+  const searching = q.trim().length > 0;
+  const levelCode = data.levels.find((l) => l.levelId === levelId)?.code ?? null;
+  const near = shown.some((x) => x.group === 'riser' || x.group === 'level');
+  const title = (g: EndpointGroup) => (g === 'riser' ? 'Read from the riser' : g === 'level' ? `On ${levelCode ?? 'this level'}` : g === 'other' ? 'Other levels' : 'Placeholders');
+  const pick = (e: Endpoint) => {
+    Keyboard.dismiss();
+    onPick(e);
+  };
   return (
-    <View style={styles.form}>
+    <View style={styles.endList}>
       <TextInput
         ref={input}
         onFocus={() => {
           if (Keyboard.isVisible()) reveal(input.current);
         }}
         style={w.input}
-        value={q} onChangeText={setQ} placeholder="Search devices, drafts, placeholders (any level)" placeholderTextColor={color.text3} autoCorrect={false} testID="draft.cable.search" />
-      {options.map((e) => (
-        <Pressable key={`${e.kind}:${e.id}`} onPress={() => onPick(e)} style={styles.option} testID="draft.cable.option">
-          <Text style={styles.optionText}>
-            {e.kind === 'device' ? '▣' : e.kind === 'draft_device' ? '◌' : '⌂'} {e.label}
-            {e.confidence != null ? `  · ${pct(e.confidence)}` : ''}
-            {e.riser ? `  · riser: ${e.riser}` : ''}
-          </Text>
+        value={q}
+        onChangeText={setQ}
+        placeholder="Search devices, drafts, placeholders (any level)"
+        placeholderTextColor={color.text3}
+        autoCorrect={false}
+        testID={`${base}.search`}
+      />
+      {GROUPS.map((g) => {
+        const rows = shown.filter((x) => x.group === g);
+        if (!rows.length) return null;
+        const foldable = g === 'other' && !searching && near;
+        const folded = foldable && !others;
+        return (
+          <View key={g}>
+            {foldable ? (
+              <Pressable onPress={() => setOthers((o) => !o)} style={styles.groupHead} hitSlop={space.xs} testID={`${base}.others`} accessibilityRole="button">
+                <Text style={styles.groupTitle}>
+                  {title(g)} ({rows.length}) {others ? '▾' : '▸'}
+                </Text>
+              </Pressable>
+            ) : (
+              <Text style={[styles.groupTitle, styles.groupHead]}>
+                {title(g)} ({rows.length})
+              </Text>
+            )}
+            {folded
+              ? null
+              : rows.slice(0, GROUP_ROWS).map(({ end: e }) => (
+                  <Pressable key={`${e.kind}:${e.id}`} onPress={() => pick(e)} style={styles.option} testID={`${base}.option`}>
+                    <Text style={styles.optionText}>
+                      {e.kind === 'device' ? '▣' : e.kind === 'draft_device' ? '◌' : '⌂'} {e.label}
+                      {e.confidence != null ? `  · ${pct(e.confidence)}` : ''}
+                      {e.riser ? `  · riser: ${e.riser}` : ''}
+                    </Text>
+                  </Pressable>
+                ))}
+            {!folded && rows.length > GROUP_ROWS ? <Text style={styles.dim}>{rows.length - GROUP_ROWS} more — type to narrow the list.</Text> : null}
+          </View>
+        );
+      })}
+      {shown.length === 0 ? <Text style={styles.dim}>Nothing matches.</Text> : null}
+      {onType && searching ? (
+        <Pressable
+          onPress={() => {
+            Keyboard.dismiss();
+            onType(q.trim());
+          }}
+          style={styles.option}
+          testID={`${base}.typed`}
+        >
+          <Text style={styles.optionText}>✎ Not in the list: use “{q.trim()}” as typed (pick it before Accept)</Text>
         </Pressable>
-      ))}
-      {options.length === 0 ? <Text style={styles.dim}>Nothing matches.</Text> : null}
-      {c.chosen[side] ? <Btn title="Clear my choice" small onPress={() => onPick(null)} /> : null}
+      ) : null}
     </View>
   );
 }
@@ -772,44 +880,49 @@ function AddDevice({ levels, levelId, onAdd }: { levels: DraftReviewData['levels
   );
 }
 
-function AddCable({
-  levels,
-  codes,
-  levelId,
-  onAdd,
-}: {
-  levels: DraftReviewData['levels'];
-  codes: readonly string[];
-  levelId: string | null;
-  onAdd: (f: { levelId: string | null; code: string; fromLabel: string; toLabel: string; toLevelId: string | null }) => void;
-}) {
+/**
+ * + Draft cable (T207, D300 (7)): the code, then each end picked from the end picker — this level
+ * first, then other levels, then the placeholders, drafts not yet placed included — From's list
+ * open to start and To's opening once From is picked. Free typing is only the picker's "not in
+ * the list" row; such an end waits for a pick before Accept. The ends' levels set the draft's
+ * (`cableDraftFields`); the connection's From / To are written from the picks on Accept (D32).
+ */
+function AddCable({ data, levelId, reveal, onAdd }: { data: DraftReviewData; levelId: string | null; reveal: (field: TextInput | null) => void; onAdd: (f: Omit<NewCableDraft, 'levelId'>) => void }) {
   const [code, setCode] = useState<string | null>(null);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [toLevel, setToLevel] = useState<string | null>(null);
+  const [ends, setEnds] = useState<Record<Side, DraftEndInput | null>>({ from: null, to: null });
+  const [open, setOpen] = useState<Side | null>('from');
+  const set = (side: Side, e: DraftEndInput) => {
+    setEnds((x) => ({ ...x, [side]: e }));
+    setOpen(side === 'from' && !ends.to ? 'to' : null);
+  };
+  const ready = !!code && !!endInputLabel(ends.from) && !!endInputLabel(ends.to);
   return (
     <View style={styles.form}>
-      <Text style={styles.h2}>Add a cable draft by hand</Text>
+      <Text style={styles.h2}>Add a cable draft</Text>
       <Text style={w.label}>Code</Text>
       <View style={styles.chips}>
-        {codes.map((k) => (
+        {data.codes.map((k) => (
           <Chip key={k} label={k} on={code === k} onPress={() => setCode(k)} testID={`drafts.new.code.${k}`} />
         ))}
       </View>
-      <Text style={w.label}>From (as written)</Text>
-      <TextInput style={w.input} value={from} onChangeText={setFrom} autoCorrect={false} placeholder="CT02LCPA" placeholderTextColor={color.text3} testID="drafts.new.from" />
-      <Text style={w.label}>To (as written)</Text>
-      <TextInput style={w.input} value={to} onChangeText={setTo} autoCorrect={false} placeholder="UFMP4 Level 03" placeholderTextColor={color.text3} testID="drafts.new.to" />
-      <Text style={w.label}>Far end level</Text>
-      <View style={styles.chips}>
-        <Chip label="same level" on={toLevel === null} onPress={() => setToLevel(null)} />
-        {levels
-          .filter((l) => l.levelId && l.levelId !== levelId)
-          .map((l) => (
-            <Chip key={l.key} label={l.code} on={toLevel === l.levelId} onPress={() => setToLevel(l.levelId)} />
-          ))}
-      </View>
-      <Btn title="Add draft" testID="drafts.new.addCable" primary small disabled={!code || !from.trim() || !to.trim()} onPress={() => code && onAdd({ levelId, code, fromLabel: from, toLabel: to, toLevelId: toLevel })} />
+      {(['from', 'to'] as const).map((side) => {
+        const e = ends[side];
+        const typed = !!e && !('pick' in e);
+        return (
+          <View key={side} style={styles.end}>
+            <Text style={w.label}>{side === 'from' ? 'From' : 'To'}</Text>
+            <Pressable onPress={() => setOpen((o) => (o === side ? null : side))} style={styles.pickRow} testID={`drafts.new.${side}`} accessibilityRole="button">
+              <Text style={[styles.endText, styles.pickText, (!e || typed) && styles.warn]} testID={`drafts.new.${side}.value`}>
+                {endInputLabel(e) ?? '— pick a device or placeholder'}
+                {typed ? '  (typed: pick it before Accept)' : ''}
+              </Text>
+              <Text style={styles.link}>{open === side ? 'Close' : e ? 'Change…' : 'Pick…'}</Text>
+            </Pressable>
+            {open === side ? <EndList data={data} levelId={levelId} base={`drafts.new.${side}`} reveal={reveal} onPick={(p) => set(side, { pick: p })} onType={(t) => set(side, { text: t })} /> : null}
+          </View>
+        );
+      })}
+      <Btn title="Add draft" testID="drafts.new.addCable" primary small disabled={!ready} onPress={() => code && ends.from && ends.to && onAdd({ code, from: ends.from, to: ends.to })} />
     </View>
   );
 }
@@ -897,6 +1010,11 @@ const styles = StyleSheet.create({
   radioOn: { fontWeight: '600', color: color.primary },
   end: { gap: space.xs },
   endText: { ...font.callout, color: color.text },
+  endList: { gap: space.xs },
+  groupHead: { minHeight: 36, justifyContent: 'center', marginTop: space.xs },
+  groupTitle: { ...font.caption, fontWeight: '600', color: color.text2 },
+  pickRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 44 },
+  pickText: { flex: 1 },
   option: { minHeight: 44, justifyContent: 'center', paddingVertical: space.sm, borderBottomWidth: 1, borderColor: color.hairline },
   optionText: { ...font.callout, color: color.text },
   fold: { minHeight: 44, justifyContent: 'center' },

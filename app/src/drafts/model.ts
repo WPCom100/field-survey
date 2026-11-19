@@ -826,41 +826,88 @@ export function endpointLabel(data: Pick<DraftReviewData, 'devices' | 'devicesLi
 }
 
 /**
- * What a side can be set to, best first: the side's candidates (a draft device shown as the
- * device it has become when there is one), then devices and draft devices on the side's level,
- * then placeholders, each labelled by `endpointLabel`. `query` filters by the label or the riser's text.
+ * Where an endpoint choice sits in the picker (T207): the riser's own reading of this end first,
+ * then this level, then the other levels, then the project's placeholders.
  */
-export function endpointOptions(data: DraftReviewData, c: CableDraftRow, side: Side, query = ''): Endpoint[] {
-  const q = query.trim().toUpperCase();
-  const levelId = side === 'from' ? c.levelId : (c.toLevelId ?? c.levelId);
-  const out: Endpoint[] = [];
+export type EndpointGroup = 'riser' | 'level' | 'other' | 'placeholder';
+/** One row of the end picker: the endpoint, its group, and the text a search matches (upper case). */
+export type EndpointChoice = { end: Endpoint; group: EndpointGroup; match: string };
+
+/**
+ * A draft that stands for a device of its own in the picker (T207): not rejected, not an
+ * accessory (T126), not every unit placed (its devices are listed), and not a draft the baseline
+ * already has as one device (`deviceForDraft` with nothing placed, D30 — listed as that device).
+ */
+function pickableDraft(data: Pick<DraftReviewData, 'devicesLive'>, d: DeviceDraftRow): boolean {
+  if (d.state === 'rejected' || d.accessoryOf) return false;
+  if (d.placed >= Math.max(1, d.qty ?? 1)) return false;
+  return !(d.placed === 0 && deviceForDraft(data, d));
+}
+
+const sortKey = (s: string) => s.toUpperCase();
+const byLabel = (a: Endpoint, b: Endpoint) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
+
+/**
+ * What a cable draft's end can be set to (T207, D300 (7): "Select the devices directly"), best
+ * first and grouped, every level's devices and draft devices not yet placed (T136) included:
+ *
+ * 1. `riser` — the end's candidates (an existing draft's own reading), a candidate draft that has
+ *    become a device listed as that device first (`(in the baseline)`).
+ * 2. `level` — the live devices of `levelId` by label, then its draft devices not yet placed.
+ * 3. `other` — the same for every other level in floor order, then drafts with no level (the pool).
+ * 4. `placeholder` — the project's placeholders by label.
+ *
+ * Each endpoint once (its first group); labels by `endpointLabel`'s rules. A row's `match` holds
+ * its label, the riser's text and what else names it (a device's Device text, panel tag and
+ * category; a draft's model, name and category), for `matchChoices`.
+ */
+export function endpointChoices(data: DraftReviewData, levelId: string | null, candidates: readonly Endpoint[] = []): EndpointChoice[] {
+  const out: EndpointChoice[] = [];
   const seen = new Set<string>();
-  const add = (e: Endpoint) => {
-    const k = `${e.kind}:${e.id}`;
+  const add = (end: Endpoint, group: EndpointGroup, ...also: (string | null | undefined)[]) => {
+    const k = `${end.kind}:${end.id}`;
     if (seen.has(k)) return;
-    if (q && !e.label.toUpperCase().includes(q) && !e.riser?.toUpperCase().includes(q)) return;
     seen.add(k);
-    out.push(e);
+    out.push({ end, group, match: [end.label, end.riser, ...also].filter((x): x is string => !!x).map(sortKey).join('\n') });
   };
   const draftById = new Map(data.devices.map((d) => [d.id, d]));
-  const asDevice = (dd: DeviceDraftRow) => {
-    const dev = deviceForDraft(data, dd);
-    return dev ? { kind: 'device' as const, id: dev.id, label: `${dev.label} (in the baseline)`, levelId: dev.levelId } : null;
-  };
-  for (const e of c.candidates[side]) {
+  const liveById = new Map(data.devicesLive.map((d) => [d.id, d]));
+  const deviceEnd = (d: DraftReviewData['devicesLive'][number], label = d.label): Endpoint => ({ kind: 'device', id: d.id, label, levelId: d.levelId });
+  const draftEnd = (d: DeviceDraftRow): Endpoint => ({ kind: 'draft_device', id: d.id, label: draftDeviceLabel(d), levelId: d.levelId });
+  const deviceWords = (d: DraftReviewData['devicesLive'][number]) => [d.device, d.panelName, d.category];
+  const draftWords = (d: DeviceDraftRow) => [d.model, d.name, d.category];
+
+  for (const e of candidates) {
     const dd = e.kind === 'draft_device' ? draftById.get(e.id) : undefined;
-    const dev = dd ? asDevice(dd) : null;
-    if (dev) add(dev);
-    add(e);
+    const dev = dd ? deviceForDraft(data, dd) : null;
+    if (dev) add(deviceEnd(dev, `${dev.label} (in the baseline)`), 'riser', ...deviceWords(dev));
+    const live = e.kind === 'device' ? liveById.get(e.id) : undefined;
+    add(e, 'riser', ...(dd ? draftWords(dd) : live ? deviceWords(live) : []));
   }
-  const scope = (id: string | null) => !levelId || !q ? id === levelId : true;
-  for (const d of data.devicesLive) if (scope(d.levelId)) add({ kind: 'device', id: d.id, label: d.label, levelId: d.levelId });
-  for (const d of data.devices) {
-    if (d.state === 'rejected' || !scope(d.levelId)) continue;
-    add({ kind: 'draft_device', id: d.id, label: draftDeviceLabel(d), levelId: d.levelId });
-  }
-  for (const p of data.placeholders) add({ kind: 'placeholder', id: p.id, label: p.label, levelId: p.levelId });
+
+  const devicesOf = (id: string | null) => data.devicesLive.filter((d) => d.levelId === id).map((d) => ({ d, end: deviceEnd(d) })).sort((a, b) => byLabel(a.end, b.end));
+  const draftsOf = (id: string | null) => data.devices.filter((d) => d.levelId === id && pickableDraft(data, d)).map((d) => ({ d, end: draftEnd(d) })).sort((a, b) => byLabel(a.end, b.end));
+  const level = (id: string | null, group: EndpointGroup) => {
+    for (const { d, end } of devicesOf(id)) add(end, group, ...deviceWords(d));
+    for (const { d, end } of draftsOf(id)) add(end, group, ...draftWords(d));
+  };
+  if (levelId) level(levelId, 'level');
+  for (const l of data.levels) if (l.levelId && l.levelId !== levelId) level(l.levelId, 'other');
+  for (const { d, end } of draftsOf(null)) add(end, 'other', ...draftWords(d));
+  for (const p of data.placeholders) add({ kind: 'placeholder', id: p.id, label: p.label, levelId: p.levelId }, 'placeholder', p.kind);
   return out;
+}
+
+/** The choices a search keeps (every word, in any order, anywhere in what names the row); all of them with no query. */
+export function matchChoices(list: readonly EndpointChoice[], query: string): EndpointChoice[] {
+  const words = query.trim().toUpperCase().split(/\s+/).filter(Boolean);
+  return words.length ? list.filter((c) => words.every((w) => c.match.includes(w))) : [...list];
+}
+
+/** `endpointChoices` for one side of a draft (From on its level, To on its far end's), searched. */
+export function endpointOptions(data: DraftReviewData, c: CableDraftRow, side: Side, query = ''): Endpoint[] {
+  const levelId = side === 'from' ? c.levelId : (c.toLevelId ?? c.levelId);
+  return matchChoices(endpointChoices(data, levelId, c.candidates[side]), query).map((x) => x.end);
 }
 
 /**

@@ -18,10 +18,12 @@ import {
   addCableDraft,
   addDeviceDraft,
   cableBlockers,
+  cableDraftFields,
   cablePayload,
   commitWaitingCables,
   deviceBlockers,
   editDevice,
+  endInputLabel,
   endOrDraft,
   excludedKey,
   foldAccessory,
@@ -58,12 +60,14 @@ import {
   deviceNeeds,
   devicesOn,
   draftRole,
+  endpointChoices,
   endpointOptions,
   flaggedDraftCounts,
   isChoiceConflict,
   levelCounts,
   levelKeyOf,
   loadDraftReview,
+  matchChoices,
   mismatchList,
   sourcesOf,
   splitLevelCodes,
@@ -402,8 +406,9 @@ describe('draft review edits (T44)', () => {
     await expect(addDeviceDraft(editor, PROJECT, { levelId: ids.l02, model: ' ', category: 'Station', qty: 1 })).rejects.toThrow(/Model/);
     const line = { reason: 'not a lighting-control device', model: 'ETC-BRKT', part_number: '7100A1234', description: 'Bracket', qty: 4, source_ref: { kind: 'bom_line', job: '15076538', page: 5, line: 210, bbox: [10, 400, 300, 412], venue: 'Level 2' }, extraction: 'text' };
     const promoted = await promoteExcluded(editor, PROJECT, { id: ids.bom, file: 'BOM.pdf' }, line, ids.l02);
-    const cable = await addCableDraft(editor, PROJECT, { levelId: ids.l02, code: 'NG', fromLabel: 'Equipment rack', toLabel: 'P-TS7-E' });
-    await expect(addCableDraft(editor, PROJECT, { levelId: ids.l02, code: 'Q', fromLabel: 'a', toLabel: 'b' })).rejects.toThrow(/Cable code/);
+    const before = await loadDraftReview(store, PROJECT);
+    const cable = (await addCableDraft(editor, PROJECT, before, { levelId: ids.l02, code: 'NG', from: { text: 'Equipment rack' }, to: { text: 'P-TS7-E' } })).id;
+    await expect(addCableDraft(editor, PROJECT, before, { levelId: ids.l02, code: 'Q', from: { text: 'a' }, to: { text: 'b' } })).rejects.toThrow(/Cable code/);
     const data = await loadDraftReview(store, PROJECT);
     expect(row(data.devices, hand)).toMatchObject({ src: 'hand', confidence: null, flagged: false, needs: {}, levelCode: '02' });
     const p = row(data.devices, promoted);
@@ -627,11 +632,12 @@ describe('cable drafts (T44, D6, D191)', () => {
     const { store, editor, ids } = await setup();
     await expect(setCableCode(editor, store, await loadDraftReview(store, PROJECT), ids.c3, 'DX')).rejects.toThrow(/Cable code must be one of: X · N .* · D\.$/);
     await setRuleParam(editor, 'R3', 'signal', { DX: 'DALI-2' });
-    const { codes } = await loadDraftReview(store, PROJECT);
-    expect(codes).toEqual([...CABLE_CODES, 'DX']);
+    expect((await loadDraftReview(store, PROJECT)).codes).toEqual([...CABLE_CODES, 'DX']);
     await setCableCode(editor, store, await loadDraftReview(store, PROJECT), ids.c3, 'DX');
-    const hand = await addCableDraft(editor, PROJECT, { levelId: ids.l02, code: 'DX', fromLabel: 'CT02LCPA', toLabel: 'DALI-2 bus' }, codes);
-    await expect(addCableDraft(editor, PROJECT, { levelId: ids.l02, code: 'DX', fromLabel: 'a', toLabel: 'b' })).rejects.toThrow(/Cable code/); // the master's ten by default
+    const withDx = await loadDraftReview(store, PROJECT);
+    const hand = (await addCableDraft(editor, PROJECT, withDx, { levelId: ids.l02, code: 'DX', from: { text: 'CT02LCPA' }, to: { text: 'DALI-2 bus' } })).id;
+    // a project whose Rules give DX no signal word refuses it
+    await expect(addCableDraft(editor, PROJECT, { ...withDx, codes: [...CABLE_CODES] }, { levelId: ids.l02, code: 'DX', from: { text: 'a' }, to: { text: 'b' } })).rejects.toThrow(/Cable code/);
     const data = await loadDraftReview(store, PROJECT);
     expect([row(data.cables, ids.c3).code, row(data.cables, hand).code]).toEqual(['DX', 'DX']);
   });
@@ -651,6 +657,141 @@ describe('cable drafts (T44, D6, D191)', () => {
     expect(p.ends[0]).toMatchObject({ from_text: 'CT06LCPA', to_text: 'Panic to Level 09' });
     const q = cablePayload({ id: 'x', code: 'X', qty: 1, origin: 'riser', levelId: ids.l06m, toLevelId: null, sourceRef: null }, a, b, { confirm: false });
     expect(q.ends.map((e) => e.to_text)).toEqual(['DMX to Level 09', null]);
+  });
+});
+
+describe('cable drafts pick their ends, never typed (T207, D300 (7))', () => {
+  const MASTER = { change_type: 'Master edit', reason: 'test' } as const;
+  const ids = (list: { end: { id: string } }[]) => list.map((x) => x.end.id);
+
+  it('lists this level first, then other levels, then the placeholders; drafts not yet placed included', async () => {
+    const { store, editor, ids: k } = await setup();
+    let data = await loadDraftReview(store, PROJECT);
+    const list = endpointChoices(data, k.l06m);
+    expect([...new Set(list.map((x) => x.group))]).toEqual(['level', 'other', 'placeholder']);
+    // 06M: its two devices; the panel and rack drafts are those devices (D30), so not listed again
+    expect(list.filter((x) => x.group === 'level').map((x) => x.end.label)).toEqual(['06M-01 Equipment Rack 18U', '06M-04 CT06LCPA']);
+    // the other levels in floor order — 01, 02, 06 — then the drafts with no level
+    const other = list.filter((x) => x.group === 'other');
+    expect(other.map((x) => x.end.kind)).toEqual(Array(7).fill('draft_device'));
+    expect(ids(other)).toEqual([k.dB, k.dA, k.dC, k.dE, k.dH, k.dF, k.dG]);
+    expect(other.map((x) => x.end.label)).toEqual(['P-DOC-C-SR (draft, 01)', 'PI1002 (draft, 01)', 'PI1004 (draft, 01)', 'UFMP4 (draft, 02)', 'ERP24-FT-241P (draft, 06)', 'EBDK (draft)', 'PI1002 (draft, 09)']);
+    expect(list.filter((x) => x.group === 'placeholder').map((x) => x.end.label)).toEqual(['B3A Canyon', 'Level 09']);
+    // seen from 02, its own draft comes first and 06M's devices are among the other levels
+    const from02 = endpointChoices(data, k.l02);
+    expect(from02[0]).toMatchObject({ group: 'level', end: { id: k.dE } });
+    expect(from02.filter((x) => x.group === 'other').map((x) => x.end.id)).toEqual(expect.arrayContaining([k.panel, k.rack]));
+
+    // the search: every word, in the label or what else names the row (the panel's Device text)
+    expect(ids(matchChoices(list, 'ufmp'))).toEqual([k.dE]);
+    expect(ids(matchChoices(list, 'ERP48'))).toEqual([k.panel]);
+    expect(ids(matchChoices(list, 'rack 06m'))).toEqual([k.rack]);
+    expect(ids(matchChoices(list, 'canyon'))).toEqual([k.canyon]);
+    expect(matchChoices(list, '  ')).toHaveLength(list.length);
+
+    // a rejected draft leaves the list; a placed one is listed as its device
+    await rejectDraft(editor, 'device', row(data.devices, k.dB), 'Duplicate draft');
+    const { id: ufmp } = await editor.create('device', { level_id: k.l02, category: 'Foundry panel', device: 'UFMP4', baseline_ref_id: k.dE, origin: 'baseline' }, MASTER);
+    data = await loadDraftReview(store, PROJECT);
+    const after = endpointChoices(data, k.l06m);
+    expect(ids(after)).not.toContain(k.dB);
+    expect(ids(after)).not.toContain(k.dE);
+    expect(after.find((x) => x.end.id === ufmp)).toMatchObject({ group: 'other', end: { kind: 'device', label: '02-? UFMP4', levelId: k.l02 } });
+  });
+
+  it('adds a draft with two picked ends: the ends are set, Accept writes From / To from the picks once (D32)', async () => {
+    const { store, editor, ids: k } = await setup();
+    let data = await loadDraftReview(store, PROJECT);
+    const pick = (q: string, levelId = k.l06m) => matchChoices(endpointChoices(data, levelId), q)[0]!.end;
+    // on 06M: X from the 06M panel to the 02 UFMP4 draft, not placed yet
+    const from = pick('CT06LCPA');
+    const to = pick('UFMP4');
+    expect(cableDraftFields(data, { levelId: k.l06m, from: { pick: from }, to: { pick: to } })).toEqual({
+      level_id: k.l06m,
+      to_level_id: k.l02,
+      from_label: 'CT06LCPA',
+      to_label: 'UFMP4',
+      candidates: [
+        { side: 'from', kind: 'device', id: k.panel, label: '06M-04 CT06LCPA', level_id: k.l06m, confidence: null, chosen: true, manual: true },
+        { side: 'to', kind: 'draft_device', id: k.dE, label: 'UFMP4 (draft, 02)', level_id: k.l02, confidence: null, chosen: true, manual: true },
+      ],
+    });
+    const added = await addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'X', from: { pick: from }, to: { pick: to } });
+    expect(added.levelId).toBe(k.l06m);
+    expect((await store.opsFor(added.id)).at(-1)).toMatchObject({ kind: 'create', reason: 'Draft review: cable draft added by hand (X 06M-04 CT06LCPA → UFMP4 (draft, 02))' });
+    data = await loadDraftReview(store, PROJECT);
+    const c = row(data.cables, added.id);
+    expect(c).toMatchObject({ src: 'hand', code: 'X', toLevelCode: '02', ends: { from: { id: k.panel, label: '06M-04 CT06LCPA' }, to: { id: k.dE, label: 'UFMP4 (draft, 02)' } }, handPicked: { from: true, to: true } });
+    expect(cableBlockers(c)).toEqual([]);
+    expect(cablesOn(data, k.l06m, 'open').map((x) => x.id)).toContain(added.id);
+    // Accept: the cable on the placed end now, From / To by the D32 templates (the far end waits, D235)
+    const res = await acceptCable(editor, store, data, c, { confirm: true });
+    expect(res).toMatchObject({ pending: true, linked: false });
+    const ends = await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [res.cableId], orderBy: 'side' });
+    expect(ends.map((e) => [e.side, e.device_id, e.draft_device_id, e.level_id, e.from_text, e.to_text])).toEqual([
+      ['A', k.panel, null, k.l06m, 'CT06LCPA', 'DMX to Level 02 UFMP4'],
+      ['B', null, k.dE, k.l02, 'UFMP4', 'DMX to Level 06M CT06LCPA'],
+    ]);
+
+    // a feed picked From its source placeholder To the rack: the device's one row, From the source (D306)
+    const power = (await editor.create('placeholder', { project_id: PROJECT, label: '120v Power', kind: 'power' }, MASTER)).id;
+    data = await loadDraftReview(store, PROJECT);
+    const feed = await addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: '120V', from: { pick: pick('120v') }, to: { pick: pick('Equipment Rack') } });
+    data = await loadDraftReview(store, PROJECT);
+    expect(row(data.cables, feed.id)).toMatchObject({ levelId: k.l06m, toLevelId: null, fromLabel: '120v Power', toLabel: 'Equipment rack', ends: { from: { id: power }, to: { id: k.rack } } });
+    const made = await acceptCable(editor, store, data, row(data.cables, feed.id), { confirm: true });
+    const feedEnds = await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [made.cableId], orderBy: 'side' });
+    expect(feedEnds.map((e) => [e.side, e.device_id ?? e.placeholder_id, e.from_text, e.to_text])).toEqual([
+      ['A', k.rack, '120v Power', 'Equipment rack'],
+      ['B', power, '120v Power', null],
+    ]);
+  });
+
+  it('a typed end is only "not in the list": its text kept, the end left for a pick before Accept', async () => {
+    const { store, editor, ids: k } = await setup();
+    let data = await loadDraftReview(store, PROJECT);
+    const panel = matchChoices(endpointChoices(data, k.l06m), '06M-04')[0]!.end;
+    const added = await addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'N', from: { pick: panel }, to: { text: '  Maestro NSPS ' } });
+    data = await loadDraftReview(store, PROJECT);
+    const c = row(data.cables, added.id);
+    expect(c).toMatchObject({ levelId: k.l06m, fromLabel: 'CT06LCPA', toLabel: 'Maestro NSPS', ends: { from: { id: k.panel }, to: null } });
+    expect(cableBlockers(c)).toEqual(['Pick the To end.']);
+    // picked later with Change…, it accepts as any draft
+    await setEndpoint(editor, store, added.id, 'to', { kind: 'device', id: k.rack, label: '06M-01 Equipment Rack 18U', levelId: k.l06m });
+    expect(cableBlockers(row((await loadDraftReview(store, PROJECT)).cables, added.id))).toEqual([]);
+    expect(endInputLabel({ text: ' Maestro NSPS ' })).toBe('“Maestro NSPS”');
+    expect(endInputLabel({ text: '  ' })).toBeNull();
+    expect(endInputLabel({ pick: panel })).toBe('06M-04 CT06LCPA');
+    expect(endInputLabel(null)).toBeNull();
+  });
+
+  it("is listed where its ends are: this level when either is on it, else its From end's", async () => {
+    const { store, ids: k } = await setup();
+    const data = await loadDraftReview(store, PROJECT);
+    const end = (id: string) => endpointChoices(data, null).find((x) => x.end.id === id)!.end;
+    const fields = (levelId: string | null, from: string, to: string) => {
+      const f = cableDraftFields(data, { levelId, from: { pick: end(from) }, to: { pick: end(to) } });
+      return [f.level_id, f.to_level_id];
+    };
+    expect(fields(k.l02, k.dA, k.dE)).toEqual([k.l02, null]); // To on 02, where it was added
+    expect(fields(k.l06m, k.dA, k.dE)).toEqual([k.l01, k.l02]); // neither on 06M: its From's level
+    expect(fields(k.l01, k.canyon, k.panel)).toEqual([k.l06m, null]); // a placeholder has no level: the device's
+    expect(fields(k.l06m, k.canyon, k.lvl9)).toEqual([k.l06m, null]); // two placeholders: where it was added
+    expect(fields(k.l02, k.panel, k.dG)).toEqual([k.l06m, null]); // a pooled draft has no level either
+    // typed ends name no level
+    expect(cableDraftFields(data, { levelId: k.l01, from: { text: 'CT02LCPA' }, to: { text: 'UFMP4' } })).toMatchObject({ level_id: k.l01, to_level_id: null, candidates: [] });
+  });
+
+  it('refuses the same end twice, an empty end and a code the project lacks', async () => {
+    const { store, editor, ids: k } = await setup();
+    const data = await loadDraftReview(store, PROJECT);
+    const panel = matchChoices(endpointChoices(data, k.l06m), '06M-04')[0]!.end;
+    await expect(addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'X', from: { pick: panel }, to: { pick: panel } })).rejects.toThrow(/From and To are the same/);
+    await expect(addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'X', from: { pick: panel }, to: { text: ' ' } })).rejects.toThrow(/Pick the To end, or type it/);
+    await expect(addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'Q', from: { pick: panel }, to: { text: 'x' } })).rejects.toThrow(/Cable code/);
+    // an end this iPad no longer has
+    await expect(addCableDraft(editor, PROJECT, data, { levelId: k.l06m, code: 'X', from: { pick: { kind: 'device', id: uuidv7(), label: 'gone', levelId: k.l06m } }, to: { pick: panel } })).rejects.toThrow(/From end is not on this iPad/);
+    expect(await store.list('draft_cable', { where: 'origin = ?', params: ['manual'] })).toEqual([]);
   });
 });
 

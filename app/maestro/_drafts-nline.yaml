@@ -1,6 +1,8 @@
 # S2 (T133 "The N line answers itself"): on Review drafts → 03 the open P-NSPS-D draft's line "No
-# network (N) run drawn to P-NSPS-D on the riser"; a hand N cable draft with its To set (Change…) to
-# that draft clears it at once, without accepting the NSPS; rejecting the N draft brings it back.
+# network (N) run drawn to P-NSPS-D on the riser"; a hand N cable draft whose To is picked in the add
+# form as that draft (T207) clears it at once, without accepting the NSPS; rejecting the N draft
+# brings it back. Its From is the picker's one free text (T207: "not in the list"), so the draft
+# waits for a From pick before Accept.
 appId: productions.luminarytechnology.fieldsurvey
 ---
 - tapOn:
@@ -12,13 +14,32 @@ appId: productions.luminarytechnology.fieldsurvey
     id: drafts.addCable
 - tapOn:
     id: drafts.new.code.N
+# From: a device the list does not have, typed
 - tapOn:
-    id: drafts.new.from
+    id: drafts.new.from.search
 - inputText: Maestro switch
+- assertVisible: Nothing matches.
 - tapOn:
-    id: drafts.new.to
-- inputText: Maestro NSPS
-- tapOn: 'To \(as written\)'       # a plain label: closes the keyboard over Add draft
+    id: drafts.new.from.typed
+- extendedWaitUntil:                       # From set: To's list opens
+    visible:
+      id: drafts.new.to.search
+    timeout: 10000
+- assertVisible:
+    id: drafts.new.from.value
+    text: '“Maestro switch”  \(typed: pick it before Accept\)'
+# To: the 03 NSPS draft, picked
+- tapOn:
+    id: drafts.new.to.search
+- inputText: P-NSPS-D
+- waitForAnimationToEnd
+- tapOn:
+    id: drafts.new.to.option
+    text: '◌ P-NSPS-D \(draft, 03\).*'
+- extendedWaitUntil:
+    notVisible:
+      id: drafts.new.to.search
+    timeout: 10000
 - tapOn:
     id: drafts.new.addCable
 - extendedWaitUntil:
@@ -26,18 +47,7 @@ appId: productions.luminarytechnology.fieldsurvey
       id: drafts.notice
       text: Draft added
     timeout: 10000
-- tapOn:
-    id: draft.cable.change.to
-- tapOn:
-    id: draft.cable.search
-- inputText: P-NSPS-D
-- waitForAnimationToEnd
-- tapOn: '◌ P-NSPS-D \(draft, 03\).*'
-- extendedWaitUntil:
-    visible:
-      id: drafts.notice
-      text: Endpoint set
-    timeout: 10000
+- assertVisible: 'Pick the From end\.'     # the typed From waits for a pick
 - assertNotVisible: '• No network \(N\) run drawn to P-NSPS-D on the riser'
 - tapOn:
     id: draft.reject
