@@ -44,7 +44,7 @@ export const LINT_CHECKS: readonly LintCheck[] = [
   { id: 'locked_drafts', title: 'Level locked with unreviewed drafts', lints: ['lint.locked_drafts'], hint: 'Review the drafts in Setup, or unlock the level to do so.' },
   { id: 'accessory', title: 'Accessory found < expected', lints: ['Acc'], hint: 'Check the device; order the accessory as a missing part if it is not there.' },
   { id: 'accessory_group', title: 'Accessory group out of range', lints: ['lint.accessory_group'], hint: 'Count the group\'s accessories on the device again; order a missing one as a part, or correct a model counted twice.' },
-  { id: 'status', title: 'Device status', lints: ['R1.untested', 'R1.complete'], hint: 'Outstanding wiring is Issue; nothing is Complete in this phase.' },
+  { id: 'status', title: 'Device status', lints: ['R1.untested'], hint: 'Outstanding wiring or termination is Issue: set the status to Issue, or survey its ends and items again.' },
   { id: 'note_status', title: 'Note does not match status', lints: ['R2a'], hint: 'Correct the note or the status so they say the same thing.' },
   { id: 'test_item', title: 'Test or commissioning item', lints: ['R3d'], hint: 'This phase has no test or commissioning items: reword or delete it.' },
   { id: 'parts', title: 'Missing part problems', lints: ['R4a', 'R4d'], hint: 'Parts are the EC\'s; re-pulled wire and network kits are not parts.' },

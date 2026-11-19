@@ -207,7 +207,7 @@ Pure TypeScript over an in-memory project snapshot (no DB, no React; the same pa
 
 | Rule | Trigger | Output |
 |---|---|---|
-| R1 | Device status or its ends/items change | Findings: "Installed, untested with outstanding wiring/termination" (suggest Issue); "Issue device with no open punch item"; "Complete used" while `completion_phase=false` |
+| R1 | Device status or its ends/items change | Findings: "Installed, untested with outstanding wiring/termination" (suggest Issue); "Issue device with no open punch item". `Complete` is an ordinary status: no finding, no project setting (D300 (1), T210) |
 | R2a | End status set | No auto-filled Note (D172): "Not run" (Not installed) / "Run, not terminated" (+ "; no term kit" on a cable that takes kits, D213) are offered as chips; lint on mismatch |
 | R2b | End endpoint ≠ `riser_to_label` | Finding "To does not match the riser" |
 | R2c / R2d | **Retired** (T199, D289, D290) | Nothing. Being a relay panel, an NSPS or a rack gives a device no cable: what a device takes comes from the library (R2g). Both stay registered, drafting nothing, so an open draft an earlier version raised is superseded |

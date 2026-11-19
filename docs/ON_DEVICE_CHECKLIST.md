@@ -1024,6 +1024,13 @@ Decision D310 (your two answers, plus Claude's readings): **+ Draft cable** and 
 
 Decision D311 (Claude's readings of your note): the form opens under the note, not on its own screen; the Item starts as the note as typed (the note is saved first) and can be edited, with the chips a draft's Edit form offers (a chip replaces the text); Type and Owner are both needed and neither is preselected; Save writes one ordinary `Open` item (Field survey, one change group, no rule); from a device's Notes the item is linked to the device, from a connection's Note to that end and its device — an end on a placeholder (no device) links the end alone, on the connection's floor, so its Device column in the export is empty; the note is never changed; on an end, a `Cable not run` / `Termination` item you make stands for that end's Run / Terminate draft. → Approve / change:
 
+## T210 — `Complete` is an ordinary status (the "Complete used" lint goes)  ·  Needs: no new build (it ships with M6e's JS update, T212)
+
+**Why it matters:** your note "lets remove that lint setting and general rule" (D300 (1)). A device you set `Complete` is no longer flagged, and the findings the old lint left behind, dismissed ones included, go away by themselves instead of cluttering Lint.
+
+- [ ] **The old findings are gone.** After the update, on a project that had any, open **Lint**: no "Complete used before the completion phase" is listed under **Open** nor under **Dismissed**, and the title's open and dismissed counts dropped by as many. Under the **Device status** check, only "Installed, untested with outstanding wiring/termination" findings remain, each with "Suggested: Outstanding wiring or termination is Issue: set the status to Issue, or survey its ends and items again." Is that hint clear? → saw:
+- [ ] **`Complete` raises nothing.** Set a device's status to `Complete` on its card (one with nothing open on it): after the rules run, Lint shows no new finding for it and its pin turns green as before. → saw:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

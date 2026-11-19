@@ -44,12 +44,13 @@ export interface EvalOptions {
   now?: string;
 }
 
-/** The lint ids a rule set owns: each rule's id plus its declared `lints`. */
+/** The lint ids a rule set owns: each rule's id plus its declared `lints` and `retiredLints`. */
 export function ownedLintIds(rules: readonly Rule[]): Set<string> {
   const out = new Set<string>();
   for (const r of rules) {
     out.add(r.id);
     for (const l of r.lints ?? []) out.add(l);
+    for (const l of r.retiredLints ?? []) out.add(l);
   }
   return out;
 }

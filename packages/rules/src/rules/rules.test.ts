@@ -37,33 +37,38 @@ function floor(b: Build, code = '06M') {
 }
 
 describe('R1 device status findings', () => {
-  it('flags Installed, untested with outstanding wiring, Issue without an open item, and Complete before the completion phase', () => {
+  it('flags Installed, untested with outstanding wiring and Issue without an open item; Complete is an ordinary status (T210)', () => {
     const b = new Build();
     const { level, panel } = floor(b);
     panel.status = 'Installed, untested';
     const far = b.device(level, 'Relay panel', { display_id: '06M-02', status: 'Issue' });
     b.cable('X', { device: panel, status: 'Not installed' }, { device: far });
-    const done = b.device(level, 'Station', { display_id: '06M-S1', status: 'Complete' });
+    b.device(level, 'Station', { display_id: '06M-S1', status: 'Complete' });
     const ok = b.device(level, 'Station', { display_id: '06M-S2', status: 'Issue' });
     b.punch(level, { device_id: ok.id, item: 'Fix it', type: 'Wiring' });
     const out = run(b, [R1]);
     expect(out.findings.map((f) => [f.lint_id, f.subject.entity_id, f.message])).toEqual([
       ['R1.untested', panel.id, 'Installed, untested with outstanding wiring/termination → Issue (suggested)'],
       ['R1.no_item', far.id, 'Issue device with no open punch item'],
-      ['R1.complete', done.id, 'Complete used before the completion phase'],
     ]);
     expect(out.proposals).toEqual([]);
+    // R1.complete is retired (D300 (1)) but still owned, so a stored finding of it resolves
     expect(out.lintIds).toEqual(new Set(['R1', 'R1.untested', 'R1.no_item', 'R1.complete']));
+    expect(R1.lints).not.toContain('R1.complete');
+    expect(R1.text).not.toMatch(/Complete/);
   });
 
-  it('is quiet when nothing is outstanding, an open item exists, or the completion phase is on', () => {
-    const b = new Build(undefined, { completion_phase: true });
-    const { level, panel } = floor(b);
-    panel.status = 'Installed, untested';
-    b.cable('X', { device: panel, status: 'Installed, untested' }, null);
-    b.punch(level, { device_id: panel.id, item: 'Closed one', type: 'Wiring', tracking_status: 'Closed' });
-    b.device(level, 'Station', { display_id: '06M-S1', status: 'Complete' });
-    expect(run(b, [R1]).findings).toEqual([]);
+  it('is quiet when nothing is outstanding or an open item exists; a Complete device raises nothing, whatever the project settings hold', () => {
+    for (const settings of [undefined, { completion_phase: false }]) {
+      const b = new Build(undefined, settings);
+      const { level, panel } = floor(b);
+      panel.status = 'Installed, untested';
+      b.cable('X', { device: panel, status: 'Installed, untested' }, null);
+      b.punch(level, { device_id: panel.id, item: 'Closed one', type: 'Wiring', tracking_status: 'Closed' });
+      const done = b.device(level, 'Station', { display_id: '06M-S1', status: 'Complete' });
+      b.punch(level, { device_id: done.id, item: 'Closed too', type: 'Wiring', tracking_status: 'Closed' });
+      expect(run(b, [R1]).findings).toEqual([]);
+    }
   });
 });
 

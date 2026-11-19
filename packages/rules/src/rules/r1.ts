@@ -1,7 +1,8 @@
 /**
  * R1 — device status findings (PLAN §6.1). Lint only: `Installed, untested` means nothing is
  * outstanding; outstanding wiring or termination belongs under `Issue`; an `Issue` device needs an
- * open punch item; nothing is `Complete` until the project's completion phase.
+ * open punch item. `Complete` is an ordinary status (D300 (1), T210): `R1.complete` and the
+ * project's `completion_phase` setting are gone.
  */
 
 import type { Rule } from '../rule';
@@ -13,11 +14,11 @@ const OUTSTANDING_ITEM_TYPES: readonly (string | null)[] = ['Cable not run', 'Te
 export const R1: Rule = {
   id: 'R1',
   title: 'Device status',
-  text: '`Installed, untested` means nothing outstanding; outstanding wiring or termination is `Issue`; an `Issue` device needs an open punch item; nothing is `Complete` this phase.',
-  lints: ['R1.untested', 'R1.no_item', 'R1.complete'],
+  text: '`Installed, untested` means nothing outstanding; outstanding wiring or termination is `Issue`; an `Issue` device needs an open punch item.',
+  lints: ['R1.untested', 'R1.no_item'],
+  // T210 (D300 (1)): raised nothing since; owned so the findings a store holds of it resolve
+  retiredLints: ['R1.complete'],
   run(ctx) {
-    const settings = ctx.snap.project?.settings ?? null;
-    const completionPhase = settings?.completion_phase === true;
     for (const d of ctx.index.device.values()) {
       const subject = subjectOfDevice(d);
       const ends = ctx.index.endsByDevice.get(d.id) ?? [];
@@ -30,8 +31,6 @@ export const R1: Rule = {
         }
       } else if (d.status === 'Issue') {
         if (!items.some(isOpen)) ctx.find({ subject, lint_id: 'R1.no_item', message: 'Issue device with no open punch item' });
-      } else if (d.status === 'Complete' && !completionPhase) {
-        ctx.find({ subject, lint_id: 'R1.complete', message: 'Complete used before the completion phase' });
       }
     }
   },

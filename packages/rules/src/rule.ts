@@ -95,6 +95,12 @@ export interface Rule {
   text: string;
   /** Lint ids this rule may raise besides its own id (so their findings resolve when it goes quiet). */
   lints?: readonly string[];
+  /**
+   * Lint ids this rule raised once and never raises again (`R1.complete`, T210). Still owned, so a
+   * finding a store holds of one, open or dismissed, resolves on the next run (a row of an id no
+   * rule owns is never touched); the lint view lists none of them.
+   */
+  retiredLints?: readonly string[];
   run(ctx: RuleContext): void;
 }
 

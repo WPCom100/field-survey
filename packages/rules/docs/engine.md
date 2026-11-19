@@ -10,7 +10,7 @@ D24 (client only), D169 (deterministic proposal ids), D170–D173 and D175 (T34'
 | File | What |
 |---|---|
 | `src/snapshot.ts` | `Snapshot` (one array per table, client columns, deleted rows included) and `indexSnapshot()` (maps by id, by level, by device, ends per cable, `otherEnd()`, records by proposal). T36 adds `sheets`, `drafts` (unreviewed `draft_device` / `draft_cable` only) and `photos` (only live photos whose device is deleted). |
-| `src/rule.ts` | `Rule { id, title, text, lints?, run(ctx) }`, `RuleContext { snap, index, propose(), find() }`, keys and ids. |
+| `src/rule.ts` | `Rule { id, title, text, lints?, retiredLints?, run(ctx) }`, `RuleContext { snap, index, propose(), find() }`, keys and ids. |
 | `src/evaluate.ts` | `evaluate(snap, rules)`: runs every rule, dedupes by key, hashes inputs; a throwing rule is reported, not fatal. |
 | `src/reconcile.ts` | The state machine as pure diffs: existing rows + this run's output → `create` / `set` changes. |
 | `src/decide.ts` | What an Accept creates per proposal `kind` (`acceptPlan`), the keys an Edit form offers, `recordDiffers`. |
@@ -31,7 +31,7 @@ D24 (client only), D169 (deterministic proposal ids), D170–D173 and D175 (T34'
 
 | Rule | Kind | What it does |
 |---|---|---|
-| R1 | findings `R1.untested` / `R1.no_item` / `R1.complete` | `Installed, untested` with an end `Not installed`/`Issue` or an open wiring item; `Issue` with no open item; `Complete` while `project.settings.completion_phase` is not true. |
+| R1 | findings `R1.untested` / `R1.no_item` | `Installed, untested` with an end `Not installed`/`Issue` or an open wiring item; `Issue` with no open item. `Complete` is an ordinary status (D300 (1), T210): `R1.complete` is a **retired** lint (`Rule.retiredLints`) — raised by nothing, still owned, so an open or dismissed finding of it a store holds resolves on the next run and the lint view lists none; `project.settings.completion_phase` is read by nothing (a stored key stays, unread). |
 | R2a | finding | A note contradicting the status ("Not run" on a non-`Not installed` end, "Run, not terminated" on a `Not installed` one, "no term kit" on a cable that takes no kits — `takesKits`, D213). Never writes a note (D172). |
 | R2b | finding | `riserCheck` (core) says the A end's To text differs from `cable.riser_to_label`. |
 | R2c / R2d | nothing | **Retired** (T199, D289, D290): no rule gives a cable by role, and their texts are R2g's per-code parameters now. Both stay registered with a `run` that does nothing, so an open R2c / R2d draft a store still holds is `superseded` by the next run (a row of an unregistered rule is never touched) and a decided one keeps its decision and its "why?". |
@@ -126,7 +126,9 @@ upkeep (D170, R3c only so far).
   should look it up through `index.recordsByProposal` or `rule_id`.
 - **Findings** (`ctx.find`): `lint_id` defaults to the rule id; a rule that raises several lints
   names each (`R1.untested`) and lists them in `lints`, so its findings resolve when it goes
-  quiet. Findings of other producers (the import's `import.*`) are never touched.
+  quiet. A lint a rule no longer raises moves to its `retiredLints` (`R1.complete`, T210) rather
+  than being dropped: still owned, so the findings a store holds of it resolve on the next run, and
+  kept out of `LINT_CHECKS`. Findings of other producers (the import's `import.*`) are never touched.
 - `ctx.index` maps are over live rows; deleted rows are in `ctx.snap.*` with `deleted_at`. The ends of a deleted cable count as deleted (T138): a cable delete is one op on the cable, its `cable_end` rows keep `deleted_at` null.
 
 ## Payloads per `kind` (what Accept does — `decide.ts`)

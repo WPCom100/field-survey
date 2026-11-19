@@ -9,7 +9,7 @@ import { BetterSqliteDriver } from '@field-survey/core/node';
 import { describe, expect, it } from 'vitest';
 
 import { RuleEngine } from '../engine';
-import type { ProposalRow } from '../snapshot';
+import type { FindingRow, ProposalRow } from '../snapshot';
 import { RULES } from './index';
 import { runQuickAction } from './quick';
 
@@ -153,6 +153,29 @@ describe('RULES over a store', () => {
     expect(await store.get<ProposalRow>('proposal', feed)).toMatchObject({ state: 'superseded' });
     expect(await store.get<ProposalRow>('proposal', taken)).toMatchObject({ state: 'accepted' });
     expect(await engine.explain(open)).toMatch(/^R2c — Relay panel library cables \(retired\): Retired \(D289, D290\)/);
+    expect((await engine.run()).ops).toBe(0);
+  });
+
+  it('a retired lint (R1.complete, T210): its open and dismissed findings resolve on the next run and Complete raises nothing', async () => {
+    const { store, editor, engine, ids } = await project();
+    await editor.setField('device', ids.station, 'status', 'Complete', CTX);
+    await editor.setField('device', ids.sensor, 'status', 'Complete', CTX);
+    // what a store holds from before T210 (D300 (1)): one finding open, one dismissed with a reason
+    const before = async (deviceId: string, state: string, reason: string | null) =>
+      (
+        await editor.create(
+          'finding',
+          { project_id: PROJECT, level_id: ids.l06m, lint_id: 'R1.complete', subject: { entity_kind: 'device', entity_id: deviceId, level_id: ids.l06m }, message: 'Complete used before the completion phase', state, dismissed_reason: reason },
+          CTX,
+        )
+      ).id;
+    const openOne = await before(ids.station, 'open', null);
+    const dismissedOne = await before(ids.sensor, 'dismissed', 'Commissioned early');
+    await engine.run();
+    expect(await store.get<FindingRow>('finding', openOne)).toMatchObject({ state: 'resolved' });
+    expect(await store.get<FindingRow>('finding', dismissedOne)).toMatchObject({ state: 'resolved' });
+    const listed = await store.list<FindingRow>('finding', { where: `project_id = ? AND state IN ('open', 'dismissed')`, params: [PROJECT] });
+    expect(listed.filter((f) => f.lint_id.startsWith('R1'))).toEqual([]);
     expect((await engine.run()).ops).toBe(0);
   });
 
