@@ -225,11 +225,10 @@ export const PARAMS: readonly ParamSpec[] = [
     default: 'Panic source (by others)',
   },
   { rule: 'R2g', key: 'status', kind: 'status_by_code', sparse: true, label: 'Starting status per cable code', changes: 'The status a library run starts with where its row gives none. No entry: Unsurveyed. P is treated as run.', default: { P: 'Installed, untested' } },
-  // --- R2e: the Unison bus per level
-  { rule: 'R2e', key: 'host.to', kind: 'text', label: 'Host end To text', changes: 'The To of the NSPS / rack end of each level\'s Unison bus row.', default: 'Unison from stations & sensors' },
-  { rule: 'R2e', key: 'bus.to_nsps', kind: 'text', label: 'Bus end To text (NSPS)', changes: 'The To of the Stations & Sensors end when the level\'s host is an NSPS.', default: 'Devices to P-NSPS-D' },
-  { rule: 'R2e', key: 'bus.to_rack', kind: 'text', label: 'Bus end To text (rack)', changes: 'The To of the Stations & Sensors end when the level\'s host is an equipment rack.', default: 'Devices to equipment rack' },
-  { rule: 'R2e', key: 'status', kind: 'status', label: 'Unison starting status', changes: 'The status the host end starts with (none = Unsurveyed).', default: NO_STATUS },
+  // --- R2e: Unison — one connection per station and sensor, one generic row per host (T208, D314).
+  // The `bus.to_nsps` / `bus.to_rack` wordings of the per-level pair went with it: a stored row of one is not read.
+  { rule: 'R2e', key: 'host.to', kind: 'text', label: 'Unison host row To text', changes: 'The To of the one generic Unison row a source device (NSPS, rack, P-ACP) has for the stations and sensors that land on it; its far end is the project\'s placeholder of that kind. A station\'s or sensor\'s own row reads To the source device\'s name.', default: 'Stations & Sensors' },
+  { rule: 'R2e', key: 'status', kind: 'status', label: 'Unison starting status', changes: 'The status a drafted Unison row starts with, a station\'s or sensor\'s own and the source device\'s generic row (none = Unsurveyed).', default: NO_STATUS },
   // --- R2f: out-of-scope runs
   { rule: 'R2f', key: 'status', kind: 'status', label: 'Status of an out-of-scope run', changes: 'What an unsurveyed end on, or running to, an out-of-scope level is offered.', default: 'Not started' },
   // --- R5: the survey gate

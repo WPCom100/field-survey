@@ -17,6 +17,10 @@ appId: productions.luminarytechnology.fieldsurvey
     file: _lint-fold.yaml
     env:
       GROUP: Value outside vocabulary
+- runFlow:                     # T208: the seven levels asked for their Unison host (the master names none)
+    file: _lint-fold.yaml
+    env:
+      GROUP: Level with no Unison host
 # the 12 far ends the import could not pair (the same 12 as Cable / riser's footer)
 - assertVisible: '▾ Cable with missing far end \(12\)'
 

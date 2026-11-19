@@ -39,37 +39,41 @@ describe('Lint view', () => {
   it('groups open findings by check in PLAN §6.3 order, with the vocabulary check\'s ruling seed', async () => {
     const { store } = await setup();
     const v = await loadLintView(store, PROJECT);
-    expect(v.open).toBe(5);
+    expect(v.open).toBe(7);
     expect(v.dismissed).toBe(0);
     expect(v.groups.map((g) => [g.title, g.rows.map((r) => r.subject)])).toEqual([
       ['Issue device without open punch item', ['04-S2 Station']],
       ['Value outside vocabulary', ['03-S1 Station', '04-S1 Station']],
+      // T208: stations and no riser landing or pick — each level is asked once for its Unison host
+      ['Level with no Unison host', ['Level 03', 'Level 04']],
       ['Duplicate Neuron ID', ['03-S1 Station', '04-S1 Station']],
     ]);
+    expect(v.groups[2]!.rows[0]).toMatchObject({ lintId: 'lint.unison_host', levelCode: '03', message: 'Level 03: no Unison host for its stations and sensors: pick the device their Unison lands on' });
+    expect(v.groups[2]!.hint).toMatch(/Review drafts → Cables → Unison landings/);
     const vocab = v.groups[1]!;
     expect(vocab.rows[0]).toMatchObject({ lintId: 'lint.vocab', levelCode: '03', deviceId: expect.any(String), message: '03-S1: Notes "Empty box on wall" is an old spelling of "Empty box on wall."' });
     expect(vocab.seeds).toHaveLength(1);
     expect(vocab.seeds[0]).toMatchObject({ action: 'rename', entity: 'device', field: 'notes', from: 'Empty box on wall', to: 'Empty box on wall.', recordIds: expect.arrayContaining([expect.any(String)]) });
     const codes = new Map(v.levels.map((l) => [l.id, l.code] as const));
     expect(seedSummary(vocab.seeds[0]!, codes)).toBe('Rename "Empty box on wall" to "Empty box on wall." in notes on 2 records (levels 03, 04)');
-    expect(v.groups[2]!.hint).toMatch(/scan it again/);
+    expect(v.groups[3]!.hint).toMatch(/scan it again/);
     expect(v.local).toEqual([]);
   });
 
   it('filters by level, groups by level, and lists dismissed findings with their reason', async () => {
     const { store, engine, ids } = await setup();
     const on04 = await loadLintView(store, PROJECT, { levelId: ids.l04 });
-    expect(on04.groups.flatMap((g) => g.rows.map((r) => r.levelCode))).toEqual(['04', '04', '04']);
+    expect(on04.groups.flatMap((g) => g.rows.map((r) => r.levelCode))).toEqual(['04', '04', '04', '04']);
     const byLevel = await loadLintView(store, PROJECT, { groupBy: 'level' });
     expect(byLevel.groups.map((g) => [g.title, g.rows.length])).toEqual([
-      ['Level 03', 2],
-      ['Level 04', 3],
+      ['Level 03', 3],
+      ['Level 04', 4],
     ]);
-    const dup = (await loadLintView(store, PROJECT)).groups[2]!.rows[0]!;
+    const dup = (await loadLintView(store, PROJECT)).groups[3]!.rows[0]!;
     await engine.dismiss(dup.id, 'Same chip read twice; fixed on site');
     const after = await loadLintView(store, PROJECT);
-    expect([after.open, after.dismissed]).toEqual([4, 1]);
-    expect(after.groups[2]!.rows.map((r) => r.id)).not.toContain(dup.id);
+    expect([after.open, after.dismissed]).toEqual([6, 1]);
+    expect(after.groups[3]!.rows.map((r) => r.id)).not.toContain(dup.id);
     const dismissed = await loadLintView(store, PROJECT, { dismissed: true });
     expect(dismissed.groups.map((g) => g.rows.map((r) => [r.state, r.dismissedReason]))).toEqual([[['dismissed', 'Same chip read twice; fixed on site']]]);
     expect(dismissed.groups[0]!.seeds).toEqual([]);

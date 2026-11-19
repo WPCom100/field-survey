@@ -31,7 +31,7 @@ type Item = { type: 'group'; group: LintGroup; collapsed: boolean } | { type: 'r
  * Open card, and Dismiss… (a reason is required; the finding comes back when its facts change,
  * D178) or Reopen. The vocabulary check offers "Fix all via ruling" per value, which opens the
  * ruling editor (T37) pre-filled with the records. "Drafts with no device" heads the open list:
- * the rule drafts no card shows (R3c's Neuron ID item, R2e's Unison pair, R4b's part on an item
+ * the rule drafts no card shows (R3c's address items, R4b's part on an item
  * with no device), decided in place through the card's `DraftRow` (T100, D209). "This iPad"
  * lists records the server has not numbered (local, never synced). `?project=` names the project.
  */

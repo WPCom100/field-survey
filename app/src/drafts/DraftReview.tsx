@@ -33,6 +33,7 @@ import {
   reopenDraft,
   setCableCode,
   setEndpoint,
+  setUnisonHost,
   type DeviceChoice,
   type DraftEndInput,
   type NewCableDraft,
@@ -45,6 +46,9 @@ import {
   cablesOn,
   devicesOn,
   endpointChoices,
+  hostOn,
+  hostSuggestions,
+  hostText,
   landingText,
   landingsOn,
   levelCounts,
@@ -64,6 +68,7 @@ import {
   type LevelKey,
   type Side,
   type SortKey,
+  type UnisonHostRow,
   type UnisonLanding,
 } from './model';
 import { SourceCrops } from './SourceCrop';
@@ -209,6 +214,8 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
   const landings = landingsOn(data, level.key);
   const selDevice = data.devices.find((d) => d.id === selected) ?? null;
   const selCable = data.cables.find((c) => c.id === selected) ?? null;
+  const host = hostOn(data, level.key);
+  const selHost = tab === 'cables' && host && selected === host.id ? host : null;
   const selLanding = tab === 'cables' ? (landings.find((l) => l.id === selected) ?? null) : null;
   const riserBlob = batches ? riserBlobFor(batches, typeof selCable?.sourceRef?.file === 'string' ? selCable.sourceRef.file : null) : null;
   const ready = readyCables(data).length;
@@ -274,7 +281,7 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
           ) : (
             <>
               <CableTable rows={cables} levelKey={level.key} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />
-              <Landings rows={landings} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />
+              <Landings host={host} rows={landings} selected={selected} onSelect={(id) => (setSelected(id), setAdding(false))} />
             </>
           )}
           <Text style={styles.h2}>Mismatch list ({level.code})</Text>
@@ -330,6 +337,8 @@ export function DraftReview({ projectId, focus }: { projectId: string; focus?: s
             <DevicePanel key={selDevice.id} d={selDevice} data={data} batches={batches} identity={identity} editor={editor} store={store} run={run} />
           ) : selCable ? (
             <CablePanel key={selCable.id} projectId={projectId} c={selCable} data={data} batches={batches} identity={identity} editor={editor} store={store} riserBlob={riserBlob} run={run} reveal={revealInPanel} />
+          ) : selHost ? (
+            <HostPanel key={selHost.id} h={selHost} data={data} editor={editor} store={store} run={run} reveal={revealInPanel} />
           ) : selLanding ? (
             <LandingPanel key={selLanding.id} l={selLanding} identity={identity} batches={batches} />
           ) : null}
@@ -741,22 +750,74 @@ function CablePanel({
 }
 
 /**
- * Where each level's Unison chain lands (T211), read from the riser and listed under the chain's
- * level and the host's. No cable is drafted for it (D301: each station and sensor gets its own
- * Unison connection), so there is nothing to accept; a tap shows the riser crop.
+ * Unison under the Cables tab (T208, T211). First the level's **host** — the device its stations
+ * and sensors each run their own Unison connection to (D314): the one a person picked, else the
+ * one the riser lands the level's chain on, or the question while it has neither; a tap opens the
+ * panel that picks or changes it. Then the riser's landings on this level, its own chain's and
+ * every chain that lands on a host here, read-only; a tap shows the riser crop. No cable is
+ * accepted here: each station's and sensor's draft is on its card.
  */
-function Landings({ rows, selected, onSelect }: { rows: UnisonLanding[]; selected: string | null; onSelect: (id: string) => void }) {
-  if (!rows.length) return null;
+function Landings({ host, rows, selected, onSelect }: { host: UnisonHostRow | null; rows: UnisonLanding[]; selected: string | null; onSelect: (id: string) => void }) {
+  if (!host && !rows.length) return null;
   return (
     <View>
       <Text style={styles.h2}>Unison landings ({rows.length})</Text>
-      <Text style={styles.dim}>Where each level’s stations and sensors land, read from the riser. Nothing to accept here.</Text>
+      {host ? (
+        <Pressable onPress={() => onSelect(host.id)} style={[styles.tr, selected === host.id && styles.trOn]} testID={`drafts.host.${host.levelCode}`} accessibilityRole="button">
+          <Text style={[styles.landing, host.state === 'ask' && styles.warn]}>{hostText(host)}</Text>
+        </Pressable>
+      ) : null}
+      {rows.length ? <Text style={styles.dim}>Where each level’s stations and sensors land, read from the riser. Nothing to accept here.</Text> : null}
       {rows.map((l) => (
         <Pressable key={l.id} onPress={() => onSelect(l.id)} style={[styles.tr, selected === l.id && styles.trOn]} testID={`drafts.landing.${l.levelCode ?? '?'}`}>
           <Text style={styles.landing}>{landingText(l)}</Text>
         </Pressable>
       ))}
     </View>
+  );
+}
+
+/**
+ * A level's Unison host (T208, D314): which device its stations and sensors run to, and **Pick
+ * host…** / **Change…** over the device list — the riser's landing and the level's own NSPS or
+ * rack first. The pick is one op on the level; the rules then draft each station's and sensor's
+ * connection on its card, and the host's one row To Stations & Sensors on its own.
+ */
+function HostPanel({ h, data, editor, store, run, reveal }: { h: UnisonHostRow; data: DraftReviewData; editor: Editor; store: Store; run: Run; reveal: (field: TextInput | null) => void }) {
+  const [picking, setPicking] = useState(false);
+  const suggestions = useMemo(() => hostSuggestions(data, h), [data, h]);
+  const now = h.host ? `${h.host.label} (${h.basis === 'picked' ? 'picked' : 'from the riser'})` : h.state === 'pending' ? 'Waiting for the riser’s host to be placed' : 'Not set';
+  return (
+    <>
+      <Text style={styles.h2}>Unison host</Text>
+      <Line k="Stations and sensors of" v={`${h.levelCode} (${h.devices})`} testID="draft.host.level" />
+      <Line k="Run their Unison to" v={now} testID="draft.host.device" />
+      <Text style={styles.dim}>
+        Each station and sensor of {h.levelCode} gets its own Unison connection to this device, as a draft on its card. The device itself has one row to Stations & Sensors.
+      </Text>
+      {h.state === 'ask' ? <Text style={styles.warn}>The riser shows no landing for {h.levelCode}: pick the device, and its stations and sensors get their drafts.</Text> : null}
+      <View style={styles.btnRow}>
+        <Btn title={h.host ? 'Change…' : 'Pick host…'} small primary={!h.host} onPress={() => setPicking((p) => !p)} testID="draft.host.pick" />
+        {h.basis === 'picked' ? (
+          <Btn title={h.landings.length ? 'Use the riser’s landing' : 'Clear my pick'} small onPress={() => void run(() => setUnisonHost(editor, store, h.levelId, null), 'Unison host: back to the riser')} testID="draft.host.clear" />
+        ) : null}
+      </View>
+      {picking ? (
+        <EndList
+          data={data}
+          levelId={h.levelId}
+          candidates={suggestions}
+          candidatesTitle="Suggested"
+          devicesOnly
+          base="draft.host"
+          reveal={reveal}
+          onPick={(e) => {
+            setPicking(false);
+            void run(() => setUnisonHost(editor, store, h.levelId, e.id), `Unison host of ${h.levelCode}: ${e.label}`);
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -767,7 +828,7 @@ function LandingPanel({ l, identity, batches }: { l: UnisonLanding; identity: Re
       <Line k="Stations and sensors of" v={l.levelCode ?? '?'} testID="draft.landing.level" />
       <Line k="Land on" v={`${l.host.label}${l.host.kind === 'device' ? ' (in the baseline)' : ''}`} testID="draft.landing.host" />
       <Text style={styles.dim}>
-        Read from the riser{l.chips > 1 ? ` (${l.chips} chips of ${l.levelCode ?? '?'} reach it)` : ''}. No cable is drafted for it: each station and sensor gets its own Unison connection. Nothing to accept here.
+        Read from the riser{l.chips > 1 ? ` (${l.chips} chips of ${l.levelCode ?? '?'} reach it)` : ''}. Each station and sensor of {l.levelCode ?? '?'} gets its own Unison connection to this host, as a draft on its card. Nothing to accept here.
       </Text>
       {l.hostState === 'rejected' ? <Text style={styles.warn}>Its host draft is rejected.</Text> : null}
       <Text style={w.label}>Riser crop</Text>
@@ -809,6 +870,8 @@ function EndList({
   data,
   levelId,
   candidates,
+  candidatesTitle,
+  devicesOnly,
   base,
   reveal,
   onPick,
@@ -817,6 +880,10 @@ function EndList({
   data: DraftReviewData;
   levelId: string | null;
   candidates?: readonly Endpoint[];
+  /** The first group's title when its rows are not the riser's reading (a level's Unison host: "Suggested"). */
+  candidatesTitle?: string;
+  /** List live devices only: no draft, no placeholder (a level's Unison host is a device, T208). */
+  devicesOnly?: boolean;
   base: string;
   reveal: (field: TextInput | null) => void;
   onPick: (e: Endpoint) => void;
@@ -825,7 +892,7 @@ function EndList({
   const [q, setQ] = useState('');
   const [others, setOthers] = useState(false);
   const input = useRef<TextInput>(null);
-  const all = useMemo(() => endpointChoices(data, levelId, candidates), [data, levelId, candidates]);
+  const all = useMemo(() => endpointChoices(data, levelId, candidates).filter((x) => !devicesOnly || x.end.kind === 'device'), [data, levelId, candidates, devicesOnly]);
   const shown = useMemo(() => matchChoices(all, q), [all, q]);
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
@@ -836,7 +903,7 @@ function EndList({
   const searching = q.trim().length > 0;
   const levelCode = data.levels.find((l) => l.levelId === levelId)?.code ?? null;
   const near = shown.some((x) => x.group === 'riser' || x.group === 'level');
-  const title = (g: EndpointGroup) => (g === 'riser' ? 'Read from the riser' : g === 'level' ? `On ${levelCode ?? 'this level'}` : g === 'other' ? 'Other levels' : 'Placeholders');
+  const title = (g: EndpointGroup) => (g === 'riser' ? (candidatesTitle ?? 'Read from the riser') : g === 'level' ? `On ${levelCode ?? 'this level'}` : g === 'other' ? 'Other levels' : 'Placeholders');
   const pick = (e: Endpoint) => {
     Keyboard.dismiss();
     onPick(e);
@@ -851,7 +918,7 @@ function EndList({
         style={w.input}
         value={q}
         onChangeText={setQ}
-        placeholder="Search devices, drafts, placeholders (any level)"
+        placeholder={devicesOnly ? 'Search devices (any level)' : 'Search devices, drafts, placeholders (any level)'}
         placeholderTextColor={color.text3}
         autoCorrect={false}
         testID={`${base}.search`}

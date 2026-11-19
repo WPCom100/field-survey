@@ -131,6 +131,10 @@ class Level(Id, Synced, Base):
     baseline_locked_at: Mapped[datetime | None]
     baseline_locked_by_id: Mapped[uuid.UUID | None] = mapped_column(fk("app_user.id"))
     display_sheet_id: Mapped[uuid.UUID | None] = mapped_column(fk("sheet.id", use_alter=True))
+    # The device this level's stations and sensors run their Unison to, as a person picked it
+    # (T208, D314); null = the riser's landing. No FK: a pointer the rules read, and a deleted
+    # or unknown device is simply no host, never a refused push.
+    unison_host_id: Mapped[uuid.UUID | None]
 
 
 class Sheet(Id, Synced, Base):

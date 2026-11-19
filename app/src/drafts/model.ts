@@ -6,8 +6,8 @@
  * fallback) read the same way. Pure: a `Store` in, plain rows out; tested in Node.
  */
 
-import { canonicalCategory, isRole, roleOfCategory, type Role, type Store } from '@field-survey/core';
-import { cableCodes, loadRuleParams, type RuleParams } from '@field-survey/rules';
+import { isRole, roleOfCategory, type Role, type Store } from '@field-survey/core';
+import { BUS_ROLES, UNISON_HOST_ROLES, cableCodes, deviceOfDraft, loadRuleParams, type HostBasis, type RuleParams } from '@field-survey/rules';
 
 import { accessoryTypeOf, listsAccessory, loadDeviceTypes, roleOfDevice, typeOfModel, type DeviceTypes } from '../library/neuron';
 
@@ -19,7 +19,18 @@ export type DraftState = 'proposed' | 'accepted' | 'edited' | 'rejected';
 export type LevelKey = string;
 export const POOL = 'pool';
 
-export type ReviewLevel = { key: LevelKey; code: string; title: string; levelId: string | null; inScope: boolean; devices: number; cables: number; open: number };
+export type ReviewLevel = {
+  key: LevelKey;
+  code: string;
+  title: string;
+  levelId: string | null;
+  inScope: boolean;
+  devices: number;
+  cables: number;
+  open: number;
+  /** The device a person picked as this level's Unison host (`level.unison_host_id`, T208); null = the riser's landing. */
+  unisonHostId: string | null;
+};
 
 /** Where a draft came from, for its crop: the stored PDF (by file name and kind), a page and a box in points ([x, y, w, h], top-left). */
 export type DraftSource = { kind: 'bom' | 'riser'; label: string; file: string | null; batchId: string | null; page: number; bbox: [number, number, number, number] | null };
@@ -163,12 +174,40 @@ export const FILTERS: readonly [DraftFilter, string][] = [
   ['all', 'All'],
 ];
 
+/**
+ * A level's Unison host as Review drafts lists it (T208, D314): the device its stations and
+ * sensors run their Unison to — the one a person picked, else the one the riser lands the level's
+ * chain on — or the question still open. What R2e reads (`unisonHosts` in the rules), told from
+ * the same rows.
+ */
+export type UnisonHostRow = {
+  /** `host:<level id>`, for selection. */
+  id: string;
+  levelId: string;
+  levelCode: string;
+  key: LevelKey;
+  /** The level's live stations and sensors (by role). */
+  devices: number;
+  /** The host R2e reads now; null = not known. */
+  host: Endpoint | null;
+  basis: HostBasis | null;
+  /** The riser's landings of this level (T211), read-only: what a pick overrides. */
+  landings: UnisonLanding[];
+  /**
+   * `picked` / `riser`: known. `pending`: the riser lands it on a draft nobody has placed yet.
+   * `ask`: stations or sensors and no host — a person picks. `idle`: a landing nobody runs to yet.
+   */
+  state: 'picked' | 'riser' | 'pending' | 'ask' | 'idle';
+};
+
 export type DraftReviewData = {
   levels: ReviewLevel[];
   devices: DeviceDraftRow[];
   cables: CableDraftRow[];
   /** Each level's Unison landing the riser shows (T211). */
   landings: UnisonLanding[];
+  /** Each level's Unison host, where it has one, a landing, or stations and sensors waiting for one (T208). */
+  hosts: UnisonHostRow[];
   placeholders: { id: string; label: string; kind: string; levelId: string | null }[];
   /** Live devices of the project, for the endpoint pickers. */
   devicesLive: { id: string; levelId: string; label: string; displayId: string | null; panelName: string | null; category: string | null; role: Role; device: string | null; baselineRef: string | null }[];
@@ -439,7 +478,7 @@ export const pct = (c: number | null): string => (c == null ? '—' : c.toFixed(
 
 // ------------------------------------------------------------------ the loader
 
-type LevelRow = { id: string; level: string; floor_order: number | null; in_scope: number | boolean | null; split_of_id: string | null };
+type LevelRow = { id: string; level: string; floor_order: number | null; in_scope: number | boolean | null; split_of_id: string | null; unison_host_id?: string | null };
 
 /** `project_pool` on a draft (T143): a person put it in the pool, so the extraction's level code no longer counts. */
 export const POOL_BASIS = 'project_pool';
@@ -606,14 +645,15 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
     devices: 0,
     cables: 0,
     open: 0,
+    unisonHostId: str(l.unison_host_id),
   }));
   const byKey = new Map(levelRows.map((l) => [l.key, l]));
   const bump = (key: LevelKey, code: string | null, what: 'devices' | 'cables', open: boolean) => {
     let l = byKey.get(key);
     if (!l) {
       l = key === POOL
-        ? { key, code: 'Pool', title: 'Pool (no level)', levelId: null, inScope: true, devices: 0, cables: 0, open: 0 }
-        : { key, code: code ?? '?', title: `${code ?? '?'} (not in the project)`, levelId: null, inScope: false, devices: 0, cables: 0, open: 0 };
+        ? { key, code: 'Pool', title: 'Pool (no level)', levelId: null, inScope: true, devices: 0, cables: 0, open: 0, unisonHostId: null }
+        : { key, code: code ?? '?', title: `${code ?? '?'} (not in the project)`, levelId: null, inScope: false, devices: 0, cables: 0, open: 0, unisonHostId: null };
       byKey.set(key, l);
       levelRows.push(l);
     }
@@ -630,6 +670,7 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
     devices,
     cables,
     landings: [],
+    hosts: [],
     codes: cableCodes(params),
     params,
     placeholders: placeholders.map((p) => ({ id: p.id, label: p.label, kind: p.kind, levelId: p.level_id })),
@@ -654,6 +695,7 @@ export async function loadDraftReview(store: Store, projectId: string): Promise<
     }
   }
   data.landings = unisonLandings(data, levels.map((l) => l.id));
+  data.hosts = unisonHostRows(data);
   return data;
 }
 
@@ -722,6 +764,74 @@ export function unisonLandings(data: Pick<DraftReviewData, 'devices' | 'devicesL
   }
   const rank = (l: UnisonLanding) => (l.levelId != null ? (order.get(l.levelId) ?? Infinity) : Infinity);
   return out.sort((a, b) => rank(a) - rank(b) || (a.levelCode ?? '').localeCompare(b.levelCode ?? '', undefined, { numeric: true }));
+}
+
+/**
+ * Each project level's Unison host (T208, D314), in the levels' order: the device its
+ * `unisonHostId` names while that device is live, else the one device its riser landings have
+ * become; a level with stations or sensors and neither is `ask`. Listed when the level has a
+ * host, a landing, or stations and sensors — the same reading as R2e's (`unisonHosts`), so the
+ * panel and the drafts agree.
+ */
+export function unisonHostRows(data: Pick<DraftReviewData, 'levels' | 'devicesLive' | 'landings'>): UnisonHostRow[] {
+  const out: UnisonHostRow[] = [];
+  for (const level of data.levels) {
+    if (!level.levelId || !level.inScope) continue;
+    const landings = data.landings.filter((l) => (l.levelId ? l.levelId === level.levelId : l.levelCode === level.code));
+    const devices = data.devicesLive.filter((d) => d.levelId === level.levelId && BUS_ROLES.includes(d.role)).length;
+    const picked = level.unisonHostId ? (data.devicesLive.find((d) => d.id === level.unisonHostId) ?? null) : null;
+    const landed = new Map<string, Endpoint>();
+    for (const l of landings) if (l.host.kind === 'device') landed.set(l.host.id, l.host);
+    const pending = landed.size === 0 && landings.some((l) => l.hostState !== 'rejected');
+    let host: Endpoint | null = null;
+    let basis: HostBasis | null = null;
+    if (picked) {
+      host = { kind: 'device', id: picked.id, label: picked.label, levelId: picked.levelId };
+      basis = 'picked';
+    } else if (landed.size === 1) {
+      host = [...landed.values()][0]!;
+      basis = 'riser';
+    }
+    if (!host && !landings.length && !devices) continue;
+    out.push({
+      id: `host:${level.levelId}`,
+      levelId: level.levelId,
+      levelCode: level.code,
+      key: level.key,
+      devices,
+      host,
+      basis,
+      landings,
+      state: basis ?? (pending ? 'pending' : devices ? 'ask' : 'idle'),
+    });
+  }
+  return out;
+}
+
+/** A level's host row text (T208): `06M’s stations and sensors (12) → 06M-01 Equipment rack · picked`. */
+export function hostText(h: Pick<UnisonHostRow, 'levelCode' | 'devices' | 'host' | 'state' | 'landings'>): string {
+  const who = `${h.levelCode}’s stations and sensors (${h.devices})`;
+  if (h.host) return `${who} → ${h.host.label} · ${h.state === 'picked' ? 'picked' : 'from the riser'}`;
+  if (h.state === 'pending') return `${who}: waiting for ${h.landings.map((l) => l.host.label).join(', ')} to be placed`;
+  if (h.landings.length > 1) return `${who}: the riser shows ${h.landings.length} landings — pick the host`;
+  return h.state === 'ask' ? `${who}: no host yet — pick the device their Unison lands on` : `${who}: no host`;
+}
+
+/**
+ * The devices to offer first as a level's Unison host (T208): what its riser landings have
+ * become, then the NSPS and racks of the level itself (R2e's old hosts, by role), by label.
+ */
+export function hostSuggestions(data: Pick<DraftReviewData, 'devicesLive'>, h: Pick<UnisonHostRow, 'levelId' | 'landings'>): Endpoint[] {
+  const out = new Map<string, Endpoint>();
+  for (const l of h.landings) if (l.host.kind === 'device') out.set(l.host.id, l.host);
+  const here = data.devicesLive.filter((d) => d.levelId === h.levelId && UNISON_HOST_ROLES.includes(d.role)).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  for (const d of here) if (!out.has(d.id)) out.set(d.id, { kind: 'device', id: d.id, label: d.label, levelId: d.levelId });
+  return [...out.values()];
+}
+
+/** The level's own host row, and nothing for a level key that is not a project level. */
+export function hostOn(data: Pick<DraftReviewData, 'hosts'>, key: LevelKey): UnisonHostRow | null {
+  return data.hosts.find((h) => h.key === key) ?? null;
 }
 
 /** A landing's row text (T211): `B1’s stations and sensors → P-NSPS-D (draft, B2)`. */
@@ -926,22 +1036,8 @@ export function deviceForDraft(
   data: Pick<DraftReviewData, 'devicesLive'>,
   d: Pick<DeviceDraftRow, 'id' | 'levelId' | 'name' | 'category' | 'qty'> & { role?: Role | null },
 ): DraftReviewData['devicesLive'][number] | null {
-  const placed = data.devicesLive.filter((x) => x.baselineRef === d.id);
-  if (placed.length === 1) return placed[0]!;
-  if (placed.length > 1 || !d.levelId) return null;
-  const here = data.devicesLive.filter((x) => x.levelId === d.levelId);
-  const tag = d.name?.replace(/\s+/g, '').toUpperCase();
-  const role = draftRole(d);
-  if (tag && role !== 'equipment_rack') {
-    const byTag = here.filter((x) => x.panelName?.replace(/\s+/g, '').toUpperCase() === tag);
-    return byTag.length === 1 ? byTag[0]! : null;
-  }
-  if (d.qty === 1 && d.category) {
-    // the draft writes the D196 category, the seeded master its own spelling: compare roles
-    const same = role !== 'other' ? here.filter((x) => x.role === role) : here.filter((x) => canonicalCategory(x.category) === canonicalCategory(d.category));
-    return same.length === 1 ? same[0]! : null;
-  }
-  return null;
+  // one matcher with the rules (`deviceOfDraft`, T208): the Unison host R2e reads is the device this panel names
+  return deviceOfDraft(data.devicesLive, { ...d, role: draftRole(d) });
 }
 
 /** A draft's role (T115): the one the extraction read, else its category's. */

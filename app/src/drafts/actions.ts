@@ -394,6 +394,24 @@ export async function setEndpoint(editor: Editor, store: Store, draftId: string,
   });
 }
 
+/**
+ * A level's Unison host, picked by a person (T208, D314): the answer for a level whose riser
+ * shows no landing, and the correction of one it shows wrong. One `Master edit` op on
+ * `level.unison_host_id`; null goes back to the riser's landing. R2e's drafts follow on the next
+ * rules run; a connection already accepted keeps its far end.
+ */
+export async function setUnisonHost(editor: Editor, store: Store, levelId: string, deviceId: string | null): Promise<Op | null> {
+  const level = await store.get<Record<string, unknown>>('level', levelId);
+  if (!level || level.deleted_at) throw new DraftError('That level is not on this iPad.');
+  let label = 'the riser';
+  if (deviceId) {
+    const device = await store.get<Record<string, unknown>>('device', deviceId);
+    if (!device || device.deleted_at) throw new DraftError('That device is not on this iPad.');
+    label = [device.display_id, device.panel_name ?? device.device].filter((x) => typeof x === 'string' && x).join(' ') || 'a device';
+  }
+  return editor.setField('level', levelId, 'unison_host_id', deviceId, ctx(`Unison host of ${String(level.level)}: ${label}`));
+}
+
 /** The side of a draft that holds its code's placeholder: a feed's source is its From (T204), any other run's far end its To. */
 const placeholderSide = (code: string | null): Side => (isFeedCode(code) ? 'from' : 'to');
 

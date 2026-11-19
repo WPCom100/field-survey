@@ -1,0 +1,103 @@
+# F3, Unison (T208, D314): one connection per station and sensor, to the level's Unison host. The
+# project has a station and a sensor on 06M and no riser, so 06M is asked: Setup → Review drafts →
+# 06M → Cables lists "06M’s stations and sensors (2): no host yet". A rack is added by long-press,
+# Pick host… offers it first ("Suggested"), and the pick is one edit. The station's card then
+# holds its own draft "U → Maestro test rack": Accept → one connection, "1 row". The rack's card
+# holds the generic row's draft "U → Stations & Sensors" and does not list the station's run
+# (it is the station's connection). Starts on 06M's plan with the station's card open
+# (`_additions-quick`); ends on 06M's plan with the rack's card open.
+appId: productions.luminarytechnology.fieldsurvey
+---
+- tapOn:
+    id: card.close
+- runFlow:
+    file: _add-here.yaml
+    env:
+      AT: 62%,42%
+      CAT: Equipment Rack
+      MODEL: Maestro test rack
+      IDRE: '06M-\d\d'
+- tapOn:
+    id: card.close
+
+# the level is asked for its host: a station and a sensor, no landing, no pick
+- tapOn:
+    id: nav.setup
+- tapOn:
+    id: setup.step.drafts
+- tapOn:
+    id: drafts.level.06M
+- tapOn:
+    id: drafts.tab.cables
+- extendedWaitUntil:
+    visible:
+      id: drafts.host.06M
+      text: '06M’s stations and sensors \(2\): no host yet — pick the device their Unison lands on'
+    timeout: 15000
+- tapOn:
+    id: drafts.host.06M
+- assertVisible:
+    id: draft.host.level
+    text: 'Stations and sensors of 06M \(2\)'
+- assertVisible:
+    id: draft.host.device
+    text: 'Run their Unison to Not set'
+- tapOn:
+    id: draft.host.pick
+# the level's own rack heads the list
+- assertVisible: 'Suggested \(1\)'
+- tapOn:
+    id: draft.host.option
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: drafts.notice
+      text: 'Unison host of 06M: 06M-\d\d Maestro test rack'
+    timeout: 15000
+- assertVisible:
+    id: drafts.host.06M
+    text: '06M’s stations and sensors \(2\) → 06M-\d\d Maestro test rack · picked'
+- assertVisible:
+    id: draft.host.device
+    text: 'Run their Unison to 06M-\d\d Maestro test rack \(picked\)'
+
+# the station's own draft, on its card: Accept → one connection, one row
+- tapOn:
+    id: rail.levels
+- tapOn:
+    id: level.06M
+- tapOn:
+    id: plan.tab.devices
+- tapOn:
+    id: plan.device.06M-S1
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: 'proposal\.accept\.U → Maestro test rack'
+- tapOn:
+    id: 'proposal.accept.U → Maestro test rack'
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: 'card\.conn\..*'
+- assertVisible: 'U → Maestro test rack'
+- assertVisible: '.*1 row.*'
+- tapOn:
+    id: card.close
+
+# the host: its one generic row is a draft on its card; the station's run is not listed there
+- tapOn:
+    id: plan.device.06M-01
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: 'proposal\.accept\.U → Stations & Sensors'
+- assertNotVisible:
+    id: 'card\.conn\..*'
+- tapOn:
+    id: 'proposal.accept.U → Stations & Sensors'
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: 'card\.conn\..*'
+- assertVisible: 'U → Stations & Sensors'

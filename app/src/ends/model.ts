@@ -20,12 +20,13 @@ export { riserCheck, type RiserCheck };
 
 /**
  * The codes a connection may change to (T204): the project's codes of its own row kind — a
- * single-row cable (`P`, `0-10V`, a power feed) among the single-row codes, any other among the
- * others — so a code change never turns one Connections row into two or back (its ends' numbers
- * stay as they are).
+ * single-row cable (`P`, `0-10V`, a power feed, Unison since T208) among the single-row codes,
+ * any other among the others — so a code change never turns one Connections row into two or back
+ * (its ends' numbers stay as they are). Its own code is always among them: a two-row `U` pair
+ * stored before T208 (the master's bus rows, D302) still lists `U`.
  */
-export function connectionCodeChoices(codes: readonly string[], singleRow: boolean): string[] {
-  return codes.filter((c) => isSingleRowCode(c) === singleRow);
+export function connectionCodeChoices(codes: readonly string[], singleRow: boolean, current: string | null = null): string[] {
+  return codes.filter((c) => c === current || isSingleRowCode(c) === singleRow);
 }
 
 /** Chips under an end's note until T40 brings the project's `connection_note` vocabulary (CLAUDE.md §3). */
@@ -240,7 +241,7 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
     deleted: !!cable.deleted_at,
     deleteReason: str(cable.delete_reason),
     termKit: { own: ownKits, code: codeKits, takes: ownKits ?? codeKits },
-    codeChoices: connectionCodeChoices(cableCodes(ruleParams), !!cable.single_row),
+    codeChoices: connectionCodeChoices(cableCodes(ruleParams), !!cable.single_row, str(cable.cable)),
     fedFrom,
     panicSource,
     ends: [mine, other],

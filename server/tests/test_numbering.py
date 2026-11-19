@@ -18,6 +18,7 @@ from test_ops import World, outcomes
 
 from app import materialise, numbering
 from app.ids import uuid7
+from app.jobs import export_xlsx
 from app.models import Device, Level, NumberingGroup, Op, PunchItem
 from app.sync import LIBRARY_STREAM
 
@@ -422,3 +423,99 @@ def test_carried_and_renamed_ids_in_the_same_push_are_counted_past(client, w):
     assert outcomes(res) == ["applied"] * 3
     assert ids(res)[fresh2["entity_id"]] == "06M-21"  # counts past the rename in the same push
     assert ids(res)[station["entity_id"]] == "06M-S1"
+
+
+# --------------------------------------------------------- Unison rows (T208, D314)
+
+
+def test_a_unison_connection_is_one_row_at_the_station_and_one_at_its_host(client, w):
+    """T208 (D314): a station's own Unison run is a single-row cable between two devices. Its A
+    end, the station's, is the Connections row and gets its floor's next `C-nn`; the host's end
+    of it, on the same floor or another, never does. The host's generic row to `Stations &
+    Sensors` is numbered once, its placeholder end not. The level's host is an ordinary field
+    op. The export writes one row per numbered end: one per station, one for the host."""
+    station = w.create(w.ann, "device", {"display_id": "06-S1", "category": "Station"})
+    host = w.create(
+        w.ann, "device", {"level_id": str(w.l07.id), "display_id": "07-01", "category": "NSPS"}
+    )
+    own = w.create(w.ann, "cable", {"cable": "U", "single_row": True})
+    near = w.create(
+        w.ann,
+        "cable_end",
+        {
+            "cable_id": own["entity_id"],
+            "side": "A",
+            "endpoint_kind": "device",
+            "device_id": station["entity_id"],
+            "from_text": "PI1002 S1 - Corridor",
+            "to_text": "Level 07 P-NSPS-D",
+        },
+    )
+    far = w.create(
+        w.ann,
+        "cable_end",
+        {
+            "cable_id": own["entity_id"],
+            "side": "B",
+            "endpoint_kind": "device",
+            "device_id": host["entity_id"],
+            "level_id": str(w.l07.id),
+            "from_text": "P-NSPS-D",
+        },
+    )
+    res = w.push(client, [station, host, own, near, far])
+    assert outcomes(res) == ["applied"] * 5
+    assert numbers(res, "display_id") == {near["entity_id"]: "C-01"}
+
+    generic = w.create(w.ann, "cable", {"cable": "U", "single_row": True})
+    row = w.create(
+        w.ann,
+        "cable_end",
+        {
+            "cable_id": generic["entity_id"],
+            "side": "A",
+            "endpoint_kind": "device",
+            "device_id": host["entity_id"],
+            "level_id": str(w.l07.id),
+            "from_text": "P-NSPS-D",
+            "to_text": "Stations & Sensors",
+        },
+    )
+    bus = w.create(
+        w.ann,
+        "cable_end",
+        {
+            "cable_id": generic["entity_id"],
+            "side": "B",
+            "level_id": None,
+            "from_text": "Stations & Sensors",
+        },
+    )
+    res = w.push(client, [generic, row, bus])
+    assert numbers(res, "display_id") == {row["entity_id"]: "C-01"}
+
+    # the level's answer: its stations run their Unison to that device
+    level_create = w.session.scalars(
+        select(Op).where(Op.entity_id == w.l06.id, Op.kind == "create")
+    ).first()
+    answer = w.set(
+        w.ann,
+        "level",
+        str(w.l06.id),
+        "unison_host_id",
+        host["entity_id"],
+        str(level_create.op_id) if level_create else None,
+    )
+    assert outcomes(w.push(client, [answer])) == ["applied"]
+    w.session.expire_all()
+    assert str(w.session.get(Level, w.l06.id).unison_host_id) == host["entity_id"]
+    assert w.session.get(NumberingGroup, w.group.id).counter_cable == 1
+    assert w.session.get(NumberingGroup, w.group07.id).counter_cable == 1
+
+    data = export_xlsx.load(w.session, None, w.project.id)
+    # Level, ID, From, Fed From, Cable, To, Qty, Status
+    rows = [r[:8] for r in data.rows["Connections"]]
+    assert rows == [
+        ["06", "C-01", "PI1002 S1 - Corridor", None, "U", "Level 07 P-NSPS-D", None, "Unsurveyed"],
+        ["07", "C-01", "P-NSPS-D", None, "U", "Stations & Sensors", None, "Unsurveyed"],
+    ]  # fmt: skip

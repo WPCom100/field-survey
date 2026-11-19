@@ -50,14 +50,17 @@ const open = async (store: Store) => store.list<ProposalRow>('proposal', { where
 
 describe('RULES over a store', () => {
   it('writes the drafts and findings once; a second run writes nothing', async () => {
-    const { store, engine } = await project();
+    const { store, engine, ids } = await project();
     const r1 = await engine.run();
     expect(r1.problems).toBe(0);
     expect(r1.ops).toBeGreaterThan(0);
     const rows = await open(store);
-    // library drafts for the panel (0-10V, P) and the rack (120V) from their types (R2g), the
-    // Unison pair of 06 (06M has no NSPS or rack to host one), the Neuron ID item
-    expect(rows.map((p) => `${p.rule_id}:${p.discriminator ?? ''}`).sort()).toEqual(['R2g:0-10V', 'R2g:P', 'R2g:120V', 'R2e:U', 'R3c:'].sort());
+    // library drafts for the panel (0-10V, P) and the rack (120V) from their types (R2g) and the
+    // Neuron ID item; no Unison yet: 06M's station and sensor have no host (no riser landing, no
+    // answer), so the level is asked once (T208)
+    expect(rows.map((p) => `${p.rule_id}:${p.discriminator ?? ''}`).sort()).toEqual(['R2g:0-10V', 'R2g:P', 'R2g:120V', 'R3c:'].sort());
+    const asked = await store.list<FindingRow>('finding', { where: `project_id = ? AND lint_id = 'lint.unison_host' AND state = 'open'`, params: [PROJECT] });
+    expect(asked.map((f) => [f.level_id, f.message])).toEqual([[ids.l06m, 'Level 06M: no Unison host for its stations and sensors: pick the device their Unison lands on']]);
     expect((await engine.run()).ops).toBe(0);
   });
 
@@ -296,5 +299,67 @@ describe('quick actions E6 / E7 / E9 / Not found on site', () => {
     expect(r.ops.every((o) => o.reason === 'Quick action not_found: Not found on site' && o.change_type === 'Field survey')).toBe(true);
     await runQuickAction(editor, ids.station, { kind: 'not_found' });
     expect((await store.get<Row>('device', ids.station))!.notes).toBe('Empty box on wall.; Not Installed.');
+  });
+});
+
+describe('R2e over a store (T208, D314)', () => {
+  const CTX: EditContext = { change_type: 'Master edit', reason: 'T208' };
+
+  it('a level\'s answer is one op; its station and sensor get their drafts, the host its generic row; Accept makes one single-row cable; the old per-level draft is superseded', async () => {
+    const { store, editor, engine, ids } = await project();
+    // a draft the engine before T208 raised for the level's bus pair: its subject was the level
+    const old = await editor.create('proposal', { project_id: PROJECT, rule_id: 'R2e', subject: { entity_kind: 'level', entity_id: ids.l06, level_id: ids.l06 }, discriminator: 'U', kind: 'cable', payload: {}, inputs_hash: 'x', state: 'proposed' }, CTX);
+    await engine.run();
+    expect(await store.get<ProposalRow>('proposal', old.id)).toMatchObject({ state: 'superseded' });
+    // the answer: 06M's stations and sensors run to 06's rack
+    const answer = await editor.setField('level', ids.l06m, 'unison_host_id', ids.rack, CTX);
+    expect(answer).toMatchObject({ entity_kind: 'level', field: 'unison_host_id', now: ids.rack });
+    await engine.run();
+    const unison = (await open(store)).filter((p) => p.rule_id === 'R2e');
+    expect(unison.map((p) => `${p.discriminator}:${p.subject?.entity_id}`).sort()).toEqual([`U:${ids.station}`, `U:${ids.sensor}`, `bus:${ids.rack}`].sort());
+    expect(await store.list<FindingRow>('finding', { where: `project_id = ? AND lint_id = 'lint.unison_host' AND state = 'open'`, params: [PROJECT] })).toEqual([]);
+    // Accept on the station's card: one cable, the station's end its row, the rack's end the far end
+    const own = unison.find((p) => p.subject?.entity_id === ids.station)!;
+    const res = await engine.decide(own.id, { kind: 'accept' });
+    expect(res.recordIds).toHaveLength(3);
+    expect(await store.get<Row>('cable', res.recordIds[0]!)).toMatchObject({ cable: 'U', qty: null, single_row: true, origin: 'library', end_a_id: res.recordIds[1], end_b_id: res.recordIds[2] });
+    expect(await store.get<Row>('cable_end', res.recordIds[1]!)).toMatchObject({ side: 'A', device_id: ids.station, level_id: ids.l06m, from_text: 'PI1002 S1 - Corridor XX06M-C006', to_text: 'Level 06 Equipment rack', status: null });
+    expect(await store.get<Row>('cable_end', res.recordIds[2]!)).toMatchObject({ side: 'B', endpoint_kind: 'device', device_id: ids.rack, level_id: ids.l06, from_text: 'Equipment rack', status: null });
+    // the generic row, accepted on the rack's card
+    const generic = await engine.decide(unison.find((p) => p.discriminator === 'bus')!.id, { kind: 'accept' });
+    expect(await store.get<Row>('cable_end', generic.recordIds[1]!)).toMatchObject({ side: 'A', device_id: ids.rack, from_text: 'Equipment rack', to_text: 'Stations & Sensors' });
+    expect(await store.get<Row>('cable_end', generic.recordIds[2]!)).toMatchObject({ side: 'B', endpoint_kind: 'placeholder', placeholder_id: ids.bus, level_id: null, from_text: 'Stations & Sensors' });
+    await engine.run();
+    expect((await open(store)).filter((p) => p.rule_id === 'R2e').map((p) => [p.subject?.entity_id, p.discriminator])).toEqual([[ids.sensor, 'U']]);
+    // unpulled at the station: its own Run item, named by the row's To
+    await editor.setField('cable_end', res.recordIds[1]!, 'status', 'Not installed', { change_type: 'Field survey', reason: 'survey' });
+    await engine.run();
+    expect((await open(store)).filter((p) => p.rule_id === 'R3a').map((p) => [p.payload?.device_id, p.payload?.item])).toEqual([[ids.station, 'Run Unison to Level 06 Equipment rack']]);
+    expect((await engine.run()).ops).toBe(0);
+  });
+
+  it('with no answer the host is the device placed from the riser\'s host draft (source_ref.unison, T211)', async () => {
+    const { store, editor, engine, ids } = await project();
+    const draft = uuidv7();
+    await editor.create('draft_device', {
+      id: draft, project_id: PROJECT, level_id: ids.l06, model: 'Equipment rack', category: 'Equipment Rack', role: 'equipment_rack', qty: 1, state: 'accepted',
+      source_ref: { kind: 'riser_symbol', page: 1, unison: [{ level_code: '06M', level_id: ids.l06m, chips: 2, lines: [] }, { level_code: '14', level_id: null }] },
+    }, CTX);
+    const snap = await engine.loadSnapshot();
+    expect(snap.unisonLandings).toEqual([
+      { draft_id: draft, level_id: ids.l06m, level_code: '06M', host: { level_id: ids.l06, name: null, category: 'Equipment Rack', qty: 1, role: 'equipment_rack', state: 'accepted' } },
+      { draft_id: draft, level_id: null, level_code: '14', host: { level_id: ids.l06, name: null, category: 'Equipment Rack', qty: 1, role: 'equipment_rack', state: 'accepted' } },
+    ]);
+    // the seeded rack is the only rack on the draft's level: plainly the same device (D30)
+    await engine.run();
+    const unison = (await open(store)).filter((p) => p.rule_id === 'R2e');
+    expect(unison.map((p) => p.discriminator).sort()).toEqual(['U', 'U', 'bus']);
+    expect(unison.filter((p) => p.discriminator === 'U').every((p) => (p.payload!.ends as Row[])[1]!.device_id === ids.rack)).toBe(true);
+    // a rack placed from the draft itself wins over the look-alike
+    const placed = await editor.create('device', { level_id: ids.l06, display_id: '06-02', category: 'Equipment rack', device: 'Equipment rack', baseline_ref_id: draft }, CTX);
+    await engine.run();
+    const now = (await open(store)).filter((p) => p.rule_id === 'R2e');
+    expect(now.filter((p) => p.discriminator === 'U').every((p) => (p.payload!.ends as Row[])[1]!.device_id === placed.id)).toBe(true);
+    expect(now.find((p) => p.discriminator === 'bus')!.subject?.entity_id).toBe(placed.id);
   });
 });

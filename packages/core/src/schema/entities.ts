@@ -168,6 +168,8 @@ export const ENTITIES = {
       baseline_locked_at: t(),
       baseline_locked_by_id: t(),
       display_sheet_id: t(),
+      // The device this level's stations and sensors run their Unison to, as a person picked it; null = the riser's landing (T208, D314).
+      unison_host_id: t(),
     },
     [['project_id']],
   ),

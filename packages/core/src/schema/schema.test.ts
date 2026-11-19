@@ -157,3 +157,20 @@ describe('0021 cable.fed_from (T205)', () => {
     db.close();
   });
 });
+
+describe('0022 level.unison_host_id (T208)', () => {
+  it('adds the column to a version-21 database, its levels keeping null', async () => {
+    const db = new BetterSqliteDriver();
+    await db.exec(
+      `CREATE TABLE schema_migration (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`,
+    );
+    for (const m of MIGRATIONS.filter((m) => m.version <= 21)) {
+      for (const st of m.statements) await db.exec(st);
+      await db.exec(`INSERT INTO schema_migration VALUES (?, ?, '2026-11-18')`, [m.version, m.name]);
+    }
+    await db.exec(`INSERT INTO level (id, project_id, level, numbering_group_id) VALUES ('l1', 'p1', 'B1', 'g1')`);
+    expect(await migrate(db)).toBe(SCHEMA_VERSION);
+    expect(await db.query('SELECT id, level, unison_host_id FROM level')).toEqual([{ id: 'l1', level: 'B1', unison_host_id: null }]);
+    db.close();
+  });
+});

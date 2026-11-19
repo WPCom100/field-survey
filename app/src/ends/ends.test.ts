@@ -8,7 +8,7 @@ import { DEMO_LEVEL_07_ID, DEMO_LEVEL_ID, ensureDemoCardExtras, ensureDemoJumpEx
 import { setRuleParam } from '@field-survey/rules';
 
 import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndStatus, setEndText, setPanicSource } from './actions';
-import { CONNECTION_PHRASES, loadCableEnds, riserCheck } from './model';
+import { CONNECTION_PHRASES, connectionCodeChoices, loadCableEnds, riserCheck } from './model';
 
 const ME = uuidv7();
 
@@ -162,8 +162,9 @@ describe('changing a connection’s code (T204, D300 (4))', () => {
   it('a feed changes among the feeds: the texts its old code wrote follow, a typed one stays, the source placeholder moves', async () => {
     const { store, editor, rack, p120, cable, a, ends, placeholder } = await withFeed();
     // the chips: the single-row codes only, so one Connections row stays one
-    expect((await loadCableEnds(store, a))!.codeChoices).toEqual(['P', '0-10V', '120V', '277V', '208V']);
-    await expect(setConnectionCode(editor, cable, 'X')).rejects.toThrow(/can be one of: P · 0-10V · 120V · 277V · 208V/);
+    // (Unison among them since T208: a station's own run and a host's generic row are one row each)
+    expect((await loadCableEnds(store, a))!.codeChoices).toEqual(['U', 'P', '0-10V', '120V', '277V', '208V']);
+    await expect(setConnectionCode(editor, cable, 'X')).rejects.toThrow(/can be one of: U · P · 0-10V · 120V · 277V · 208V/);
     const ops = await setConnectionCode(editor, cable, '277V');
     expect(ops[0]).toMatchObject({ change_type: 'Correction', reason: 'Cable code 120V → 277V' });
     const p277 = await placeholder('277v Power');
@@ -193,7 +194,10 @@ describe('changing a connection’s code (T204, D300 (4))', () => {
     await editor.create('cable', { id: cable, project_id: project, cable: 'X', qty: 1, single_row: false, origin: 'riser', end_a_id: a, end_b_id: b }, CTX);
     await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: panel, level_id: level, from_text: 'CT06LCPA', to_text: 'DMX to 06M-02' }, CTX);
     await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'device', device_id: ufmp, level_id: level, from_text: 'UFMP4', to_text: 'DMX to CT06LCPA' }, CTX);
-    expect((await loadCableEnds(store, a))!.codeChoices).toEqual(['X', 'N', 'NG', 'U', 'F', 'UV', 'D']);
+    expect((await loadCableEnds(store, a))!.codeChoices).toEqual(['X', 'N', 'NG', 'F', 'UV', 'D']);
+    // a two-row U pair stored before T208 (the master's bus rows, D302) still lists its own code
+    expect(connectionCodeChoices(['X', 'N', 'U', 'P'], false, 'U')).toEqual(['X', 'N', 'U']);
+    expect(connectionCodeChoices(['X', 'N', 'U', 'P'], true)).toEqual(['U', 'P']);
     await setConnectionCode(editor, cable, 'N');
     const texts = async () => (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cable], orderBy: 'side' })).map((e) => [e.from_text, e.to_text]);
     expect(await texts()).toEqual([

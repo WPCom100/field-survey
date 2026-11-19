@@ -5,7 +5,7 @@
  */
 
 import { defaultDeviceText, displayNumber, isNew, reviewFields, type Role, type StoredOp, type Store } from '@field-survey/core';
-import { DEFAULT_PARAMS, cableTitle, deviceFromText, editableKeys, fillLibraryCable, loadRuleParams, parseLibraryAccessories, type DeviceCables, type LibraryCable, type RuleParams } from '@field-survey/rules';
+import { DEFAULT_PARAMS, cableTitle, deviceFromText, editableKeys, fillLibraryCable, isUnisonFarEnd, loadRuleParams, parseLibraryAccessories, type DeviceCables, type LibraryCable, type RuleParams } from '@field-survey/rules';
 
 import { loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import { cablesFor, codesOfDevice, deviceAddressNeeds, loadDeviceTypes, roleOfDevice, typeOf } from '../library/neuron';
@@ -613,6 +613,9 @@ export async function loadDeviceCard(store: Store, deviceId: string): Promise<De
     const cable = cables.get(String(e.cable_id));
     if (!cable) continue;
     const other = others.get(String(e.cable_id) + '|' + (e.side === 'A' ? 'B' : 'A')) ?? null;
+    // the host's end of a station's or sensor's own Unison run is that device's connection, listed
+    // there; the host's card shows its one generic row (T208, D314 (2))
+    if (isUnisonFarEnd(cable, e, other)) continue;
     const far = other && str(other.device_id) ? (farDevices.get(String(other.device_id)) ?? null) : null;
     const farLabel = far ? displayNumber('device', far, farCodes.get(String(far.level_id)) ?? null) : null;
     const farDraft = waitsForDraft(other) ? (draftLabels.get(String(other!.draft_device_id)) ?? null) : null;

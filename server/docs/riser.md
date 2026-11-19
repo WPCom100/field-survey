@@ -116,8 +116,10 @@ Foundry panels' `TO LOAD`, `LOAD CKTS` (`is_load_label`) — is the panel's 120V
 fixtures (T132, D221): guessed `120V` at 0.5 with `reason: load`, the model's guess never
 replacing it, on both sheets; sheet 001 has 25 of them.
 
-**Unison landings (T211, D313; D301).** Where each level's Unison chain lands — the input T208's
-one-connection-per-station-and-sensor reads. On a text sheet every `U` chip's line is followed
+**Unison landings (T211, D313; D301).** Where each level's Unison chain lands — what R2e reads as
+the level's Unison host once the host draft is placed (T208, D314: one connection per station and
+sensor To that device; a person's pick on the level overrides it, and a level with no landing is
+asked). On a text sheet every `U` chip's line is followed
 like a run's (`trace_runs` → `_landings`, the same walk through the ink): a chip whose trace
 reaches exactly one NSPS or equipment rack (`HOST_ROLES`, R2e's hosts; the rack's P-ACP is inside
 its outline), with no ring of another code on the way, lands its band's chain on that host — on
@@ -276,7 +278,9 @@ on either level it shows accepted on both. Change… on the To keeps `to_level_i
 group). **+ Draft cable** with the same code and two ends as an open draft (either way round; a
 draft device that has become a device counts as that device) offers "Open that draft" first, with
 "Add anyway" beside it. Each level's **Unison landing** is listed read-only under the Cables tab of
-the chain's level and the host's (`landingsOn`), its riser crop on a tap; nothing to accept.
+the chain's level and the host's (`landingsOn`), its riser crop on a tap; nothing to accept. Above
+them the level's **Unison host** row (`unisonHostRows`, T208): the landing's device or a person's
+pick, with Pick host… / Change… (`setUnisonHost`, one op on `level.unison_host_id`).
 - Trunk lines on a text sheet are traced (T107); on sheet 002 (outlined, no text layer) the
   model still reads them, and a run whose bubble has no vector ink (CT02LCPB) goes to the model
   with the trace's hint.

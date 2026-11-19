@@ -9,7 +9,8 @@
  *
  * 1. the replay is clean and the snapshot has the master's counts (T27's DoD);
  * 2. over the master as imported the engine proposes exactly the **known differences** below
- *    and nothing else, raises no finding, and its only writes are R3c's upkeep of the seven
+ *    and nothing else, raises no finding but the seven levels asked for their Unison host
+ *    (`UNISON_ASKED`, T208), and its only writes are R3c's upkeep of the seven
  *    Neuron ID items (D175 (4); their floor's all / some wording, T169); a second run writes nothing;
  * 3. with the master's copied ends unsurveyed (D171) the differences marked `copied` go away;
  * 4. R3c: with the master's Neuron ID items removed the engine proposes one per floor (T169, D258:
@@ -31,7 +32,13 @@
  *    must come from the library — `fixtures/davinci-library-types.json`, the DaVinci sample as
  *    the import plans it (`server/tests/dump_davinci_types.py`), with the master's devices of
  *    those types and their accessory rows. The master rows the library **no longer produces** are
- *    listed in `LIBRARY_NO_LONGER_PRODUCES` with why, never tuned away.
+ *    listed in `LIBRARY_NO_LONGER_PRODUCES` with why, never tuned away;
+ * 9. T208 (D300 (8), D314): Unison is one connection per station and sensor. The master holds
+ *    seven bus pairs (14 rows) and no station row, and nothing reads a stored pair (D302), so as
+ *    imported every level with stations is asked for its host and no Unison is drafted; with each
+ *    level's host set as the master's own pair names it, the engine drafts one single-row `U` per
+ *    station and sensor — `UNISON_BY_LEVEL`, 169 on B2–06 — and no generic row (each host
+ *    holds its stored pair).
  *
  * Every difference between the engine's output and the master's rows is listed in this file
  * with the master row it stands against; the test checks that those rows exist as cited, so the
@@ -40,7 +47,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Editor, LIBRARY_STREAM, Store, type EditContext, type Op } from '@field-survey/core';
+import { Editor, LIBRARY_STREAM, Store, defaultDeviceText, type EditContext, type Op } from '@field-survey/core';
 import { BetterSqliteDriver } from '@field-survey/core/node';
 import { describe, expect, it } from 'vitest';
 
@@ -482,8 +489,31 @@ const FAR_END_FINDINGS: readonly string[] = [
   '(unnumbered) NEW: DMX cable, the far end "UFMP4 #1, #2" names no device or placeholder',
 ];
 
-/** Open findings the rules raised (the import's `import.*` ones set aside, and checked to be the four known; the twelve far ends checked and set aside too). */
-async function ruleFindings(m: Master, labels?: Labels) {
+/**
+ * T208 (D314): the levels asked for their Unison host over the master as imported — every level
+ * with a station or a sensor. The master was never run through the riser import, so no landing
+ * names a host, and its stored bus pairs are not read as one (D302). 06M has no station.
+ */
+const UNISON_ASKED: readonly string[] = ['01', '02', '03', '04', '06', 'B1', 'B2'];
+
+/**
+ * T208: each level's Unison host as the master's own bus pair names it (its `C-nn` rows cited),
+ * and the stations and sensors on that level: one `U` draft each, To the host as its Device column
+ * names it (`P-NSPS-D-KIT`, `Equipment Rack 18U`; the level first from another floor), 169 where the master has 14 bus
+ * rows. B1 lands on B2's NSPS and 06 on 06M's rack, as the riser draws them (T211).
+ */
+const UNISON_BY_LEVEL: readonly { level: string; host: string; pair: readonly [string, string]; devices: number; to: string }[] = [
+  { level: 'B2', host: 'B2-03', pair: ['B2/C-07', 'B2/C-08'], devices: 2, to: 'P-NSPS-D-KIT' },
+  { level: 'B1', host: 'B2-03', pair: ['B1/C-05', 'B2/C-06'], devices: 37, to: 'Level B2 P-NSPS-D-KIT' },
+  { level: '01', host: '01-05', pair: ['01/C-17', '01/C-22'], devices: 23, to: 'Equipment Rack 18U' },
+  { level: '02', host: '02-03', pair: ['02/C-09', '02/C-13'], devices: 39, to: 'P-NSPS-D-KIT' },
+  { level: '03', host: '03-05', pair: ['03/C-12', '03/C-16'], devices: 29, to: 'P-NSPS-D-KIT' },
+  { level: '04', host: '04-05', pair: ['04/C-09', '04/C-13'], devices: 25, to: 'P-NSPS-D-KIT' },
+  { level: '06', host: '06M-01', pair: ['06/C-10', '06M/C-15'], devices: 14, to: 'Level 06M Equipment Rack 18U' },
+];
+
+/** Open findings the rules raised (the import's `import.*` ones set aside, and checked to be the four known; the twelve far ends and the levels asked for their Unison host — `asked`, T208 — checked and set aside too). */
+async function ruleFindings(m: Master, labels?: Labels, asked: readonly string[] = UNISON_ASKED) {
   const all = await m.engine.openFindings();
   expect(all.filter((f) => f.lint_id.startsWith('import.')).map((f) => f.message).sort()).toEqual(IMPORT_FINDINGS);
   const far = all.filter((f) => f.lint_id === 'lint.far_end');
@@ -492,7 +522,12 @@ async function ruleFindings(m: Master, labels?: Labels) {
   // T146 / T169: the address item lints stand on every floor that needs an item the master never had (06M's Neuron item among them)
   const address = all.filter((f) => ADDRESS_LINTS.includes(f.lint_id));
   expect(address.map((f) => `${f.lint_id} ${f.message}`).sort()).toEqual(expectedAddressFindings(await m.engine.loadSnapshot()).sort());
-  return all.filter((f) => !f.lint_id.startsWith('import.') && f.lint_id !== 'lint.far_end' && !ADDRESS_LINTS.includes(f.lint_id));
+  // T208: a level with stations and no Unison host is asked once
+  const codes = new Map((await m.engine.loadSnapshot()).levels.map((l) => [l.id, l.level]));
+  const hosts = all.filter((f) => f.lint_id === 'lint.unison_host');
+  expect(hosts.map((f) => codes.get(f.subject!.entity_id)).sort()).toEqual([...asked].sort());
+  for (const f of hosts) expect(f.message).toBe(`Level ${codes.get(f.subject!.entity_id)}: no Unison host for its stations and sensors: pick the device their Unison lands on`);
+  return all.filter((f) => !f.lint_id.startsWith('import.') && f.lint_id !== 'lint.far_end' && f.lint_id !== 'lint.unison_host' && !ADDRESS_LINTS.includes(f.lint_id));
 }
 
 const ADDRESS_LINTS = ['lint.neuron_item', 'lint.ip_item', 'lint.dmx_item'];
@@ -586,7 +621,9 @@ describe.skipIf(missing)(`TP-8 rule golden tests over the seeded master${missing
     const r1 = await m.engine.run();
     expect(r1.problems).toBe(0);
     const snap0 = await m.engine.loadSnapshot();
-    expect(r1.findings).toBe(FAR_END_FINDINGS.length + expectedAddressFindings(snap0).length);
+    expect(r1.findings).toBe(FAR_END_FINDINGS.length + expectedAddressFindings(snap0).length + UNISON_ASKED.length);
+    // T208: no Unison is drafted over the master as imported — no host is known, and its bus pairs stay as stored (D302)
+    expect((await openProposals(m)).filter((p) => p.rule_id === 'R2e')).toEqual([]);
     const all = await openProposals(m);
     // T146 / T169: the address items the master never had, one per floor and kind — the IP / DMX ones (06M needs no Neuron item)
     checkAddressDrafts(snap0, all.filter((p) => p.rule_id === 'R3c'));
@@ -643,7 +680,8 @@ describe.skipIf(missing)(`TP-8 rule golden tests over the seeded master${missing
     const got = out.proposals.filter((p) => p.rule_id !== 'R3c').map((p) => labels.keyOf(p));
     expect(sorted(got)).toEqual(sorted([...KNOWN_DIFFERENCES.filter((d) => !d.copied).map(key), ...KNOWN_KITS.map(kitKey)]));
     checkAddressDrafts(snap, out.proposals.filter((p) => p.rule_id === 'R3c'));
-    expect(out.findings.filter((f) => f.lint_id !== 'lint.far_end' && !ADDRESS_LINTS.includes(f.lint_id))).toEqual([]);
+    expect(out.findings.filter((f) => f.lint_id !== 'lint.far_end' && f.lint_id !== 'lint.unison_host' && !ADDRESS_LINTS.includes(f.lint_id))).toEqual([]);
+    expect(out.findings.filter((f) => f.lint_id === 'lint.unison_host')).toHaveLength(UNISON_ASKED.length);
     expect(out.findings.filter((f) => f.lint_id === 'lint.far_end')).toHaveLength(FAR_END_FINDINGS.length);
   });
 
@@ -767,7 +805,7 @@ describe.skipIf(missing)(`TP-8 rule golden tests over the seeded master${missing
     expect((await ruleFindings(m)).map((f) => [f.lint_id, labels.deviceById.get(f.subject!.entity_id), f.message]).sort()).toEqual(
       panels.map((p) => ['Acc', p.device, `ERP-FT-LVD: found ${p.found} of ${p.expected}`]).sort(),
     );
-    expect(r1.findings).toBe(3 + FAR_END_FINDINGS.length + expectedAddressFindings(await m.engine.loadSnapshot()).length);
+    expect(r1.findings).toBe(3 + FAR_END_FINDINGS.length + expectedAddressFindings(await m.engine.loadSnapshot()).length + UNISON_ASKED.length);
     // before the survey found them: the Land items gone and the 0-10V ends not yet Issue → E5 proposes both
     await m.editor.group(CTX, async (g) => {
       for (const p of panels) {
@@ -894,6 +932,58 @@ describe.skipIf(missing)(`TP-8 rule golden tests over the seeded master${missing
       expect((p.payload!.cable as Row).qty, s.device).toBe(24 * s.expected);
       expect(p.payload!.why, s.device).toBe(`${s.device} carries ERP-FT-LVD (library: 0-10V → Fixtures).`);
     }
+  });
+
+  it('T208: with each level\'s Unison host set as the master\'s bus pair names it, every station and sensor gets its own U draft — 169 where the master has 14 bus rows — and the stored pairs stand', async () => {
+    const m = await openMaster();
+    const snap = await m.engine.loadSnapshot();
+    const labels = new Labels(snap);
+    const busRows = snap.cableEnds.filter((e) => e.display_id && snap.cables.find((c) => c.id === e.cable_id)?.cable === 'U').map((e) => labels.endById.get(e.id)!);
+    // the master's Unison: seven pairs, fourteen rows, each naming one level's stations and its host
+    expect(sorted(busRows)).toEqual(sorted(UNISON_BY_LEVEL.flatMap((u) => [...u.pair])));
+    for (const u of UNISON_BY_LEVEL) {
+      const [a, b] = u.pair.map((l) => labels.end(l)) as [CableEndRow, CableEndRow];
+      expect(a.cable_id, u.level).toBe(b.cable_id);
+      expect([a, b].map((e) => labels.deviceById.get(e.device_id ?? '')).filter(Boolean), u.level).toEqual([u.host]);
+    }
+    const bus = [...new Set(UNISON_BY_LEVEL.map((u) => snap.cableEnds.find((e) => e.id === labels.end(u.pair[0]).id || e.id === labels.end(u.pair[1]).id)!.cable_id))];
+    expect(bus).toHaveLength(7);
+    await m.editor.group(CTX, async (g) => {
+      for (const u of UNISON_BY_LEVEL) await g.setField('level', labels.levelId(u.level), 'unison_host_id', labels.deviceByLabel.get(u.host)!);
+    });
+    const r1 = await m.engine.run();
+    expect(r1.problems).toBe(0);
+    const drafts = (await openProposals(m)).filter((p) => p.rule_id === 'R2e');
+    expect(drafts).toHaveLength(169);
+    const stations = new Map(snap.devices.filter((d) => !d.deleted_at).map((d) => [d.id, d]));
+    for (const u of UNISON_BY_LEVEL) {
+      const levelId = labels.levelId(u.level);
+      const mine = drafts.filter((p) => p.subject?.level_id === levelId);
+      const expected = snap.devices.filter((d) => !d.deleted_at && d.level_id === levelId && (d.category === 'Station' || d.category === 'Sensor'));
+      expect(expected, u.level).toHaveLength(u.devices);
+      expect(sorted(mine.map((p) => p.subject!.entity_id)), u.level).toEqual(sorted(expected.map((d) => d.id)));
+      for (const p of mine) {
+        const d = stations.get(p.subject!.entity_id)!;
+        const [own, far] = p.payload!.ends as Record<string, unknown>[];
+        expect(p, d.display_id!).toMatchObject({ kind: 'cable', discriminator: 'U', subject: { entity_kind: 'device' } });
+        expect(p.payload!.cable, d.display_id!).toEqual({ cable: 'U', qty: null, origin: 'library', single_row: true, endpoint_confirmed: true });
+        // From: model, tag and room (D314 (3)) — the Punch List's Device form of that device
+        expect(own, d.display_id!).toMatchObject({ side: 'A', device_id: d.id, level_id: levelId, from_text: defaultDeviceText(d), to_text: u.to });
+        expect(own, d.display_id!).not.toHaveProperty('status');
+        expect(far, d.display_id!).toMatchObject({ side: 'B', endpoint_kind: 'device', device_id: labels.deviceByLabel.get(u.host) });
+      }
+    }
+    // a station reads "PI1002 S1 - <room>", a sensor numbered like a panel (the UHCI-WM, 04-07) without a tag
+    const text = (id: string) => (drafts.find((p) => p.subject?.entity_id === labels.deviceByLabel.get(id))!.payload!.ends as Record<string, unknown>[])[0]!.from_text;
+    expect([text('B2-S1'), text('B2-D1'), text('04-07')]).toEqual(['PI1002 S1 - Elevator Lobby B XXB2-C003, east', 'P-DOC-C-LR D1 - Elevator Lobby B XXB2-C003', 'UHCI-WM - Conf XX04-3108A/B']);
+    // nothing else moves: the same differences, no generic row (each host holds its stored pair), nobody asked
+    const rest = (await openProposals(m)).filter((p) => p.rule_id !== 'R3c' && p.rule_id !== 'R2e').map((p) => labels.keyOf(p));
+    expect(sorted(rest)).toEqual(sorted([...KNOWN_DIFFERENCES.map(key), ...KNOWN_KITS.map(kitKey)]));
+    expect(await ruleFindings(m, labels, [])).toEqual([]);
+    const after = await m.engine.loadSnapshot();
+    expect(after.cables.filter((c) => bus.includes(c.id) && !c.deleted_at)).toHaveLength(7);
+    expect(after.cableEnds.filter((e) => e.display_id)).toHaveLength(107); // a draft is no row until accepted
+    expect((await m.engine.run()).ops).toBe(0);
   });
 
   it('R4b on unpulled runs (T103, D213): accepted Run items get a kit at each device end — the master\'s kits, plus the far ends and the network / fiber runs', async () => {

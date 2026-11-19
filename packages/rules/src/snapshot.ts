@@ -6,7 +6,7 @@
  * touches a database.
  */
 
-import type { ConnectionStatus, DeviceStatus, Owner, PartStatus, PunchType, TrackingStatus } from '@field-survey/core';
+import type { ConnectionStatus, DeviceStatus, Owner, PartStatus, PunchType, Role, TrackingStatus } from '@field-survey/core';
 
 import { RuleParams, type RuleParamRow } from './params';
 
@@ -34,6 +34,8 @@ export interface LevelRow extends Deletable {
   updated: string | null;
   state: 'setup' | 'baseline_locked';
   baseline_locked_at: string | null;
+  /** The device this level's Unison runs to, as a person picked it; null (or absent) = the riser's landing (T208, D314). */
+  unison_host_id?: string | null;
 }
 
 export interface NumberingGroupRow {
@@ -62,6 +64,8 @@ export interface DeviceRow extends Deletable {
   found_on_site: boolean | null;
   panel_name: string | null;
   library_type_id: string | null;
+  /** The setup draft the device was placed from (T46); absent in hand-built snapshots. */
+  baseline_ref_id?: string | null;
 }
 
 export interface AccessoryRow extends Deletable {
@@ -216,6 +220,20 @@ export interface DraftRow extends Deletable {
   state: string;
 }
 
+/**
+ * Where the riser lands a level's Unison chain (T211, D313): one entry of a host draft's
+ * `source_ref.unison`, with what `deviceOfDraft` needs of that draft to find the device it has
+ * become. R2e reads it for the level's Unison host (T208, D314).
+ */
+export interface UnisonLandingRow {
+  /** The host's `draft_device`. */
+  draft_id: string;
+  /** The level whose stations and sensors land there: its id as the import resolved it, and its code. */
+  level_id: string | null;
+  level_code: string | null;
+  host: { level_id: string | null; name: string | null; category: string | null; qty: number | null; role: Role | null; state: string };
+}
+
 /** A ruling (T37, `rulings.ts`): filter and action are JSON the ruling module parses. */
 export interface RulingRow extends Deletable {
   id: string;
@@ -295,6 +313,8 @@ export interface Snapshot {
   sheets: SheetRow[];
   photos: PhotoRow[];
   drafts: DraftRow[];
+  /** The riser's Unison landings (T211), every state of host draft; absent = none. */
+  unisonLandings?: UnisonLandingRow[];
   /** Rulings (T37); the standing ones propose on new matches. */
   rulings: RulingRow[];
   /** The project's `rule_param` rows (T102); absent or empty = the built-in defaults. */

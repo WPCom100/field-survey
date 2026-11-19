@@ -147,6 +147,10 @@ describe('device-type library editor (T48, one library: T197)', () => {
     expect(rulesForType('relay_panel', [])).toEqual([]);
     expect(rulesForType('relay_panel', [blankCable('P')])).toEqual(['R2g']);
     expect(rulesForType('other', [])).toEqual([]);
+    // T208: a station or sensor takes a Unison run of its own, and so does any type that requires a U
+    expect(rulesForType('station', [])).toEqual(['R2e']);
+    expect(rulesForType('sensor', [blankCable('UV')])).toEqual(['R2e', 'R2g']);
+    expect(rulesForType('relay_panel', [blankCable('U')])).toEqual(['R2e']);
     await expect(updateType(lib, store, id, { defaultCables: [{ ...blankCable('Z') }] })).rejects.toThrow(/not a cable code/);
     await expect(updateType(lib, store, id, { optionalAccessories: [{ model: ' ', expected_qty: 1 }] })).rejects.toThrow(/needs a model/);
     await expect(updateType(lib, store, id, { model: '' })).rejects.toThrow(/needs a model/);

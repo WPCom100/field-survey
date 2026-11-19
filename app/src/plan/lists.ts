@@ -20,7 +20,7 @@
  */
 
 import { defaultDeviceText, displayNumber, isNew, punchDeviceText, type Store } from '@field-survey/core';
-import { cableCodes, loadRuleParams } from '@field-survey/rules';
+import { cableCodes, isUnisonFarEnd, loadRuleParams } from '@field-survey/rules';
 
 import { loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import type { PlanDevice } from './data';
@@ -149,7 +149,7 @@ export async function loadLevelLists(
   const endsOf = new Map<string, Row[]>();
   if (cableIds.length) {
     const marks = cableIds.map(() => '?').join(',');
-    for (const c of await store.db.query<Row>(`SELECT id, cable, deleted_at FROM cable WHERE id IN (${marks})`, cableIds)) {
+    for (const c of await store.db.query<Row>(`SELECT id, cable, single_row, deleted_at FROM cable WHERE id IN (${marks})`, cableIds)) {
       cables.set(String(c.id), c);
     }
     for (const e of await store.db.query<Row>(
@@ -169,8 +169,10 @@ export async function loadLevelLists(
     (endsOf.get(String(e.cable_id)) ?? [])
       .filter((o) => String(o.id) !== String(e.id) && o.side !== e.side)
       .sort((a, b) => Number(!!a.deleted_at) - Number(!!b.deleted_at))[0];
-  // a deleted cable takes its ends with it (T138): shown only where deleted rows are
-  const connections = ends.filter((e) => includeDeleted || !cables.get(String(e.cable_id))?.deleted_at).map((e): ListRow => {
+  // a deleted cable takes its ends with it (T138): shown only where deleted rows are. The host's end
+  // of a station's or sensor's own Unison run is no row here: the run is listed at the station (T208).
+  const listed = ends.filter((e) => (includeDeleted || !cables.get(String(e.cable_id))?.deleted_at) && !isUnisonFarEnd(cables.get(String(e.cable_id)), e, farEnd(e)));
+  const connections = listed.map((e): ListRow => {
     const id = String(e.id);
     const cable = cables.get(String(e.cable_id));
     const { deviceLabel: _deviceLabel, ...inherited } = inherit(str(e.device_id));

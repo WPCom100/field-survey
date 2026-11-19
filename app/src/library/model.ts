@@ -12,7 +12,7 @@
  */
 
 import { DEVICE_CATEGORIES, LIBRARY_STREAM, OpError, ROLE, ROLE_LABEL, canonicalCategory, isLibraryStream, isRole, roleOf, roleOfCategory, type EditContext, type Editor, type Role, type Store } from '@field-survey/core';
-import { CABLE_CODES, RuleParams, addressNeeds, cableCodes, loadRuleParamRows, parseLibraryAccessories, parseLibraryCables, type AddressNeeds, type LibraryAccessory, type LibraryCable } from '@field-survey/rules';
+import { BUS_ROLES, CABLE_CODES, RuleParams, UNISON_CODE, UNISON_HOST_ROLES, addressNeeds, cableCodes, loadRuleParamRows, parseLibraryAccessories, parseLibraryCables, type AddressNeeds, type LibraryAccessory, type LibraryCable } from '@field-survey/rules';
 
 import { offersPartChips } from '../suggestions/model';
 
@@ -142,13 +142,15 @@ export function parseAliases(text: string): string[] {
 }
 
 /**
- * The rules a type's devices are read by: R2e by role (the level's Unison host, T112), R2g once
- * it has default cables. No rule gives a cable by role any more (T199, D289, D290).
+ * The rules a type's devices are read by: R2e by role — a Unison host (an NSPS, a rack), or a
+ * station / sensor, which takes a Unison run of its own to its level's host (T208, D314) — and
+ * for any type that requires a `U`; R2g once it has default cables other than Unison. No other
+ * cable comes by role (T199, D289, D290).
  */
 export function rulesForType(role: Role, defaultCables: readonly LibraryCable[]): string[] {
   const out: string[] = [];
-  if (role === 'nsps' || role === 'equipment_rack') out.push('R2e');
-  if (defaultCables.length > 0) out.push('R2g');
+  if (UNISON_HOST_ROLES.includes(role) || BUS_ROLES.includes(role) || defaultCables.some((c) => c.code === UNISON_CODE)) out.push('R2e');
+  if (defaultCables.some((c) => c.code !== UNISON_CODE)) out.push('R2g');
   return out;
 }
 

@@ -38,6 +38,7 @@ import {
   reopenDraft,
   setCableCode,
   setEndpoint,
+  setUnisonHost,
   DraftError,
 } from './actions';
 import { draftEndLabel } from '../cables/draftEnds';
@@ -65,6 +66,9 @@ import {
   endpointChoices,
   endpointOptions,
   flaggedDraftCounts,
+  hostOn,
+  hostSuggestions,
+  hostText,
   isChoiceConflict,
   landingText,
   landingsOn,
@@ -1548,5 +1552,60 @@ describe('power feeds read From their source (T204, D300 (3), (4))', () => {
       ['A', ids.panel, '120v Power', 'CT06LCPA'],
       ['B', p120, '120v Power', null],
     ]);
+  });
+});
+
+describe('a level\'s Unison host (T208, D314)', () => {
+  const MASTER = { change_type: 'Master edit', reason: 'test' } as const;
+
+  it('the riser\'s landing once its host is placed, a person\'s pick over it, the question while a level has stations and neither', async () => {
+    const { store, editor, ids: k } = await setup();
+    const ref = (await store.get<Record<string, unknown>>('draft_device', k.dE))!.source_ref as Record<string, unknown>;
+    const chip = (code: string, levelId: string | null) => ({ kind: 'riser_unison', file: 'riser.pdf', page: 1, sheet: '001', band: 'p1c0b9', bbox: [1398, 2132, 21, 10], chip: 'u10', level_code: code, level_id: levelId, chips: 1, traced: true });
+    // the riser lands 01's chain on the 02 UFMP4 draft (a stand-in host here), which nobody has placed yet
+    await editor.setField('draft_device', k.dE, 'source_ref', { ...ref, unison: [chip('01', k.l01)] }, MASTER);
+    await editor.create('device', { level_id: k.l01, category: 'Station', device: 'PI1002', display_id: '01-S1' }, MASTER);
+    await editor.create('device', { level_id: k.l01, category: 'Sensor', device: 'P-DOC-W', display_id: '01-D1' }, MASTER);
+    await editor.create('device', { level_id: k.l06, category: 'Station', device: 'PI1002', display_id: '06-S1' }, MASTER);
+    let data = await loadDraftReview(store, PROJECT);
+    // 01 waits for its host to be placed; 06 has a station and nothing, so it is asked; 02 and 06M have no station and no landing of their own
+    expect(data.hosts.map((h) => [h.levelCode, h.devices, h.state, h.host?.label ?? null])).toEqual([
+      ['01', 2, 'pending', null],
+      ['06', 1, 'ask', null],
+    ]);
+    expect(hostText(hostOn(data, k.l01)!)).toBe('01’s stations and sensors (2): waiting for UFMP4 (draft, 02) to be placed');
+    expect(hostText(hostOn(data, k.l06)!)).toBe('06’s stations and sensors (1): no host yet — pick the device their Unison lands on');
+    expect(hostOn(data, k.l02)).toBeNull();
+    // the picker offers the level's own NSPS and racks first: 06 has none, 06M its rack
+    expect(hostSuggestions(data, hostOn(data, k.l06)!)).toEqual([]);
+    expect(hostSuggestions(data, { levelId: k.l06m, landings: [] }).map((e) => e.label)).toEqual(['06M-01 Equipment Rack 18U']);
+    // the answer for 06 is 06M's rack: one Master edit op on the level
+    const op = await setUnisonHost(editor, store, k.l06, k.rack);
+    expect(op).toMatchObject({ entity_kind: 'level', entity_id: k.l06, kind: 'set', field: 'unison_host_id', now: k.rack, change_type: 'Master edit', reason: 'Unison host of 06: 06M-01 Equipment Rack 18U' });
+    // placing the UFMP4 from its draft answers 01 from the riser, with no question
+    const placed = await editor.create('device', { level_id: k.l02, category: 'Foundry panel', device: 'UFMP4', display_id: '02-01', baseline_ref_id: k.dE, origin: 'baseline' }, MASTER);
+    data = await loadDraftReview(store, PROJECT);
+    expect(data.hosts.map((h) => [h.levelCode, h.state, h.host?.id ?? null])).toEqual([
+      ['01', 'riser', placed.id],
+      ['06', 'picked', k.rack],
+    ]);
+    expect(hostText(hostOn(data, k.l01)!)).toBe('01’s stations and sensors (2) → 02-01 UFMP4 · from the riser');
+    expect(hostText(hostOn(data, k.l06)!)).toBe('06’s stations and sensors (1) → 06M-01 Equipment Rack 18U · picked');
+    expect(hostSuggestions(data, hostOn(data, k.l01)!).map((e) => e.id)).toEqual([placed.id]);
+    // a pick wins over the riser, and clearing it goes back to the landing
+    await setUnisonHost(editor, store, k.l01, k.rack);
+    expect(hostOn(await loadDraftReview(store, PROJECT), k.l01)).toMatchObject({ state: 'picked', host: { id: k.rack }, landings: [{ levelCode: '01' }] });
+    const cleared = await setUnisonHost(editor, store, k.l01, null);
+    expect(cleared).toMatchObject({ field: 'unison_host_id', now: null, reason: 'Unison host of 01: the riser' });
+    expect(hostOn(await loadDraftReview(store, PROJECT), k.l01)).toMatchObject({ state: 'riser', host: { id: placed.id } });
+    await expect(setUnisonHost(editor, store, k.l01, uuidv7())).rejects.toThrow(/not on this iPad/);
+    // the rules read the same hosts: 01's two run to the UFMP4, 06's one to the rack, and each host gets its generic row
+    const engine = engineFor(store, PROJECT, ME);
+    await engine.run();
+    const drafts = await store.list<Record<string, unknown>>('proposal', { where: `project_id = ? AND rule_id = 'R2e' AND state = 'proposed'`, params: [PROJECT] });
+    const farOf = (p: Record<string, unknown>) => (p.payload as { ends: Record<string, unknown>[] }).ends[1]!.device_id;
+    const runsTo = (id: string) => drafts.filter((p) => p.discriminator === 'U' && farOf(p) === id).length;
+    expect([runsTo(placed.id), runsTo(k.rack)]).toEqual([2, 1]);
+    expect(drafts.filter((p) => p.discriminator === 'bus').map((p) => (p.subject as { entity_id: string }).entity_id).sort()).toEqual([placed.id, k.rack].sort());
   });
 });

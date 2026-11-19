@@ -2,7 +2,8 @@
 # run from B1's Echo relay panel CTB1LCPB down to CTB2LCPB (a chip at each end on the riser, one
 # run, D206) is listed "from B1", and its panel says it is one cable between B1 and B2. B2 also
 # lists the Unison landings: B1's stations and sensors and its own on B2's P-NSPS-D, read from the
-# riser, nothing to accept (Landry: record the landing, no cable). Confirm endpoint on B2 → on B1
+# riser, nothing to accept (Landry: record the landing, no cable), and B2's host row (T208): its
+# host is that NSPS, still a draft, so the row waits for it to be placed. Confirm endpoint on B2 → on B1
 # the run has left Open and is under Accepted, "→ B2". Starts on Review drafts; ends there on B1,
 # Cables tab, filter Open.
 appId: productions.luminarytechnology.fieldsurvey
@@ -25,6 +26,17 @@ appId: productions.luminarytechnology.fieldsurvey
 - assertVisible:
     id: drafts.landing.B2
     text: 'B2’s stations and sensors → .*P-NSPS-D.*'
+# B2's Unison host (T208): the riser lands it on the NSPS draft, which nobody has placed yet
+- assertVisible:
+    id: drafts.host.B2
+    text: 'B2’s stations and sensors \(0\): waiting for .*P-NSPS-D.* to be placed'
+- tapOn:
+    id: drafts.host.B2
+- assertVisible:
+    id: draft.host.device
+    text: 'Run their Unison to Waiting for the riser’s host to be placed'
+- assertVisible:
+    id: draft.host.pick
 - tapOn:
     id: drafts.landing.B1
 - assertVisible:

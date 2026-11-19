@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { evaluate } from '../evaluate';
 import { inputsHash, proposalKey, type Rule } from '../rule';
-import { indexSnapshot } from '../snapshot';
+import { indexSnapshot, type UnisonLandingRow } from '../snapshot';
 import { Build } from '../testing/build';
 import { Acc, E5 } from './e5';
 import { R1 } from './r1';
@@ -23,6 +23,8 @@ const NOW = '2026-10-15T12:00:00.000Z';
 const run = (b: Build, rules: readonly Rule[]) => evaluate(b.snap, rules, undefined, { now: NOW });
 const items = (b: Build, rules: readonly Rule[]) => run(b, rules).proposals.map((p) => p.payload.item ?? p.payload.part ?? p.payload.now);
 const messages = (b: Build, rules: readonly Rule[]) => run(b, rules).findings.map((f) => f.message);
+/** An accepted project value of a rule parameter. */
+const paramRow = (projectId: string, rule: string, key: string, value: unknown): RuleParamRow => ({ id: `rp-${rule}-${key}`, project_id: projectId, rule_id: rule, key, value, state: 'accepted', deleted_at: null });
 /** The library's live types as the rules index them. */
 const typesOf = (b: Build) => indexSnapshot(b.snap).libraryType;
 
@@ -111,7 +113,7 @@ describe('R2b To ≠ riser', () => {
   });
 });
 
-describe('no cable by role (T199, D289, D290); R2e, the level\'s Unison bus, stays a draft (D173)', () => {
+describe('no cable by role (T199, D289, D290)', () => {
   it('being a relay panel, an NSPS or a rack gives a device no cable: no draft, no finding', () => {
     const b = new Build();
     const { level, panel } = floor(b);
@@ -120,41 +122,252 @@ describe('no cable by role (T199, D289, D290); R2e, the level\'s Unison bus, sta
     const rack = b.device(level, 'Equipment rack', { display_id: '06M-06', device: 'Equipment rack' });
     const out = run(b, RULES);
     expect(out.problems).toEqual([]);
-    const cables = out.proposals.filter((p) => p.kind === 'cable');
-    // the only cable draft is the level's bus (R2e), hosted by the NSPS
-    expect(cables.map((p) => [p.rule_id, p.subject.entity_kind, p.discriminator])).toEqual([['R2e', 'level', 'U']]);
+    // nobody runs a Unison here (no station, no sensor, no required U), so nothing hosts one either
+    expect(out.proposals.filter((p) => p.kind === 'cable')).toEqual([]);
     expect(out.findings.filter((x) => [panel.id, nsps.id, rack.id].includes(x.subject.entity_id)).map((x) => x.lint_id)).toEqual([]);
     // R2c and R2d stay registered and draft nothing; their lints are gone
     expect(run(b, [R2c, R2d])).toMatchObject({ proposals: [], findings: [] });
     expect(RULES.map((r) => r.id).filter((id) => /power_120v|relay_cables/.test(id))).toEqual([]);
   });
+});
 
-  it('offers one Unison pair per in-scope level, Stations & Sensors ↔ the NSPS, or the rack where there is none', () => {
+describe('R2e Unison: one connection per station and sensor, one generic row per source device (T208, D300 (8), D314)', () => {
+  const ends = (p: { payload: Record<string, unknown> }) => p.payload.ends as Record<string, unknown>[];
+  const hostDraft = (levelId: string | null, p: Partial<UnisonLandingRow['host']> = {}): UnisonLandingRow['host'] => ({ level_id: levelId, name: null, category: 'Equipment', qty: 1, role: 'nsps', state: 'accepted', ...p });
+
+  /** B2's NSPS, placed from the riser's host draft, takes B2's chain and B1's (T211's landings). */
+  function basement(b: Build) {
+    const bus = b.placeholder('Stations & Sensors', 'station_bus');
+    const b2 = b.level('B2', { surveyed: '2026-10-13' });
+    const b1 = b.level('B1', { surveyed: '2026-10-13' });
+    const nsps = b.device(b2, 'NSPS', { display_id: 'B2-03', device: 'P-NSPS-D', baseline_ref_id: 'draft-nsps' });
+    b.snap.unisonLandings = [
+      { draft_id: 'draft-nsps', level_id: b2.id, level_code: 'B2', host: hostDraft(b2.id) },
+      // the chain's level by its code alone (the import resolved no id)
+      { draft_id: 'draft-nsps', level_id: null, level_code: 'B1', host: hostDraft(b2.id) },
+    ];
+    return { bus, b2, b1, nsps };
+  }
+
+  it('drafts one single-row U per station and sensor: From model, tag and room, To the host the riser lands its level on', () => {
     const b = new Build();
-    const { level, bus } = floor(b);
-    const nsps = b.device(level, 'NSPS', { display_id: '06M-05', device: 'P-NSPS-D' });
-    const l01 = b.level('01', { surveyed: '2026-10-13' });
-    const rack = b.device(l01, 'Equipment rack', { display_id: '01-01', device: 'Equipment rack' });
-    b.level('09', { in_scope: false });
-    const l03 = b.level('03');
-    b.device(l03, 'Station', { display_id: '03-S1' }); // no host → nothing
+    const { bus, b2, b1, nsps } = basement(b);
+    const station = b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002', room_location: 'Elevator Lobby B XXB2-C003, east' });
+    const sensor = b.device(b1, 'Sensor', { display_id: 'B1-D1', device: 'P-DOC-W', room_location: 'Corridor XXB1-C009' });
+    const fresh = b.device(b1, 'Station', { device: 'PI1104' }); // added offline: no ID yet, no room
     const out = run(b, [R2e]);
-    expect(out.proposals.map((p) => [p.subject.entity_kind, p.subject.entity_id, p.discriminator])).toEqual([
-      ['level', level.id, 'U'],
-      ['level', l01.id, 'U'],
+    expect(out.problems).toEqual([]);
+    expect(out.findings).toEqual([]);
+    expect(out.proposals.map((p) => [p.rule_id, p.subject.entity_kind, p.subject.entity_id, p.discriminator, p.kind])).toEqual([
+      ['R2e', 'device', station.id, 'U', 'cable'],
+      ['R2e', 'device', sensor.id, 'U', 'cable'],
+      ['R2e', 'device', fresh.id, 'U', 'cable'],
+      ['R2e', 'device', nsps.id, 'bus', 'cable'],
     ]);
-    expect(out.proposals[0]!.payload).toMatchObject({
-      cable: { cable: 'U', qty: null, single_row: false, origin: 'library' },
+    // one record, two ends (D2): the station's end is the row, the host's end the same cable's far end
+    expect(out.proposals[0]!.payload).toEqual({
+      why: "B2-S1 runs its Unison to B2-03, where the riser lands Level B2's Unison.",
+      cable: { cable: 'U', qty: null, origin: 'library', single_row: true, endpoint_confirmed: true },
       ends: [
-        { side: 'A', device_id: nsps.id, level_id: level.id, from_text: 'P-NSPS-D', to_text: 'Unison from stations & sensors' },
-        { side: 'B', endpoint_kind: 'placeholder', placeholder_id: bus.id, level_id: level.id, from_text: 'Stations & Sensors', to_text: 'Devices to P-NSPS-D' },
+        { side: 'A', endpoint_kind: 'device', device_id: station.id, level_id: b2.id, from_text: 'PI1002 S1 - Elevator Lobby B XXB2-C003, east', to_text: 'P-NSPS-D' },
+        { side: 'B', endpoint_kind: 'device', device_id: nsps.id, level_id: b2.id, from_text: 'P-NSPS-D', to_text: null },
       ],
     });
-    expect((out.proposals[1]!.payload.ends as Record<string, unknown>[])[1]).toMatchObject({ to_text: 'Devices to equipment rack' });
-    expect((out.proposals[1]!.payload.ends as Record<string, unknown>[])[0]).toMatchObject({ device_id: rack.id });
-    // a level with any U end already is left alone
-    b.cable('U', { device: nsps, to_text: 'Unison from stations & sensors' }, { placeholder: bus, level });
-    expect(run(b, [R2e]).proposals.map((p) => p.subject.entity_id)).toEqual([l01.id]);
+    expect(out.proposals[0]!.why).toBe("B2-S1 runs its Unison to B2-03, where the riser lands Level B2's Unison.");
+    // from another floor the To names the host's level; a station with no ID yet reads without its tag
+    expect(ends(out.proposals[1]!)[0]).toMatchObject({ level_id: b1.id, from_text: 'P-DOC-W D1 - Corridor XXB1-C009', to_text: 'Level B2 P-NSPS-D' });
+    expect(ends(out.proposals[1]!)[1]).toMatchObject({ device_id: nsps.id, level_id: b2.id });
+    expect(ends(out.proposals[2]!)[0]).toMatchObject({ from_text: 'PI1104', to_text: 'Level B2 P-NSPS-D' });
+    // the source device: one generic row To Stations & Sensors, whatever floors land on it
+    expect(out.proposals[3]!.payload).toEqual({
+      why: 'B2-03 takes the Unison of Levels B2, B1: one row for its end (Stations & Sensors).',
+      cable: { cable: 'U', qty: null, origin: 'library', single_row: true, endpoint_confirmed: true },
+      ends: [
+        { side: 'A', endpoint_kind: 'device', device_id: nsps.id, level_id: b2.id, from_text: 'P-NSPS-D', to_text: 'Stations & Sensors' },
+        { side: 'B', endpoint_kind: 'placeholder', placeholder_id: bus.id, level_id: null, from_text: 'Stations & Sensors', to_text: null },
+      ],
+    });
+    expect(out.proposals[3]!.why).toBe('B2-03 takes the Unison of Levels B2, B1: one row for its end (Stations & Sensors).');
+  });
+
+  it('the punch item is per station: an unpulled run reads "Run Unison to <host>", one each', () => {
+    const b = new Build();
+    const { b2, b1, nsps } = basement(b);
+    const s1 = b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002' });
+    const s2 = b.device(b1, 'Station', { display_id: 'B1-S1', device: 'PI1002' });
+    b.cable('U', { device: s1, from_text: 'PI1002 S1', to_text: 'P-NSPS-D', status: 'Not installed', note: 'Not run' }, { device: nsps }, { single_row: true });
+    b.cable('U', { device: s2, from_text: 'PI1002 S1', to_text: 'Level B2 P-NSPS-D', status: 'Not installed', note: 'Not run' }, { device: nsps }, { single_row: true });
+    expect(run(b, [R3a]).proposals.map((p) => [p.payload.device_id, p.payload.item, p.payload.type, p.payload.owner])).toEqual([
+      [s1.id, 'Run Unison to P-NSPS-D', 'Cable not run', 'EC'],
+      [s2.id, 'Run Unison to Level B2 P-NSPS-D', 'Cable not run', 'EC'],
+    ]);
+    // each has its run, so R2e drafts no second; the host still lacks its generic row
+    expect(run(b, [R2e]).proposals.map((p) => [p.subject.entity_id, p.discriminator])).toEqual([[nsps.id, 'bus']]);
+  });
+
+  it('a host holds one generic row: none is drafted once it has one, the master\'s stored pair included', () => {
+    const b = new Build();
+    const { bus, b2, nsps } = basement(b);
+    b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002' });
+    const generic = b.cable('U', { device: nsps, from_text: 'P-NSPS-D', to_text: 'Stations & Sensors' }, { placeholder: bus }, { single_row: true });
+    expect(run(b, [R2e]).proposals.map((p) => p.discriminator)).toEqual(['U']);
+    // the master's pair (D302: left as stored): the placeholder on side A, the host on side B
+    generic.cable.deleted_at = '2026-10-14T00:00:00.000Z';
+    expect(run(b, [R2e]).proposals.map((p) => p.discriminator)).toEqual(['U', 'bus']);
+    b.cable('U', { placeholder: bus, level: b2, from_text: 'Stations & sensors' }, { device: nsps, from_text: 'P-NSPS-D', to_text: 'Unison from stations & sensors' });
+    expect(run(b, [R2e]).proposals.map((p) => p.discriminator)).toEqual(['U']);
+  });
+
+  it('the host is the device a person picked, over the riser; a level with neither is asked once, a landing not placed yet waits', () => {
+    const b = new Build();
+    const { b2, nsps } = basement(b);
+    const l01 = b.level('01');
+    const rack = b.device(l01, 'Equipment rack', { display_id: '01-05', device: 'Equipment rack' });
+    // 03 is answered by hand: its stations run to 01's rack
+    const l03 = b.level('03', { unison_host_id: rack.id });
+    const s03 = b.device(l03, 'Station', { display_id: '03-S1', device: 'PI1002' });
+    // 04: the riser shows nothing and nobody answered
+    const l04 = b.level('04');
+    b.device(l04, 'Sensor', { display_id: '04-D1', device: 'P-DOC-C-LR' });
+    // 06: the riser lands it on a draft nobody has placed yet
+    const l06 = b.level('06');
+    b.device(l06, 'Station', { display_id: '06-S1', device: 'PI1002' });
+    b.snap.unisonLandings!.push({ draft_id: 'draft-rack-06m', level_id: l06.id, level_code: '06', host: hostDraft(null, { role: 'equipment_rack', category: 'Equipment Rack' }) });
+    // 07: its host draft was rejected, so nothing will ever be placed from it
+    const l07 = b.level('07');
+    b.device(l07, 'Station', { display_id: '07-S1', device: 'PI1002' });
+    b.snap.unisonLandings!.push({ draft_id: 'draft-gone', level_id: l07.id, level_code: '07', host: hostDraft(l07.id, { state: 'rejected' }) });
+    // 09 is out of scope: its station gets nothing and is not asked about
+    const l09 = b.level('09', { in_scope: false });
+    b.device(l09, 'Station', { display_id: '09-S1', device: 'PI1002' });
+    const out = run(b, [R2e]);
+    expect(out.proposals.map((p) => [p.subject.entity_id, p.discriminator])).toEqual([
+      [s03.id, 'U'],
+      [nsps.id, 'bus'],
+      [rack.id, 'bus'],
+    ]);
+    expect(ends(out.proposals[0]!)[0]).toMatchObject({ from_text: 'PI1002 S1', to_text: 'Level 01 Equipment rack' });
+    expect(out.proposals[0]!.why).toBe("03-S1 runs its Unison to 01-05, where Level 03's Unison was set to land.");
+    expect(out.findings.map((f) => [f.lint_id, f.subject.entity_kind, f.subject.entity_id, f.level_id, f.message])).toEqual([
+      ['lint.unison_host', 'level', l04.id, l04.id, 'Level 04: no Unison host for its stations and sensors: pick the device their Unison lands on'],
+      ['lint.unison_host', 'level', l07.id, l07.id, 'Level 07: no Unison host for its stations and sensors: pick the device their Unison lands on'],
+    ]);
+    // a pick wins over the riser's landing: B2's stations now run to the rack
+    b2.unison_host_id = rack.id;
+    const s = b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002' });
+    const moved = run(b, [R2e]).proposals.find((p) => p.subject.entity_id === s.id)!;
+    expect(ends(moved)[1]).toMatchObject({ device_id: rack.id });
+    // a pick whose device was deleted is no host: the riser's landing reads again
+    rack.deleted_at = '2026-10-14T00:00:00.000Z';
+    expect(ends(run(b, [R2e]).proposals.find((p) => p.subject.entity_id === s.id)!)[1]).toMatchObject({ device_id: nsps.id });
+    // placing the 06M rack from its draft answers 06 with no question
+    const l06m = b.level('06M');
+    const rack6 = b.device(l06m, 'Equipment rack', { display_id: '06M-01', device: 'Equipment rack', baseline_ref_id: 'draft-rack-06m' });
+    const after = run(b, [R2e]);
+    expect(after.proposals.filter((p) => p.subject.level_id === l06.id).map((p) => ends(p)[1]!.device_id)).toEqual([rack6.id]);
+    expect(after.findings.map((f) => f.subject.entity_id)).toEqual([l03.id, l04.id, l07.id]); // 03's picked rack is gone too
+  });
+
+  it('two landings on two devices name no host: the finding says which, and a pick settles it', () => {
+    const b = new Build();
+    b.placeholder('Stations & Sensors', 'station_bus');
+    const l02 = b.level('02');
+    const a = b.device(l02, 'NSPS', { display_id: '02-03', device: 'P-NSPS-D', baseline_ref_id: 'draft-a' });
+    const c = b.device(l02, 'NSPS', { display_id: '02-04', device: 'P-NSPS-D', baseline_ref_id: 'draft-c' });
+    b.device(l02, 'Station', { display_id: '02-S1', device: 'PI1002' });
+    b.snap.unisonLandings = [
+      { draft_id: 'draft-c', level_id: l02.id, level_code: '02', host: hostDraft(l02.id) },
+      { draft_id: 'draft-a', level_id: l02.id, level_code: '02', host: hostDraft(l02.id) },
+    ];
+    const out = run(b, [R2e]);
+    expect(out.proposals).toEqual([]);
+    expect(out.findings.map((f) => f.message)).toEqual(['Level 02: the riser lands its Unison on 02-03 and 02-04: pick the one its stations and sensors run to']);
+    l02.unison_host_id = c.id;
+    expect(run(b, [R2e])).toMatchObject({ findings: [], proposals: [{ discriminator: 'U' }, { subject: { entity_id: c.id }, discriminator: 'bus' }] });
+    expect(a.deleted_at).toBeNull();
+  });
+
+  it('by role, and by required cables: a required U runs to the host; an NSPS, a rack and a level\'s host never get one', () => {
+    const b = new Build();
+    const { b2, nsps } = basement(b);
+    const u = { code: 'U' };
+    // an Echo relay panel whose accepted type requires U (EchoConnect, D199): named as every library run names it
+    const echo = b.libraryType('ERP-FT', 'Relay panel', { default_cables: [u] });
+    const panel = b.device(b2, 'Relay panel', { display_id: 'B2-01', device: 'ERP-FT', panel_name: 'CTB2LCPB', library_type_id: echo.id });
+    // a station whose type also lists U gets one run, not two; a type that lists two gets two
+    const keypad = b.libraryType('PI1002', 'Station', { default_cables: [u] });
+    const station = b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002', library_type_id: keypad.id });
+    const twin = b.libraryType('TWIN', 'Station', { default_cables: [u, u] });
+    const two = b.device(b2, 'Station', { display_id: 'B2-S2', device: 'TWIN', library_type_id: twin.id });
+    // an optional U, and a draft type's U, draft nothing (D292 (3)); a sensor wired UV only still gets one by role
+    const opt = b.libraryType('GW', 'Equipment', { optional_cables: [u] });
+    b.device(b2, 'Equipment', { display_id: 'B2-05', device: 'GW', library_type_id: opt.id });
+    const uv = b.libraryType('UHCI-WM', 'Sensor', { default_cables: [{ code: 'UV' }] });
+    const partition = b.device(b2, 'Sensor', { display_id: 'B2-07', device: 'UHCI-WM', library_type_id: uv.id });
+    // hosts: an NSPS whose type lists U, a rack, and a processor a level names as its host
+    const kit = b.libraryType('P-NSPS-D', 'NSPS', { default_cables: [u] });
+    nsps.library_type_id = kit.id;
+    const l03 = b.level('03');
+    b.device(l03, 'Equipment rack', { display_id: '03-01', device: 'Equipment rack' });
+    const acp = b.libraryType('P-ACP', 'Equipment', { default_cables: [u] });
+    const proc = b.device(l03, 'Equipment', { display_id: '03-02', device: 'P-ACP', library_type_id: acp.id });
+    l03.unison_host_id = proc.id;
+    const s03 = b.device(l03, 'Station', { display_id: '03-S1', device: 'PI1002' });
+    const out = run(b, [R2e, R2g]);
+    expect(out.proposals.map((p) => [p.rule_id, p.subject.entity_id, p.discriminator])).toEqual([
+      ['R2e', panel.id, 'U'],
+      ['R2e', station.id, 'U'],
+      ['R2e', two.id, 'U'],
+      ['R2e', two.id, 'U#2'],
+      ['R2e', partition.id, 'U'],
+      ['R2e', s03.id, 'U'],
+      ['R2e', nsps.id, 'bus'],
+      ['R2e', proc.id, 'bus'],
+      ['R2g', partition.id, 'UV'], // R2g still leaves every U to R2e
+    ]);
+    expect(ends(out.proposals[0]!)[0]).toMatchObject({ from_text: 'CTB2LCPB', to_text: 'P-NSPS-D' });
+    expect(ends(out.proposals[5]!)).toMatchObject([{ to_text: 'P-ACP' }, { device_id: proc.id }]);
+    // a rejected draft stays rejected while the device and its host hold (the UHCI-WM, wired UV)
+    const key = out.proposals[4]!;
+    expect(key.inputs_hash).toBe(inputsHash({ device: partition.id, host: nsps.id }));
+    partition.room_location = 'Conf XX04-3108A/B';
+    expect(run(b, [R2e]).proposals.find((p) => p.key === key.key)!.inputs_hash).toBe(key.inputs_hash);
+  });
+
+  it('the starting status and the host row\'s To are the project\'s (R2e.status, R2e.host.to), listed on the drafts', () => {
+    const b = new Build();
+    const { b2 } = basement(b);
+    b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002' });
+    b.snap.ruleParams = [
+      paramRow(b.snap.projectId, 'R2e', 'status', 'Not started'),
+      paramRow(b.snap.projectId, 'R2e', 'host.to', 'Unison from stations & sensors'),
+    ];
+    const [own, generic] = run(b, [R2e]).proposals;
+    expect(ends(own!)[0]).toMatchObject({ status: 'Not started', status_source: 'derived' });
+    expect(ends(own!)[1]).not.toHaveProperty('status');
+    expect(ends(generic!)[0]).toMatchObject({ to_text: 'Unison from stations & sensors', status: 'Not started' });
+    // the wordings of the per-level pair went with it
+    expect(() => new RuleParams().get('R2e', 'bus.to_nsps')).toThrow(/Unknown rule parameter/);
+  });
+
+  it('a station accepted before it had its ID: once it has one, From is offered with the tag, while it still reads what the rule wrote', () => {
+    const b = new Build();
+    const { b2, nsps } = basement(b);
+    const station = b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002', room_location: 'Lobby' });
+    const own = b.cable('U', { device: station, from_text: 'PI1002 - Lobby', to_text: 'P-NSPS-D' }, { device: nsps }, { single_row: true });
+    const tag = () => run(b, [R2e]).proposals.filter((p) => p.discriminator === 'from');
+    expect(tag().map((p) => [p.subject.entity_kind, p.subject.entity_id, p.kind, p.payload])).toEqual([
+      ['cable_end', own.a.id, 'note', { field: 'from_text', now: 'PI1002 S1 - Lobby', text: 'From: PI1002 S1 - Lobby', why: 'B2-S1 has its ID now: From can name it (it reads "PI1002 - Lobby").' }],
+    ]);
+    expect(tag()[0]!.why).toBe('B2-S1 has its ID now: From can name it (it reads "PI1002 - Lobby").');
+    // accepted, or typed by a person (D32), or the ID not there yet: nothing is offered
+    own.a.from_text = 'PI1002 S1 - Lobby';
+    expect(tag()).toEqual([]);
+    own.a.from_text = 'Lobby keypad';
+    expect(tag()).toEqual([]);
+    own.a.from_text = 'PI1002 - Lobby';
+    station.display_id = null;
+    expect(tag()).toEqual([]);
   });
 });
 
@@ -166,7 +379,7 @@ describe('R2g device-type library cables (T48, D183)', () => {
     const type = b.libraryType('ERP-FT-241P', 'Relay panel', { aliases: ['CT06LCPA'], default_cables: [tenV, { code: 'X', to: 'DMX to Fixtures', far: 'Gateway' }, { code: 'X', to: 'DMX 2' }, { code: 'U', to: 'bus' }] });
     const linked = b.device(level, 'Relay panel', { display_id: '06M-02', device: 'Other', library_type_id: type.id });
     const out = run(b, [R2g]);
-    // the panel matches by alias (its Device text), the second by id; U is R2e's, never R2g's
+    // the panel matches by alias (its Device text), the second by id; U is R2e's (to the level's host), never R2g's
     expect(out.proposals.map((p) => [p.subject.entity_id, p.discriminator])).toEqual([
       [panel.id, '0-10V'], [panel.id, 'X'], [panel.id, 'X#2'],
       [linked.id, '0-10V'], [linked.id, 'X'], [linked.id, 'X#2'],
@@ -839,7 +1052,7 @@ describe('the registry', () => {
   });
 });
 
-describe('roles (T112, D201): R2e, the 120V To text and the Neuron ID exception read the device role, not the category string', () => {
+describe('roles (T112, D201): R2e\'s hosts and stations, the 120V To text and the Neuron ID exception read the device role, not the category string', () => {
   it("a type's role governs; the D196 categories with no type imply a role only where one is named", () => {
     const b = new Build();
     const { level, power } = floor(b);
@@ -862,9 +1075,15 @@ describe('roles (T112, D201): R2e, the 120V To text and the Neuron ID exception 
     expect(out.proposals[0]!.why).toBe('06M-05 is a P-NSPS-D-KIT (library: 120V → P-NSPS-D Power Supply).');
     expect(out.proposals.every((p) => (p.payload.ends as Record<string, unknown>[])[1]!.placeholder_id === power.id)).toBe(true);
     expect(rackType.role).toBeNull();
-    // R2e: the NSPS hosts the bus by role
-    const bus = run(b, [R2e]).proposals[0]!;
-    expect((bus.payload.ends as Record<string, unknown>[])[0]).toMatchObject({ device_id: nsps.id, from_text: 'P-NSPS-D-KIT' });
+    // R2e reads roles too: an `Equipment` device whose type says station runs its Unison to the level's
+    // host, and the NSPS (by its type's role) gets none of its own, only its generic row
+    const keypad = b.libraryType('PI1002', 'Equipment', { role: 'station' });
+    const station = b.device(level, 'Equipment', { display_id: '06M-S1', device: 'PI1002', library_type_id: keypad.id });
+    level.unison_host_id = nsps.id;
+    expect(run(b, [R2e]).proposals.map((p) => [p.subject.entity_id, p.discriminator, (p.payload.ends as Record<string, unknown>[])[0]!.from_text])).toEqual([
+      [station.id, 'U', 'PI1002 S1'],
+      [nsps.id, 'bus', 'P-NSPS-D-KIT'],
+    ]);
   });
 
   it('addressNeeds: the Neuron exception reads the role of the type (its role, else its category), else the device category', () => {

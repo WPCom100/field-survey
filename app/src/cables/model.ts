@@ -343,11 +343,13 @@ export function codeRank(code: string | null, names: CodeNames = DEFAULT_NAMES):
 
 /**
  * The vertical a cable belongs to (Phase 3 §5): its stored `vertical`, else derived (D180) —
- * single-row codes together, a run whose ends are on one level as "Same-floor", and every other
+ * single-row codes together (Unison's rows a group of their own, T208), a run whose ends are on one level as "Same-floor", and every other
  * run under the device (or placeholder) at its A end and its code.
  */
 export function verticalOf(r: CableRow, names: CodeNames = DEFAULT_NAMES): { key: string; title: string; rank: number } {
   if (r.vertical) return { key: `v:${r.vertical}`, title: `Vertical: ${r.vertical}`, rank: 0 };
+  // one row per station, sensor and host (T208, D314): hundreds on a tower, so not among P · 0-10V · feeds
+  if (r.singleRow && r.code === 'U') return { key: 'single:U', title: 'Unison: stations, sensors and their hosts', rank: 3 };
   if (r.singleRow) return { key: 'single', title: 'Single-row: P · 0-10V · power feeds', rank: 3 };
   if (r.a && r.b && r.levelIds.length === 1) return { key: `same:${r.code ?? ''}`, title: `Same-floor: ${codeTitle(r.code, names)}`, rank: 2 };
   const from = r.a?.endpoint ?? r.b?.endpoint ?? '(no endpoint)';

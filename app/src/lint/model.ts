@@ -49,7 +49,8 @@ export type LocalRow = { id: string; kind: string; levelCode: string | null; rea
 
 /**
  * An open rule draft no device card lists (T100, D209): its subject is a numbering group (R3c's
- * Neuron ID item), a level (R2e's Unison pair) or a punch item with no device (R4b's part). The
+ * Neuron ID item), a level, or a punch item with no device (R4b's part). R2e's Unison drafts are on
+ * a device (the station's own run, the host's generic row) since T208, so on its card. The
  * card shows drafts on a device and its ends only; ruling proposals stay on the Rulings screen.
  */
 export type LintDraft = CardDraft & {
@@ -57,7 +58,7 @@ export type LintDraft = CardDraft & {
   levelCode: string | null;
   /** "Levels 06/06M", "Level 03", "Punch #12 …". */
   subject: string;
-  /** The device the draft writes on (R2e's host NSPS / rack), for its label and Open card. */
+  /** The device the draft writes on, when its payload names one, for its label and Open card. */
   deviceId: string | null;
   /** "03-01 NSPS"; null when the draft names no device. */
   device: string | null;
@@ -219,7 +220,8 @@ async function loadDrafts(store: Store, projectId: string, codes: ReadonlyMap<st
       levelId: lvl,
       levelCode: lvl ? (codes.get(lvl) ?? null) : null,
       subject: d?.label ?? '—',
-      findingIds: findings.filter((f) => f.state === 'open' && f.entityKind === kind && f.entityId === entityId).map((f) => f.id),
+      // a level's Unison question shares its subject with the floor's address drafts and is answered by a pick, not a draft (T208)
+      findingIds: findings.filter((f) => f.state === 'open' && f.lintId !== 'lint.unison_host' && f.entityKind === kind && f.entityId === entityId).map((f) => f.id),
     });
   }
   const rank = (d: LintDraft) => (d.levelId ? (order.get(d.levelId) ?? 999) : 1000);

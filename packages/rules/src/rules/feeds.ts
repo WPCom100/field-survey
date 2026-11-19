@@ -65,9 +65,13 @@ export function fedFromEnd<E extends { side: string; device_id?: unknown }>(ends
   );
 }
 
-/** The codes whose cable is one Connections row (PLAN §6 R2): `P`, `0-10V` and every feed. */
+/**
+ * The codes whose cable is one Connections row (PLAN §6 R2): `P`, `0-10V`, every feed, and
+ * Unison (`U`, T208 / D314: a station's or sensor's own run reads once, at the device, and a
+ * host's generic row once, at the host).
+ */
 export function isSingleRowCode(code: string | null | undefined): boolean {
-  return code === 'P' || code === '0-10V' || isFeedCode(code);
+  return code === 'P' || code === '0-10V' || code === 'U' || isFeedCode(code);
 }
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);

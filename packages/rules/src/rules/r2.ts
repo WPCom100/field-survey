@@ -9,23 +9,22 @@
  *   R2g's per-code settings. Both stay registered, so the engine supersedes an open draft an
  *   earlier version raised (a row of an unregistered rule is never touched) and "why?" on a
  *   cable accepted from one still has a text.
- * - R2e: one Unison pair per level, `Stations & Sensors` ↔ the NSPS (or the rack where the level
- *   has none), a **draft** (`cable` proposal, D173). The bus is the level's, not something a
- *   device type takes (D183 (3)), so it stays a rule.
+ * - R2e: Unison (`unison.ts`, T208, D314): one connection per station and sensor, From the device
+ *   To its level's Unison host, and one generic row per host To `Stations & Sensors`; **drafts**
+ *   (`cable` proposals, D173).
  * - R2f: nothing is copied between ends (D171); an unsurveyed end stays empty (`Unsurveyed`).
  *   An end on an out-of-scope level, or whose far end is, is offered `Not started` (D171).
  *
- * The bus row's To texts and starting status, and R2f's status, are rule parameters (T102,
- * `../params.ts`); the texts above are their defaults.
+ * R2e's host row To text and starting status, and R2f's status, are rule parameters (T102,
+ * `../params.ts`).
  */
 
 import { riserCheck } from '@field-survey/core';
 
-import { statusParam, textParam } from '../params';
+import { statusParam } from '../params';
 import type { Rule, RuleContext } from '../rule';
-import type { CableEndRow, DeviceRow, LevelRow } from '../snapshot';
-import { deviceRole } from './library';
-import { BUS_LABEL, cableOf, compareIds, compareLevels, deviceLabel, endLabel, endLevel, endPlaceholder, noteHas, placeholderFor, str, subjectOfEnd, takesKits } from './shared';
+import type { CableEndRow, LevelRow } from '../snapshot';
+import { cableOf, endLabel, endLevel, endPlaceholder, noteHas, str, subjectOfEnd, takesKits } from './shared';
 
 // ------------------------------------------------------------------ R2a
 
@@ -69,28 +68,7 @@ export const R2b: Rule = {
   },
 };
 
-// ------------------------------------------------------------------ R2e (the level's Unison bus, a draft: D173)
-
-type EndDraft = Record<string, unknown>;
-
-function panelName(d: DeviceRow): string | null {
-  return str(d.panel_name) ?? str(d.device) ?? str(d.display_id);
-}
-
-function deviceEnd(ctx: RuleContext, d: DeviceRow, side: 'A' | 'B', text: { from?: string | null; to?: string | null }, extra: EndDraft = {}): EndDraft {
-  return { side, endpoint_kind: 'device', device_id: d.id, level_id: d.level_id, from_text: text.from ?? panelName(d), to_text: text.to ?? null, ...extra };
-}
-
-function placeholderEnd(ctx: RuleContext, kind: string, label: string, side: 'A' | 'B', text: { from?: string | null; to?: string | null }, levelId: string | null = null): EndDraft {
-  const p = placeholderFor(ctx, kind, label);
-  return { side, endpoint_kind: p ? 'placeholder' : null, placeholder_id: p?.id ?? null, level_id: levelId, from_text: text.from ?? null, to_text: text.to ?? null };
-}
-
-/** A starting status for the bus's host end (`R2e.status`): the fields, or none for `Unsurveyed`. */
-function startStatus(ctx: RuleContext, rule: string, key: string): EndDraft {
-  const status = statusParam(ctx.params, rule, key);
-  return status ? { status, status_source: 'derived' } : {};
-}
+// ------------------------------------------------------------------ R2c / R2d (retired), R2e (Unison: `unison.ts`)
 
 /** Retired (T199, D289, D290): drafts nothing; registered so its old open drafts are superseded. */
 export const R2c: Rule = {
@@ -108,50 +86,7 @@ export const R2d: Rule = {
   run() {},
 };
 
-/** The level's Unison host: its NSPS (by role, D201), else its equipment rack; lowest ID first. */
-function unisonHost(ctx: RuleContext, level: LevelRow): { host: DeviceRow; role: 'nsps' | 'equipment_rack' } | null {
-  const devices = (ctx.index.devicesByLevel.get(level.id) ?? []).slice().sort((a, b) => compareIds(a.display_id ?? '', b.display_id ?? ''));
-  const roles = new Map(devices.map((d) => [d.id, deviceRole(ctx, d)] as const));
-  const nsps = devices.find((d) => roles.get(d.id) === 'nsps');
-  if (nsps) return { host: nsps, role: 'nsps' };
-  const rack = devices.find((d) => roles.get(d.id) === 'equipment_rack');
-  return rack ? { host: rack, role: 'equipment_rack' } : null;
-}
-
-export const R2e: Rule = {
-  id: 'R2e',
-  title: 'Unison bus per level',
-  text: 'Each level has one Unison pair: `Stations & Sensors` ↔ its NSPS (or the equipment rack where the level has no NSPS; by role, D201). Offered as a draft to accept (D173).',
-  run(ctx) {
-    const levels = [...ctx.index.level.values()].filter((l) => l.in_scope).sort(compareLevels);
-    for (const level of levels) {
-      const found = unisonHost(ctx, level);
-      if (!found) continue;
-      const { host, role } = found;
-      const hasBus = [...ctx.index.cableEnd.values()].some((e) => cableOf(ctx, e)?.cable === 'U' && endLevel(ctx, e)?.id === level.id);
-      if (hasBus) continue;
-      const hostName = str(host.device) ?? (role === 'nsps' ? 'P-NSPS-D' : 'Equipment rack');
-      const busKey = role === 'nsps' ? 'bus.to_nsps' : 'bus.to_rack';
-      const toHost = textParam(ctx.params, 'R2e', busKey);
-      ctx.propose({
-        subject: { entity_kind: 'level', entity_id: level.id, level_id: level.id },
-        discriminator: 'U',
-        kind: 'cable',
-        payload: {
-          cable: { cable: 'U', qty: null, origin: 'library', single_row: false, endpoint_confirmed: true },
-          ends: [
-            deviceEnd(ctx, host, 'A', { from: hostName, to: textParam(ctx.params, 'R2e', 'host.to') }, startStatus(ctx, 'R2e', 'status')),
-            placeholderEnd(ctx, 'station_bus', BUS_LABEL, 'B', { from: BUS_LABEL, to: toHost }, level.id),
-          ],
-          device_id: host.id,
-        },
-        inputs: { level: level.id, host: host.id },
-        params: [['R2e', 'host.to'], ['R2e', busKey], ['R2e', 'status']],
-        why: `Level ${level.level} has no Unison bus row (library: ${BUS_LABEL} ↔ ${deviceLabel(ctx, host)}).`,
-      });
-    }
-  },
-};
+export { R2e } from './unison';
 
 // ------------------------------------------------------------------ R2f
 

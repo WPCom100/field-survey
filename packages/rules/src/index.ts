@@ -31,6 +31,7 @@ export {
   type SheetRow,
   type PhotoRow,
   type DraftRow,
+  type UnisonLandingRow,
   type RulingRow,
 } from './snapshot';
 export {
@@ -54,7 +55,7 @@ export {
 export { evaluate, ownedLintIds, type EvalOutput, type EvalOptions, type EvalProblem } from './evaluate';
 export { reconcileProposals, reconcileFindings, applyChanges, type Change, type Citation, type ReconcileInput, type ReconcileFindingsInput } from './reconcile';
 export { acceptPlan, cablePlan, editableKeys, recordDiffers, DecideError, type RecordPlan } from './decide';
-export { RuleEngine, afterChanges, type RuleEngineOptions, type RuleLog, type RunReport, type Decision, type DecideResult, type ApplyRulingResult } from './engine';
+export { RuleEngine, afterChanges, unisonLandingRows, type RuleEngineOptions, type RuleLog, type RunReport, type Decision, type DecideResult, type ApplyRulingResult } from './engine';
 export {
   RULES,
   R5_TEXT,
@@ -126,6 +127,18 @@ export {
   deviceRole,
   NO_NEURON_ROLES,
   BUS_ROLES,
+  UNISON_CODE,
+  UNISON_HOST_ROLES,
+  deviceOfDraft,
+  hasBusRow,
+  isUnisonFarEnd,
+  unisonFromText,
+  unisonHosts,
+  unisonToText,
+  type DraftLike,
+  type HostBasis,
+  type LevelUnison,
+  type PlacedLike,
   ADDRESS_KINDS,
   ADDRESS_FIELD,
   ADDRESS_FLAG,

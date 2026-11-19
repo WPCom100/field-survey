@@ -14,7 +14,7 @@
  * Runs are serialised per engine; a run requested during a run follows it.
  */
 
-import { APP_VOCAB_LISTS, Editor, uuidv7, type EditContext, type Store } from '@field-survey/core';
+import { APP_VOCAB_LISTS, Editor, isRole, uuidv7, type EditContext, type Store } from '@field-survey/core';
 import { acceptPlan, recordDiffers, DecideError } from './decide';
 import { evaluate, type EvalOutput } from './evaluate';
 import { applyChanges, reconcileFindings, reconcileProposals, type Change, type Citation } from './reconcile';
@@ -29,6 +29,7 @@ import {
   type RulingRow,
   type Snapshot,
   type Subject,
+  type UnisonLandingRow,
   type VocabRow,
 } from './snapshot';
 import type { RuleParamRow } from './params';
@@ -89,6 +90,46 @@ export interface ApplyRulingResult {
 const RUN_CTX: EditContext = { change_type: 'Field survey', reason: 'Rule engine' };
 
 type Row = Record<string, unknown>;
+
+/**
+ * The riser's Unison landings as the rules read them (T208): one row per entry of a host draft's
+ * `source_ref.unison` (T211, D313), with what `deviceOfDraft` needs of that draft. A draft's
+ * `source_ref` reaches here parsed, or as its JSON text from an older row.
+ */
+export function unisonLandingRows(drafts: readonly Record<string, unknown>[]): UnisonLandingRow[] {
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
+  const out: UnisonLandingRow[] = [];
+  for (const d of drafts) {
+    let ref: unknown = d.source_ref;
+    if (typeof ref === 'string') {
+      try {
+        ref = JSON.parse(ref);
+      } catch {
+        ref = null;
+      }
+    }
+    const list = ref && typeof ref === 'object' ? (ref as Record<string, unknown>).unison : null;
+    if (!Array.isArray(list)) continue;
+    for (const u of list) {
+      if (!u || typeof u !== 'object') continue;
+      const entry = u as Record<string, unknown>;
+      out.push({
+        draft_id: String(d.id),
+        level_id: text(entry.level_id),
+        level_code: text(entry.level_code),
+        host: {
+          level_id: text(d.level_id),
+          name: text(d.name),
+          category: text(d.category),
+          qty: typeof d.qty === 'number' ? d.qty : null,
+          role: isRole(d.role) ? d.role : null,
+          state: String(d.state ?? 'proposed'),
+        },
+      });
+    }
+  }
+  return out;
+}
 
 export class RuleEngine {
   readonly editor: Editor;
@@ -160,10 +201,12 @@ export class RuleEngine {
     s.ruleParams = await list<NonNullable<Snapshot['ruleParams']>[number]>('rule_param', 'project_id = ?');
     // T36 lints: sheets (pin outside the sheet), unreviewed drafts (locked level), and only the
     // live photos whose device is deleted (deleted link) — not the project's thousands of photos.
-    const [sheets, draftDevices, draftCables, photos] = await Promise.all([
+    const [sheets, draftDevices, draftCables, hostDrafts, photos] = await Promise.all([
       list<Row>('sheet', levels),
       this.store.list<Row>('draft_device', { where: `project_id = ? AND state = 'proposed'`, params: [p] }),
       this.store.list<Row>('draft_cable', { where: `project_id = ? AND state = 'proposed'`, params: [p] }),
+      // the riser's Unison landings (T211): the few host drafts that carry one, whatever their state (T208)
+      this.store.list<Row>('draft_device', { where: `project_id = ? AND source_ref LIKE '%"unison"%'`, params: [p], orderBy: 'id' }),
       this.store.list<Row>('photo', {
         where: `${levels} AND device_id IN (SELECT id FROM device WHERE deleted_at IS NOT NULL)`,
         params: [p],
@@ -181,6 +224,7 @@ export class RuleEngine {
       ...draftDevices.map((r) => ({ id: String(r.id), kind: 'device' as const, level_id: (r.level_id as string | null) ?? null, state: String(r.state), deleted_at: null })),
       ...draftCables.map((r) => ({ id: String(r.id), kind: 'cable' as const, level_id: (r.level_id as string | null) ?? null, to_level_id: (r.to_level_id as string | null) ?? null, state: String(r.state), deleted_at: null })),
     ];
+    s.unisonLandings = unisonLandingRows(hostDrafts);
     s.photos = photos.map((r) => ({
       id: String(r.id),
       level_id: String(r.level_id),

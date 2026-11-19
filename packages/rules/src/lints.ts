@@ -32,6 +32,7 @@ export const LINT_CHECKS: readonly LintCheck[] = [
   { id: 'vocab', title: 'Value outside vocabulary', lints: ['lint.vocab', 'R3f'], hint: 'Change the value to the vocabulary\'s, or fix all of them with one ruling.', ruling: true },
   { id: 'type_category', title: 'Category differs from its type', lints: ['lint.type_category'], hint: 'The type was regrouped after the device was placed: fix all of them to the type\'s category with one ruling, or change the type.', ruling: true },
   { id: 'type_gone', title: 'Device of a deleted or rejected type', lints: ['lint.type_gone'], hint: 'Restore or reopen the type in the Library, or delete the device and add it again with another type.' },
+  { id: 'unison_host', title: 'Level with no Unison host', lints: ['lint.unison_host'], hint: 'Setup → Review drafts → Cables → Unison landings: pick the device this level\'s stations and sensors run their Unison to (an NSPS, a rack, a P-ACP).' },
   { id: 'far_end', title: 'Cable with missing far end', lints: ['lint.far_end'], hint: 'Open the end and pick the far end (a device or a placeholder).' },
   { id: 'end_status', title: 'Cable ends with incompatible statuses', lints: ['lint.end_status'], hint: 'A wire is run or not: survey both ends again and correct one.' },
   { id: 'fed_from', title: 'Power feed without Fed from', lints: ['lint.fed_from'], hint: 'Open the connection and type where the feed comes from under From: panel and circuit, e.g. LP-2A / 14.' },

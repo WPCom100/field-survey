@@ -14,6 +14,7 @@ import { Acc, E5 } from './e5';
 import { R1 } from './r1';
 import { R2g } from './library';
 import { R2a, R2b, R2c, R2d, R2e, R2f } from './r2';
+export { UNISON_CODE, UNISON_HOST_ROLES, deviceOfDraft, hasBusRow, isUnisonFarEnd, unisonFromText, unisonHosts, unisonToText, type DraftLike, type HostBasis, type LevelUnison, type PlacedLike } from './unison';
 import { R3a, R3b, R3c, R3d, R3f } from './r3';
 import { R4a, R4b, R4d } from './r4';
 import { LINT_RULES } from './lint';

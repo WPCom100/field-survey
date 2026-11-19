@@ -5,8 +5,8 @@
  * type's, plus those of every accessory it carries (D288) — as **required** runs (an accepted
  * type's `default_cables`) and **optional** ones (its `optional_cables`, and every row of a draft
  * type). R2g offers each required run the device lacks as a `cable` draft (D173); an optional run
- * makes no draft and no row, the card only offers it (D292 (3)). `U` rows are R2e's (one Unison
- * bus per level, not per device), so R2g never offers them.
+ * makes no draft and no row, the card only offers it (D292 (3)). `U` rows are R2e's (`unison.ts`:
+ * a required `U` runs to the level's Unison host, T208), so R2g never offers them.
  *
  * A device's type is its `library_type_id`; an imported device has none, so the library type whose
  * model or alias equals the device's Device text is used. There is one library, the app's, read
@@ -184,7 +184,7 @@ export const ADDRESS_ARTICLE: Readonly<Record<AddressKind, string>> = { neuron: 
 /** Roles whose devices carry no Neuron ID unless their type says so (T68, D185): they host the Unison pair without a Neuron chip. */
 export const NO_NEURON_ROLES: readonly Role[] = ['equipment_rack', 'nsps'];
 
-/** Roles whose wire is the `Stations & Sensors` placeholder end (D50, R2e): always on their level's Unison pair. */
+/** Roles that always take a Unison run of their own to their level's host (R2e, T208, D314), type or no type. */
 export const BUS_ROLES: readonly Role[] = ['station', 'sensor'];
 
 /** What `addressNeeds` reads of a type; the app's own rows satisfy it too. */
@@ -205,10 +205,10 @@ export type AddressTypeLike = {
  * type's default cables and its carried accessories', `cablesOfDevice`, D288 (2); without it the
  * type's default cables alone) — through
  * the `R3c.neuron_codes` / `ip_codes` / `dmx_codes` maps (U → Neuron ID, N / NG → IP address,
- * X → DMX address by default). A `station` / `sensor` role device always counts as on its
- * level's Unison pair (its wire is the `Stations & Sensors` placeholder end, never a cable end
- * of its own). The type's explicit flag (true / false) overrides; null means "by the wires". An
- * `nsps` / `equipment_rack` hosts the Unison pair but carries no Neuron chip, so its U end counts
+ * X → DMX address by default). A `station` / `sensor` role device always counts as on Unison:
+ * it takes a run of its own to its level's host (R2e, T208), with or without that record yet.
+ * The type's explicit flag (true / false) overrides; null means "by the wires". An
+ * `nsps` / `equipment_rack` hosts the Unison but carries no Neuron chip, so its U ends count
  * for nothing unless its type says Needed (D185's exception, kept).
  */
 export function addressNeeds(
@@ -482,7 +482,7 @@ function countCode(ctx: RuleContext, d: DeviceRow, code: string): number {
 export const R2g: Rule = {
   id: 'R2g',
   title: 'Device-type library cables',
-  text: "A device's cables come from the Library (D290): the default cables of its accepted type, and of the accessories it carries (D288), are offered as drafts where the device lacks them. A run whose row gives no text takes its From / To / far end / starting status from the per-code settings (0-10V → Fixtures; a power feed — 120V, 277V, 208V — from its source, <n>v Power, To by what it feeds). Panic starts at the EBDK (D300 (6)): an EBDK's panic run goes to a device a person picks (D294); a panic run on any other device comes From the panic source placeholder (Panic source (by others)) To the device, and once a person picks an EBDK as its source it is that EBDK's run — one cable, drafted for neither again. Optional cables are offered on the card, never drafted (D292 (3)). Unison (U) stays per level (R2e).",
+  text: "A device's cables come from the Library (D290): the default cables of its accepted type, and of the accessories it carries (D288), are offered as drafts where the device lacks them. A run whose row gives no text takes its From / To / far end / starting status from the per-code settings (0-10V → Fixtures; a power feed — 120V, 277V, 208V — from its source, <n>v Power, To by what it feeds). Panic starts at the EBDK (D300 (6)): an EBDK's panic run goes to a device a person picks (D294); a panic run on any other device comes From the panic source placeholder (Panic source (by others)) To the device, and once a person picks an EBDK as its source it is that EBDK's run — one cable, drafted for neither again. Optional cables are offered on the card, never drafted (D292 (3)). Unison (U) is R2e's: a required U runs to the level's Unison host.",
   run(ctx) {
     for (const d of ctx.index.device.values()) {
       const plan = deviceCables(ctx, d);

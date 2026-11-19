@@ -84,7 +84,7 @@ export async function setConnectionCode(editor: Editor, cableId: string, code: s
   const was = str(cable.cable);
   if (was === code) return [];
   const params = await loadRuleParams(store, String(cable.project_id));
-  const choices = connectionCodeChoices(cableCodes(params), !!cable.single_row);
+  const choices = connectionCodeChoices(cableCodes(params), !!cable.single_row, was);
   if (!choices.includes(code)) throw new OpError(`This connection's code can be one of: ${choices.join(' · ')}.`);
   const ends = await store.list<Row>('cable_end', { where: 'cable_id = ? AND deleted_at IS NULL', params: [cableId], orderBy: 'side, id' });
   // the end whose texts the code generated: the device end (side A of a library row or a feed)
