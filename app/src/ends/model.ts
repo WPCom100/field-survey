@@ -6,10 +6,12 @@
  */
 
 import { displayNumber, reviewFields, riserCheck, type RiserCheck, type Store } from '@field-survey/core';
-import { cableCodes, fedFromEnd, isSingleRowCode, loadRuleParams, takesFedFrom } from '@field-survey/rules';
+import { PANIC_CODE, cableCodes, fedFromEnd, isSingleRowCode, loadRuleParams, takesFedFrom } from '@field-survey/rules';
 
 import { draftEndLabel, loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import type { CardPhoto, JumpTarget } from '../card/model';
+import { loadDeviceTypes, roleOfDevice } from '../library/neuron';
+import { panicInputEnds } from './panic';
 import { photoStrip } from '../photo/links';
 import { chipsFor, loadChipRows } from '../suggestions/model';
 
@@ -109,11 +111,23 @@ export type CableView = {
    * holds a value. `chips`: the Fed from values on the project's other feeds, this level's first.
    */
   fedFrom: FedFromView;
+  /**
+   * A panic input's source (T206, D300 (6)): on a `P` cable whose one device end is no EBDK, the
+   * end naming where its panic comes from (`endId`) and the project's EBDKs it may be — the device
+   * end's level first. The editor offers them beside the placeholders; null on any other cable.
+   */
+  panicSource: PanicSourceView | null;
   /** The end the editor was opened on, then the other (or null when the cable has one end). */
   ends: [EndView, EndView | null];
   riser: RiserCheck;
   /** Chips under a Note: the library's for the cable code (T99), then the project's `connection_note` list, else `CONNECTION_PHRASES`. */
   phrases: readonly string[];
+};
+
+export type PanicSourceView = {
+  endId: string;
+  /** `06M-03 EBDK`, with its level code; `current` = the source now. */
+  ebdks: { id: string; label: string; levelCode: string | null; current: boolean }[];
 };
 
 export type FedFromView = {
@@ -207,6 +221,7 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
 
   const project = String(cable.project_id);
   const fedFrom = await fedFromView(store, cable, [self, ...others]);
+  const panicSource = await panicSourceView(store, cable, [self, ...others]);
   const ruleParams = await loadRuleParams(store, project);
   const codeKits = ruleParams.flagCode('R4b', 'kit', str(cable.cable));
   const ownKits = cable.term_kit == null ? null : !!cable.term_kit;
@@ -227,6 +242,7 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
     termKit: { own: ownKits, code: codeKits, takes: ownKits ?? codeKits },
     codeChoices: connectionCodeChoices(cableCodes(ruleParams), !!cable.single_row),
     fedFrom,
+    panicSource,
     ends: [mine, other],
     // The riser governs the cable's To (R2): the A end's To text, else whichever end has one.
     riser: riserCheck(str(cable.riser_to_label), [mine, other].find((e) => e?.side === 'A' && e.toText)?.toText ?? mine.toText ?? other?.toText ?? null),
@@ -234,6 +250,39 @@ export async function loadCableEnds(store: Store, endId: string): Promise<CableV
     // "; no term kit" Note only on a cable that takes kits (T118, D213)
     phrases: chipsFor(await loadChipRows(store), { codes: [str(cable.cable)], params: ruleParams, termKit: ownKits }, 'connection_note', vocabRows.length ? vocabRows.map((v) => String(v.value)) : CONNECTION_PHRASES),
   };
+}
+
+/**
+ * A panic input's source end and the EBDKs it may be (T206): null unless the cable is a `P` run
+ * whose one device end is no EBDK (`panicInputEnds`). The project's live devices of role `ebdk`,
+ * those on the device end's level first, then by level and ID.
+ */
+async function panicSourceView(store: Store, cable: Row, ends: readonly Row[]): Promise<PanicSourceView | null> {
+  if (str(cable.cable) !== PANIC_CODE || cable.deleted_at) return null;
+  const types = await loadDeviceTypes(store);
+  const devices = new Map<string, Row>();
+  for (const e of ends) {
+    const d = str(e.device_id) ? await store.get<Row>('device', String(e.device_id)) : null;
+    if (d) devices.set(String(d.id), d);
+  }
+  const input = panicInputEnds(PANIC_CODE, ends, (id) => (devices.has(id) ? roleOfDevice(types, devices.get(id)!) : null));
+  if (!input?.sourceEnd) return null;
+  const here = str(devices.get(String(input.deviceEnd.device_id))?.level_id);
+  const rows = await store.db.query<Row>(
+    `SELECT d.*, l.level AS level_code, l.floor_order AS level_sort FROM device d JOIN level l ON l.id = d.level_id
+      WHERE l.project_id = ? AND d.deleted_at IS NULL AND l.deleted_at IS NULL`,
+    [String(cable.project_id)],
+  );
+  const current = str(input.sourceEnd.device_id);
+  const ebdks = rows
+    .filter((d) => roleOfDevice(types, d) === 'ebdk')
+    .sort((a, b) => Number(b.level_id === here) - Number(a.level_id === here) || (Number(a.level_sort ?? 0) - Number(b.level_sort ?? 0)) || String(a.level_code).localeCompare(String(b.level_code)) || String(a.display_id ?? '').localeCompare(String(b.display_id ?? '')))
+    .map((d) => {
+      const id = displayNumber('device', d, str(d.level_code));
+      const name = str(d.panel_name) ?? str(d.device);
+      return { id: String(d.id), label: name && name !== id ? `${id} ${name}` : id, levelCode: str(d.level_code), current: String(d.id) === current };
+    });
+  return { endId: String(input.sourceEnd.id), ebdks };
 }
 
 /**

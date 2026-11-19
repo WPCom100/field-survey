@@ -1473,7 +1473,9 @@ def trace_runs(
     text, to the device outlines it reaches. A trace that reaches exactly two devices, one of
     them on the bubble's band, with no dead end and no bubble of another code on the way, fixes
     the endpoints (`endpoint_source = trace`): the bubble's own device is the near end, except
-    that a panic run leaves the panel for its EBDK (the master's single P row). A run drawn
+    that a panic run is read from the panel to its EBDK (the master's single P row; the prompts
+    and their recorded answers quote it so) — the draft turns it round, From the EBDK (T206,
+    D300 (6): only an EBDK creates a panic output; `_Build.cable`). A run drawn
     with a bubble at each end is one run: the bubble on the higher band keeps it, the other is
     `merged_into` it (D206)."""
     if not sheet.bands or not sheet.bubbles:
@@ -1605,7 +1607,9 @@ def trace_runs(
             continue
         frm = near[0]
         if b.code == "P" and frm.role == bx.ROLE_EBDK:
-            frm = next(d for _, d in reached if d is not frm)  # the panel's panic wire
+            # the panel first, as the prompts (and their recorded answers) read the trace; the
+            # draft turns it round, From the EBDK (T206, `_Build.cable`)
+            frm = next(d for _, d in reached if d is not frm)
         to = next(d for _, d in reached if d is not frm)
         b.from_device, b.from_label = frm.id, frm.name or frm.label
         if to.band is b.band:
@@ -2670,6 +2674,17 @@ class _Build:
         confidence = b.confidence
         extraction = "model" if b.endpoint_source == "model" or b.extraction == "model" else "text"
         frm = devs.get(b.from_device or "")
+        to = devs.get(b.to_device or "")
+        if (
+            b.code == "P"
+            and frm is not None
+            and to is not None
+            and frm.role != bx.ROLE_EBDK
+            and to.role == bx.ROLE_EBDK
+        ):
+            # panic starts at the EBDK (T206, D300 (6)), whichever end the trace or the model
+            # read first
+            frm, to = to, frm
         trace: dict[str, Any] = {}
         if isinstance(b, Bubble) and b.endpoint_source == "trace":
             trace["traced"] = True
@@ -2695,7 +2710,6 @@ class _Build:
                     "confidence": round(confidence, 3),
                 }
             )
-        to = devs.get(b.to_device or "")
         far_ref = b.to_ref if isinstance(b, Bubble) else None
         if to is not None:
             to_label = to.name or to.label

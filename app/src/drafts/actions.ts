@@ -14,9 +14,10 @@
  */
 
 import type { EditBatch, EditContext, Editor, Op, Store } from '@field-survey/core';
-import { CABLE_CODES, DEFAULT_PARAMS, DEVICE_CATEGORIES, codePlaceholder, codePlaceholderLabels, feedTo, hashUuid, isFeedCode, isSingleRowCode, type RuleParams } from '@field-survey/rules';
+import { CABLE_CODES, DEFAULT_PARAMS, DEVICE_CATEGORIES, PANIC_CODE, codePlaceholder, codePlaceholderLabels, feedTo, hashUuid, isFeedCode, isPanicOutputRole, isSingleRowCode, type RuleParams } from '@field-survey/rules';
 import { canonicalCategory, roleOfCategory, type Role } from '@field-survey/core';
 
+import { panicInputOnPlaceholder, writePanicSource } from '../ends/panic';
 import {
   BULK_MIN,
   POOL_BASIS,
@@ -490,7 +491,9 @@ export function makeEnds(data: DraftReviewData, c: Pick<CableDraftRow, 'ends'>):
  * `120v Power` — To what it feeds (`R2g.to_120v` by role: `P-NSPS-D Power Supply`, `Equipment
  * rack`; else the device's own name), whichever way round the draft has its ends (D300 (3)); and
  * a relay or Foundry panel's load circuits, `120V` → `Fixtures` (D221) — `exact`: matched by its
- * two ends only, since the panel's feed is another cable. Null when the code, the device's role
+ * two ends only, since the panel's feed is another cable; and a **panic input** (T206, D300 (6):
+ * a `P` run between a device that is no EBDK and a placeholder) From the placeholder — its
+ * third-party source — To the device, either way round. Null when the code, the device's role
  * (T112: its type's, else its category's) or the ends (one device, one placeholder) do not fit.
  */
 export function libraryRow(code: string, a: RealEnd, b: RealEnd, params: RuleParams = DEFAULT_PARAMS): { device: RealEnd; far: RealEnd; from: string; to: string; exact: boolean } | null {
@@ -499,9 +502,22 @@ export function libraryRow(code: string, a: RealEnd, b: RealEnd, params: RulePar
   if (!device || !far) return null;
   const role = device.role ?? roleOfCategory(device.category);
   if (code === '0-10V' && role === 'relay_panel') return { device, far, from: device.text, to: far.text, exact: false };
+  // a panic input (T206, D300 (6)): From the third-party source To the device, the device's one
+  // row; an EBDK's run to a placeholder is its own output, written as drawn (`panicOrder`)
+  if (code === PANIC_CODE) return isPanicOutputRole(role) ? null : { device, far, from: far.text, to: device.text, exact: false };
   if (!isFeedCode(code)) return null;
   if (far.placeholderKind === 'fixtures') return role === 'relay_panel' || role === 'foundry_panel' ? { device, far, from: device.text, to: far.text, exact: true } : null;
   return { device, far, from: far.text, to: feedTo(params, code, role) ?? device.text, exact: false };
+}
+
+/**
+ * A panic draft's ends in the order the run reads (T206, D300 (6)): an EBDK end first — the EBDK
+ * creates the output, so its end is side A, From the EBDK, whichever way round the draft has them.
+ * Any other pair as it stands (a device and a placeholder is `libraryRow`'s input).
+ */
+export function panicOrder(a: RealEnd, b: RealEnd): [RealEnd, RealEnd] {
+  const ebdk = (e: RealEnd) => (e.kind === 'device' || e.kind === 'draft') && isPanicOutputRole(e.role ?? roleOfCategory(e.category));
+  return ebdk(b) && !ebdk(a) ? [b, a] : [a, b];
 }
 
 /**
@@ -606,20 +622,32 @@ async function writeCable(
   opts: { confirm: boolean; riserBlob?: string | null },
   params: RuleParams,
 ): Promise<{ cableId: string; linked: boolean }> {
-  // a 0-10V line or a power feed meets the library's row for its device: one cable, not two
-  // (D194, T204); a panel's load circuits only the cable with the same two ends (D221)
+  // panic starts at the EBDK (T206): its end is side A, From the EBDK
+  if (c.code === PANIC_CODE) [a, b] = panicOrder(a, b);
+  // a 0-10V line, a power feed or a panic input meets the library's row for its device: one cable,
+  // not two (D194, T204, T206); a panel's load circuits only the cable with the same two ends (D221)
   const lib = libraryRow(c.code!, a, b, params);
   // an end that is still a draft has no cable in the baseline yet: nothing to link to
   const draftEnd = a.kind === 'draft' || b.kind === 'draft';
   const existing = draftEnd ? null : lib && !lib.exact ? await deviceCableOfCode(store, projectId, c.code!, lib.device.id) : await matchingCable(store, projectId, c.code!, a, b);
   const p = lib ? libraryPayload(c, lib, opts) : cablePayload(c, a, b, opts);
-  if (existing) {
-    const id = String(existing.id);
-    if (existing.riser_ref == null && p.cable.riser_ref) await g.setField('cable', id, 'riser_ref', p.cable.riser_ref);
-    if (existing.vertical == null && p.cable.vertical) await g.setField('cable', id, 'vertical', p.cable.vertical);
+  const link = async (id: string, row: Record<string, unknown>) => {
+    if (row.riser_ref == null && p.cable.riser_ref) await g.setField('cable', id, 'riser_ref', p.cable.riser_ref);
+    if (row.vertical == null && p.cable.vertical) await g.setField('cable', id, 'vertical', p.cable.vertical);
     if (opts.confirm) await g.setField('cable', id, 'endpoint_confirmed', true);
     await g.setField('draft_cable', c.id, 'placed', true);
     return { cableId: id, linked: true };
+  };
+  if (existing) return link(String(existing.id), existing);
+  // an EBDK's run to a device whose panic input is still on a placeholder: that input is this run —
+  // its source becomes the EBDK, no second cable (T206; the end editor's source pick does the same)
+  if (!draftEnd && c.code === PANIC_CODE && a.kind === 'device' && b.kind === 'device' && isPanicOutputRole(a.role) && !isPanicOutputRole(b.role)) {
+    const input = await panicInputOnPlaceholder(store, projectId, b.id);
+    const row = input ? await store.get<Record<string, unknown>>('cable', input.cableId) : null;
+    if (input && row) {
+      await writePanicSource(g, input, { kind: 'device', id: a.id, levelId: a.levelId, levelCode: a.levelCode, text: a.text }, { params, device: { text: b.text, levelId: b.levelId, levelCode: b.levelCode }, toText });
+      return link(input.cableId, row);
+    }
   }
   // ids derived from the draft (as the rules' proposals, D169): two iPads accepting one draft offline make one cable
   const cableId = hashUuid('draft_cable', [c.id, 'cable']);

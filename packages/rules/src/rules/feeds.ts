@@ -16,6 +16,7 @@
 import type { Role } from '@field-survey/core';
 
 import { DEFAULT_PARAMS, type RuleParams } from '../params';
+import { isPanicInput, panicSource } from './panic';
 
 /** The standard feed codes (CLAUDE.md §3), in the order the code lists show them. */
 export const FEED_CODES: readonly string[] = ['120V', '277V', '208V'];
@@ -73,8 +74,9 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !
 
 /**
  * The placeholder a code's run ends on (`R2g.far`, the project's own nomenclature included): a
- * feed's source (`120v Power`), a 0-10V run's `Fixtures`; null when the code names none (a panic
- * run's far end is a device a person picks, D294). A feed code with no setting reads `<n>v Power`.
+ * feed's source (`120v Power`), a 0-10V run's `Fixtures`; null when the code names none (an EBDK's
+ * panic run goes to a device a person picks, D294; a panic input's source is by role, not by code:
+ * `panicSource`, T206). A feed code with no setting reads `<n>v Power`.
  */
 export function codePlaceholder(params: RuleParams, code: string | null | undefined): string | null {
   if (!code) return null;
@@ -102,10 +104,16 @@ export function feedTo(params: RuleParams, code: string, role: Role | null | und
 
 /**
  * The device end's From / To and the far end a code generates on a device (the per-code settings,
- * `fillLibraryCable`'s defaults, a row's own texts aside): a feed `<n>v Power` → what it feeds; any
- * other run its device's name → `R2g.to`. `deviceText` is the end's device as From names it.
+ * `fillLibraryCable`'s defaults, a row's own texts aside): a feed `<n>v Power` → what it feeds; a
+ * panic input (a `P` run on anything but an EBDK, T206) its source `R2g.panic_source` → the
+ * device, the far end on that source; any other run its device's name → `R2g.to`. `deviceText` is
+ * the end's device as From names it.
  */
 export function codeTexts(params: RuleParams, code: string, role: Role | null | undefined, deviceText: string | null): { from: string | null; to: string | null; far: string | null } {
+  if (isPanicInput(code, role)) {
+    const source = panicSource(params);
+    return { from: source, to: deviceText, far: source };
+  }
   const feed = isFeedCode(code);
   const from = text(params.entry('R2g', 'from', code)) ?? (feed ? feedSource(code) : null) ?? deviceText;
   const to = feed ? (feedTo(params, code, role) ?? deviceText) : text(params.entry('R2g', 'to', code));

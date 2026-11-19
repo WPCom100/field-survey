@@ -80,7 +80,7 @@ team Ann / Bob), never to the Droplet.
 | `_side-down.yaml`, `_side-up.yaml` | swipe the plan's side panel (card, end editor) until `ID` (env) is on screen, then a little more, clear of the edge and of the card's fixed header; `_side-up` swipes back when that extra swipe loses the element off the bottom (T175) |
 | `_open-end.yaml` | the card's connection `CONN` (env, tapped by its C-label) → its end editor |
 | `_end-note-clear.yaml` | empties this end's note (two tap-and-erase passes: eraseText deletes before the cursor) |
-| `_ends-run.yaml`, `_ends-terminate.yaml`, `_ends-wire.yaml`, `_ends-elsewhere.yaml`, `_ends-feed.yaml` (T204: a feed's code changed, the texts following; T205: its Fed from typed and kept), `_ends-placeholder.yaml` | the steps of `ends.yaml` |
+| `_ends-run.yaml`, `_ends-terminate.yaml`, `_ends-wire.yaml`, `_ends-elsewhere.yaml`, `_ends-panic.yaml` (T206: a panic input's source — the placeholder, then its EBDK, one cable), `_ends-feed.yaml` (T204: a feed's code changed, the texts following; T205: its Fed from typed and kept), `_ends-placeholder.yaml` | the steps of `ends.yaml` |
 | `_search.yaml`, `_search-clear.yaml` | the plan's search box: `TERM` (env) typed, or emptied; Return closes the keyboard |
 | `_side-scroll-back.yaml`, `_lists-conns.yaml`, `_lists-punch.yaml` | the steps of `lists.yaml` |
 | `_add-here.yaml` | long-press `AT` → + Device → `CAT`, new model `MODEL` → Add device → NEW, then the server's ID `IDRE` (env) |

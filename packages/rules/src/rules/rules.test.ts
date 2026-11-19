@@ -1024,26 +1024,92 @@ describe("a device's cables come from the library: accessories add theirs (T199,
     expect(cablesOfDevice(typesOf(b), nsps, []).carried.map((c) => [c.model, c.count, c.forced])).toEqual([['Back box A', 1, true]]);
   });
 
-  it("a panic run is never paired by a rule: the required run is offered with its far end empty and the far-end lint flags it once made (D293 (1), D294)", () => {
-    const b = new Build();
-    const { level, panel } = floor(b);
+  /** A floor with a relay panel and an EBDK whose types take P (the DaVinci import's rows: the EBDK's three outputs on one single row). */
+  function panic(b: Build) {
+    const f = floor(b);
     b.libraryType('CT06LCPA', 'Power Distribution', { role: 'relay_panel', default_cables: [{ code: 'P', single_row: true, qty: 1 }] });
-    const ebdk = b.device(level, 'EBDK', { display_id: '06M-03', device: 'EBDK', panel_name: 'CT06LCPA' }); // the level's one EBDK: still not assumed
-    const [p] = run(b, [R2g]).proposals;
-    expect(p!.payload).toMatchObject({
-      cable: { cable: 'P', single_row: true, qty: 1 },
+    b.libraryType('EBDK', 'Emergency Equipment', { role: 'ebdk', default_cables: [{ code: 'P', single_row: true, qty: 3 }] });
+    const ebdk = b.device(f.level, 'Emergency Equipment', { display_id: '06M-03', device: 'EBDK' });
+    return { ...f, ebdk };
+  }
+  const drafted = (b: Build) => run(b, [R2g]).proposals.map((p) => [p.subject.entity_id, p.discriminator]);
+
+  it("panic starts at the EBDK (T206, D300 (6)): a panel's panic run is an input From the panic source To the panel; the EBDK's own run goes to a device a person picks, never assumed (D294)", () => {
+    const b = new Build();
+    const { panel, ebdk } = panic(b);
+    const source = b.placeholder('Panic source (by others)', 'external');
+    const out = run(b, [R2g]).proposals;
+    const of = (id: string) => out.find((p) => p.subject.entity_id === id)!;
+    // the panel receives panic from a third party: From the source placeholder, never its own name, To the panel
+    expect(of(panel.id).payload).toMatchObject({
+      cable: { cable: 'P', single_row: true, qty: 1, origin: 'library' },
       ends: [
-        { side: 'A', device_id: panel.id, from_text: 'CT06LCPA', to_text: null, status: 'Installed, untested', status_source: 'derived' },
+        { side: 'A', device_id: panel.id, from_text: 'Panic source (by others)', to_text: 'CT06LCPA', status: 'Installed, untested', status_source: 'derived' },
+        { side: 'B', endpoint_kind: 'placeholder', placeholder_id: source.id, from_text: 'Panic source (by others)', to_text: null },
+      ],
+    });
+    expect(JSON.stringify(of(panel.id).payload)).not.toContain(ebdk.id); // the level's one EBDK is not assumed either
+    expect(of(panel.id).why).toBe('06M-01 is a CT06LCPA (library: P → CT06LCPA).');
+    // the EBDK creates the output: From the EBDK, its To and far end left for a person to pick
+    expect(of(ebdk.id).payload).toMatchObject({
+      cable: { cable: 'P', single_row: true, qty: 3 },
+      ends: [
+        { side: 'A', device_id: ebdk.id, from_text: 'EBDK', to_text: null, status: 'Installed, untested', status_source: 'derived' },
         { side: 'B', endpoint_kind: null, from_text: null, to_text: null },
       ],
     });
-    expect(JSON.stringify(p!.payload)).not.toContain('EBDK');
-    expect(JSON.stringify(p!.payload)).not.toContain(ebdk.id);
-    expect(p!.why).toBe('06M-01 is a CT06LCPA (library: P → its far end).');
-    // accepted as it stands, the run has no far end until a person picks the device
-    b.cable('P', { device: panel }, {}, { single_row: true });
+    expect(JSON.stringify(of(ebdk.id).payload)).not.toContain(panel.id);
+    expect(of(ebdk.id).why).toBe('06M-03 is a EBDK (library: P → its far end).');
+    // accepted as it stands, the EBDK's run has no far end until a person picks the device; the
+    // panel's input, with its source placeholder, is complete
+    b.cable('P', { device: ebdk }, {}, { single_row: true });
+    b.cable('P', { device: panel, from_text: 'Panic source (by others)', to_text: 'CT06LCPA' }, { placeholder: source, from_text: 'Panic source (by others)' }, { single_row: true });
     expect(run(b, [R2g]).proposals).toEqual([]);
-    expect(run(b, [LintFarEnd]).findings.map((x) => x.message)).toEqual(['06M-01 panic end: panic cable, the far end names no device or placeholder']);
+    expect(run(b, [LintFarEnd]).findings.map((x) => x.message)).toEqual(['06M-03 panic end: panic cable, the far end names no device or placeholder']);
+  });
+
+  it('a project without the panic source placeholder: the input names the source as text, and the far-end lint asks for it once made; the label is a project setting (T206)', () => {
+    const b = new Build();
+    const { panel } = panic(b);
+    const p = run(b, [R2g]).proposals.find((x) => x.subject.entity_id === panel.id)!;
+    expect(ends(p)).toMatchObject([{ from_text: 'Panic source (by others)', to_text: 'CT06LCPA' }, { endpoint_kind: null, from_text: 'Panic source (by others)' }]);
+    expect(ends(p)[1]!.placeholder_id).toBeUndefined();
+    // the project's own label (Rule defaults) re-words the draft; a blank one keeps the default, never the device's name
+    b.snap.ruleParams = [{ id: 'x', project_id: b.snap.projectId, rule_id: 'R2g', key: 'panic_source', value: 'Fire alarm (by others)', state: 'accepted', deleted_at: null }];
+    const fire = b.placeholder('Fire alarm (by others)', 'external');
+    const mine = run(b, [R2g]).proposals.find((x) => x.subject.entity_id === panel.id)!;
+    expect(ends(mine)).toMatchObject([{ from_text: 'Fire alarm (by others)', to_text: 'CT06LCPA' }, { endpoint_kind: 'placeholder', placeholder_id: fire.id }]);
+    expect(mine.inputs_hash).not.toBe(p.inputs_hash);
+    b.snap.ruleParams[0]!.value = '  ';
+    expect(ends(run(b, [R2g]).proposals.find((x) => x.subject.entity_id === panel.id)!)[0]!.from_text).toBe('Panic source (by others)');
+    // accepted as text only, the far end names nothing: the lint flags it until a person picks the source
+    b.snap.ruleParams = [];
+    b.cable('P', { device: panel, from_text: 'Panic source (by others)', to_text: 'CT06LCPA' }, { from_text: 'Panic source (by others)' }, { single_row: true });
+    expect(run(b, [LintFarEnd]).findings.map((x) => x.message)).toEqual(['06M-01 panic end: panic cable, the far end "Panic source (by others)" names no device or placeholder']);
+  });
+
+  it("the no-duplicate case: an EBDK picked as a device's panic source is that EBDK's own run — one cable, and R2g drafts a second for neither (T206)", () => {
+    const b = new Build();
+    const { level, panel, ebdk } = panic(b);
+    const source = b.placeholder('Panic source (by others)', 'external');
+    const panel2 = b.device(level, 'Relay panel', { display_id: '06M-02', device: 'CT06LCPA', panel_name: 'CT06LCPB' });
+    expect(drafted(b)).toEqual([[panel.id, 'P'], [ebdk.id, 'P'], [panel2.id, 'P']]);
+    // the panel's input accepted on its source placeholder: the EBDK's own run is still to draft
+    const input = b.cable('P', { device: panel, from_text: 'Panic source (by others)', to_text: 'CT06LCPA' }, { placeholder: source, from_text: 'Panic source (by others)' }, { single_row: true });
+    expect(drafted(b)).toEqual([[ebdk.id, 'P'], [panel2.id, 'P']]);
+    // a person picks the EBDK as its source (the end editor): the same cable now ends on the EBDK —
+    // it is the EBDK's run, so the EBDK drafts nothing, and the panel still has its one run
+    Object.assign(input.b!, { endpoint_kind: 'device', placeholder_id: null, device_id: ebdk.id, level_id: level.id, from_text: 'EBDK', to_text: 'Panic to CT06LCPA' });
+    input.a.from_text = 'EBDK';
+    expect(drafted(b)).toEqual([[panel2.id, 'P']]);
+    expect(b.snap.cables.filter((c) => c.cable === 'P' && !c.deleted_at)).toHaveLength(1);
+    // the EBDK's run accepted the other way round (a riser draft: From the EBDK, its side A): the same for the second panel
+    b.cable('P', { device: ebdk, from_text: 'EBDK', to_text: 'Panic to CT06LCPB' }, { device: panel2, from_text: 'CT06LCPB', to_text: 'Panic to EBDK' }, { single_row: true });
+    expect(drafted(b)).toEqual([]);
+    // a stored master row (the panel From its tag To "EBDK panic wire", the EBDK its far end) counts for both too (D32: its text kept)
+    input.cable.deleted_at = NOW;
+    b.cable('P', { device: panel, from_text: 'CT06LCPA', to_text: 'EBDK panic wire' }, { device: ebdk }, { single_row: true, origin: 'seed' });
+    expect(drafted(b)).toEqual([]);
   });
 
   it('the texts a row leaves empty are per-code settings, listed on the draft; a text typed on the row wins (D290 (3), D293)', () => {
@@ -1052,7 +1118,13 @@ describe("a device's cables come from the library: accessories add theirs (T199,
       cable: { ...blank, to: 'Fixtures', far: 'Fixtures' },
       params: [['R2g', 'from', '0-10V'], ['R2g', 'to', '0-10V'], ['R2g', 'far', '0-10V'], ['R2g', 'status', '0-10V']],
     });
-    expect(fillLibraryCable({ ...blank, code: 'P' }, 'relay_panel').cable).toMatchObject({ from: null, to: null, far: null, status: 'Installed, untested' });
+    // panic (T206): an EBDK's run reads no default To or far end; any other device's is an input From the panic source
+    expect(fillLibraryCable({ ...blank, code: 'P' }, 'ebdk').cable).toMatchObject({ from: null, to: null, far: null, status: 'Installed, untested' });
+    expect(fillLibraryCable({ ...blank, code: 'P' }, 'relay_panel', undefined, 'CT06LCPA')).toEqual({
+      cable: { ...blank, code: 'P', from: 'Panic source (by others)', to: 'CT06LCPA', far: 'Panic source (by others)', status: 'Installed, untested' },
+      params: [['R2g', 'panic_source'], ['R2g', 'status', 'P']],
+    });
+    expect(fillLibraryCable({ ...blank, code: 'P', from: 'Fire alarm panel', to: 'Panic in' }, 'nsps', undefined, 'P-NSPS-D-KIT').cable).toMatchObject({ from: 'Fire alarm panel', to: 'Panic in', far: 'Panic source (by others)' });
     expect(fillLibraryCable({ ...blank, code: '120V' }, 'equipment_rack').cable).toMatchObject({ from: '120v Power', to: 'Equipment rack', far: '120v Power', status: null });
     expect(fillLibraryCable({ ...blank, code: '120V' }, 'relay_panel').cable).toMatchObject({ from: '120v Power', to: null, far: '120v Power' });
     expect(fillLibraryCable({ ...blank, code: 'X' }, 'other').cable).toEqual({ ...blank, code: 'X' });

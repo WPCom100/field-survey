@@ -277,6 +277,12 @@ def test_plan_categories_cables_and_neuron_ids(plan):
     dali = next(t for t in plan.types if t.payload["model"] == "ERP-FT-DALI")
     assert codes(dali.payload) == [("D", 24, True)]
     assert "power_supply" not in erp["source_ref"] and "exceptions" not in erp["source_ref"]
+    # T206 (D300 (6)): DaVinci's Panic ports are all "Bus" (the EBDK's named Output 1-3), so a P
+    # row carries no text and the rules' fill reads the direction by role: the EBDK's own run
+    # From the EBDK, any other device's an input From the panic source To the device
+    for t in (ebdk, erp):
+        (panic,) = (c for c in t["optional_cables"] if c["code"] == "P")
+        assert (panic["from"], panic["to"], panic["far"]) == (None, None, None)
     # the ERn2 enclosure has no mapped port and carries power-supply modules: the feed is the
     # supply's own row, on the supply's type; the host gets none from the import (D288 (6))
     ern = p[ERN2]

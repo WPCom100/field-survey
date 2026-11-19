@@ -329,11 +329,16 @@ const LIBRARY_NO_LONGER_PRODUCES: readonly { device: string; code: string; why: 
 ];
 
 /**
- * Where the library's row differs from the master's it stands for: a panic run goes to a device a
- * person picks, never to the generic text, and is not paired by a rule (D293 (1), D294) — the
- * master's eleven read To `EBDK panic wire` with the panel's EBDK as the far end.
+ * Where the library's row differs from the master's it stands for: panic starts at the EBDK (T206,
+ * D300 (6)), so a relay panel's panic run is an **input** — From the panic source placeholder
+ * (`Panic source (by others)`) To the panel, never the generic text and not paired with the
+ * level's EBDK by a rule (D293 (1), D294). The master's eleven read From the panel's tag To `EBDK
+ * panic wire` with the panel's EBDK as the far end; picking that EBDK as the source makes the row
+ * the EBDK's run again. The master's project (the recorded import) holds no such placeholder, so
+ * the draft names the source as text.
  */
 const PANIC_MASTER_TO = 'EBDK panic wire';
+const PANIC_SOURCE = 'Panic source (by others)';
 
 // ----------------------------------------------------------------- harness
 
@@ -868,13 +873,15 @@ describe.skipIf(missing)(`TP-8 rule golden tests over the seeded master${missing
       const p = draftOf(r);
       if (!p) continue;
       const [near, far] = p.payload!.ends as Row[];
-      expect(near!.from_text, `${r.device} ${r.code} From`).toBe(r.end.from_text);
       if (r.code === 'P') {
-        // a panic run goes to a device a person picks: no generic text, no pairing by a rule (D293 (1), D294)
+        // a panel's panic run is an input (T206): From the third-party source To the panel — the
+        // master's From, its tag — no generic text, no pairing by a rule (D293 (1), D294)
         expect(r.end.to_text, r.device).toBe(PANIC_MASTER_TO);
-        expect([near!.to_text, far!.endpoint_kind, far!.device_id ?? null, far!.from_text], r.device).toEqual([null, null, null, null]);
+        expect([near!.from_text, near!.to_text], r.device).toEqual([PANIC_SOURCE, r.end.from_text]);
+        expect([far!.endpoint_kind, far!.device_id ?? null, far!.from_text], r.device).toEqual([null, null, PANIC_SOURCE]);
         expect(near!.status, r.device).toBe('Installed, untested');
       } else {
+        expect(near!.from_text, `${r.device} ${r.code} From`).toBe(r.end.from_text);
         expect(near!.to_text, `${r.device} ${r.code} To`).toBe(r.end.to_text);
         // the far end is the project's placeholder, as the master's row has it
         const masterFar = snap.cableEnds.find((e) => e.cable_id === r.cable.id && e.id !== r.end.id)!;

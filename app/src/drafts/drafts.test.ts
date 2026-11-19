@@ -27,6 +27,7 @@ import {
   foldAccessory,
   foldBlockers,
   libraryRow,
+  panicOrder,
   makeEnds,
   promoteExcluded,
   readyCables,
@@ -801,6 +802,85 @@ describe('riser lines with no bubble (T108, D192, D194)', () => {
     data = await loadDraftReview(store, PROJECT);
     expect(row(data.cables, load)).toMatchObject({ state: 'rejected', code: null });
     expect(await store.list('cable', { where: 'cable IS NULL' })).toHaveLength(0);
+  });
+});
+
+describe('panic drafts start at the EBDK (T206, D300 (6))', () => {
+  const MASTER = { change_type: 'Master edit', reason: 'test' } as const;
+
+  async function withPanic() {
+    const s = await setup();
+    const { store, editor, ids } = s;
+    const ebdk = (await editor.create('device', { level_id: ids.l06m, display_id: '06M-03', category: 'Emergency Equipment', device: 'EBDK' }, MASTER)).id;
+    const source = (await editor.create('placeholder', { project_id: PROJECT, label: 'Panic source (by others)', kind: 'external' }, MASTER)).id;
+    const at = { panel: { kind: 'device', id: ids.panel, label: 'CT06LCPA' }, ebdk: { kind: 'device', id: ebdk, label: 'EBDK' }, source: { kind: 'placeholder', id: source, label: 'Panic source (by others)' } };
+    /** A riser panic draft as the model read it, From `from` To `to`. */
+    const draft = async (from: Record<string, unknown>, to: Record<string, unknown>) =>
+      (
+        await editor.create(
+          'draft_cable',
+          {
+            project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l06m, code: 'P', qty: 1, origin: 'riser', state: 'proposed', level_basis: 'riser_band', extraction: 'model',
+            from_label: from.label, to_label: to.label, confidence: 0.8, candidates: [{ side: 'from', confidence: 0.8, ...from }, { side: 'to', confidence: 0.8, ...to }],
+          },
+          MASTER,
+        )
+      ).id;
+    const accept = async (id: string) => {
+      const data = await loadDraftReview(store, PROJECT);
+      return acceptCable(editor, store, data, row(data.cables, id), { confirm: true });
+    };
+    const ends = async (cableId: string | null) =>
+      (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cableId], orderBy: 'side' })).map((e) => [e.side, e.device_id ?? e.placeholder_id, e.from_text, e.to_text ?? null]);
+    const panics = async () => (await store.list<Record<string, unknown>>('cable', { where: "cable = 'P' AND deleted_at IS NULL" })).length;
+    return { ...s, ebdk, source, at, draft, accept, ends, panics };
+  }
+
+  it('the EBDK end is side A, From the EBDK, whichever way round the draft has it; an EBDK to a placeholder is its own output', async () => {
+    const { store, editor, ids, ebdk, source, at, draft, accept, ends } = await withPanic();
+    const data = await loadDraftReview(store, PROJECT);
+    const panel = realEnd(data, at.panel as never)!;
+    const box = realEnd(data, at.ebdk as never)!;
+    const src = realEnd(data, at.source as never)!;
+    expect(panicOrder(panel, box).map((e) => e.id)).toEqual([ebdk, ids.panel]);
+    expect(panicOrder(box, panel).map((e) => e.id)).toEqual([ebdk, ids.panel]);
+    // a panel and a placeholder: its input, From the source To the panel, either way round
+    expect(libraryRow('P', src, panel)).toMatchObject({ from: 'Panic source (by others)', to: 'CT06LCPA', exact: false });
+    expect(libraryRow('P', box, src)).toBeNull();
+    // read backward (From the panel To the EBDK): written From the EBDK, its end side A
+    const back = await accept(await draft(at.panel, at.ebdk));
+    expect(await ends(back.cableId)).toEqual([
+      ['A', ebdk, 'EBDK', 'Panic to CT06LCPA'],
+      ['B', ids.panel, 'CT06LCPA', 'Panic to EBDK'],
+    ]);
+    // a placeholder picked as a panel's source: the panel's input, its end side A
+    await editor.delete('cable', back.cableId!, MASTER);
+    const input = await accept(await draft(at.source, at.panel));
+    expect(input.linked).toBe(false);
+    expect(await ends(input.cableId)).toEqual([
+      ['A', ids.panel, 'Panic source (by others)', 'CT06LCPA'],
+      ['B', source, 'Panic source (by others)', null],
+    ]);
+  });
+
+  it("the no-duplicate case: an EBDK's draft meeting a panel whose input is on a placeholder is that input — its source becomes the EBDK, one cable", async () => {
+    const { editor, ids, ebdk, source, at, draft, accept, ends, panics } = await withPanic();
+    // the panel's R2g input, accepted on its source placeholder
+    const e = [uuidv7(), uuidv7()];
+    const { id: input } = await editor.create('cable', { project_id: PROJECT, cable: 'P', qty: 1, single_row: true, origin: 'library', endpoint_confirmed: true, end_a_id: e[0], end_b_id: e[1] }, MASTER);
+    await editor.create('cable_end', { id: e[0], cable_id: input, side: 'A', endpoint_kind: 'device', device_id: ids.panel, level_id: ids.l06m, from_text: 'Panic source (by others)', to_text: 'CT06LCPA', status: 'Issue' }, MASTER);
+    await editor.create('cable_end', { id: e[1], cable_id: input, side: 'B', endpoint_kind: 'placeholder', placeholder_id: source, from_text: 'Panic source (by others)' }, MASTER);
+    const res = await accept(await draft(at.ebdk, at.panel));
+    expect(res).toMatchObject({ linked: true, cableId: input });
+    expect(await panics()).toBe(1);
+    // the panel keeps its end (side A, its number and survey); the source is the EBDK now
+    expect(await ends(input)).toEqual([
+      ['A', ids.panel, 'EBDK', 'CT06LCPA'],
+      ['B', ebdk, 'EBDK', 'Panic to CT06LCPA'],
+    ]);
+    // a second EBDK draft to the same panel meets that cable (the same two ends): still one
+    expect(await accept(await draft(at.panel, at.ebdk))).toMatchObject({ linked: true, cableId: input });
+    expect(await panics()).toBe(1);
   });
 });
 

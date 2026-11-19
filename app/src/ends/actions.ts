@@ -4,12 +4,13 @@
  */
 
 import { OpError, vocab, type Editor, type Op } from '@field-survey/core';
-import { cableCodes, deviceFromText, isFeedCode, loadRuleParams, refillEndTexts } from '@field-survey/rules';
+import { PANIC_CODE, PANIC_SOURCE_KIND, cableCodes, deviceFromText, isFeedCode, loadRuleParams, refillEndTexts } from '@field-survey/rules';
 
 import { FIELD_SURVEY } from '../card/actions';
-import { TO_WORDS } from '../drafts/actions';
+import { TO_WORDS, toText } from '../drafts/actions';
 import { loadDeviceTypes, roleOfDevice } from '../library/neuron';
 import { connectionCodeChoices } from './model';
+import { checkPanicSourceDevice, panicInputEnds, writePanicSource, type PanicSourcePick } from './panic';
 
 /**
  * Status tap on an end: the status plus who surveyed it and when, `status_source = surveyed`, as
@@ -131,13 +132,60 @@ export async function setConnectionCode(editor: Editor, cableId: string, code: s
     if (far && rFar?.changed.includes('to')) await g.setField('cable_end', String(far.id), 'to_text', rFar.to);
     if (!r.changed.includes('far') || !far) return;
     if (farPlaceholder) {
-      const placeholderId = target ? String(target.id) : (await g.create('placeholder', { project_id: cable.project_id, label: r.far, kind: isFeedCode(code) ? 'power' : String(farPlaceholder.kind ?? 'custom') })).id;
+      const kind = isFeedCode(code) ? 'power' : code === PANIC_CODE ? PANIC_SOURCE_KIND : String(farPlaceholder.kind ?? 'custom');
+      const placeholderId = target ? String(target.id) : (await g.create('placeholder', { project_id: cable.project_id, label: r.far, kind })).id;
       await g.setFields('cable_end', String(far.id), { placeholder_id: placeholderId, from_text: r.far });
     } else {
       await g.setField('cable_end', String(far.id), 'from_text', r.far);
     }
   });
 }
+
+/**
+ * Pick the source of a panic input (T206, D300 (6)): `endId` is the end naming where a device's
+ * panic comes from (`panicInputEnds`: a `P` cable whose one device end is no EBDK). A placeholder
+ * of the project (pick or add, as the endpoint picker) or an EBDK — then the cable is that EBDK's
+ * own run, no second cable is made, and R2g drafts none for it (`writePanicSource`). The device
+ * end's From follows when it named the old source. One `Field survey` group, or none if unchanged.
+ */
+export async function setPanicSource(editor: Editor, endId: string, pick: { kind: 'placeholder' | 'device'; id: string }): Promise<Op[]> {
+  const store = editor.store;
+  const end = await store.get<Row>('cable_end', endId);
+  if (!end || end.deleted_at) throw new OpError('This connection end is not on this iPad.');
+  const cable = await store.get<Row>('cable', String(end.cable_id));
+  if (!cable || cable.deleted_at || cable.project_id !== editor.projectId) throw new OpError('This connection is not in this project.');
+  const ends = await store.list<Row>('cable_end', { where: 'cable_id = ? AND deleted_at IS NULL', params: [String(cable.id)], orderBy: 'side, id' });
+  const types = await loadDeviceTypes(store);
+  const devices = new Map<string, Row>();
+  for (const e of ends) {
+    const d = str(e.device_id) ? await store.get<Row>('device', String(e.device_id)) : null;
+    if (d) devices.set(String(d.id), d);
+  }
+  const input = panicInputEnds(str(cable.cable), ends, (id) => (devices.has(id) ? roleOfDevice(types, devices.get(id)!) : null));
+  if (!input || input.sourceEnd?.id !== endId) throw new OpError("This end is not the source of a device's panic input.");
+  const device = devices.get(String(input.deviceEnd.device_id))!;
+  const levelCode = async (levelId: string | null) => (levelId ? str((await store.get<Row>('level', levelId))?.level) : null);
+  let target: PanicSourcePick;
+  if (pick.kind === 'placeholder') {
+    const ph = await store.get<Row>('placeholder', pick.id);
+    if (!ph || ph.deleted_at || ph.project_id !== editor.projectId) throw new OpError('That placeholder is not in this project.');
+    target = { kind: 'placeholder', id: String(ph.id), label: String(ph.label) };
+  } else {
+    const d = await store.get<Row>('device', pick.id);
+    const lv = d ? await store.get<Row>('level', String(d.level_id)) : null;
+    if (!d || d.deleted_at || !lv || lv.project_id !== editor.projectId) throw new OpError('That device is not in this project.');
+    checkPanicSourceDevice(roleOfDevice(types, d));
+    target = { kind: 'device', id: String(d.id), levelId: String(d.level_id), levelCode: str(lv.level), text: nameOf(d) ?? 'EBDK' };
+  }
+  const params = await loadRuleParams(store, editor.projectId);
+  const ctx = { params, device: { text: nameOf(device), levelId: str(device.level_id), levelCode: await levelCode(str(device.level_id)) }, toText };
+  return editor.group(FIELD_SURVEY, async (g) => {
+    await writePanicSource(g, { deviceEnd: input.deviceEnd, sourceEnd: input.sourceEnd! }, target, ctx);
+  });
+}
+
+/** A device as a run's From names it: its panel tag, else its Device text, else its ID. */
+const nameOf = (d: Row) => deviceFromText({ panel_name: str(d.panel_name), device: str(d.device), display_id: str(d.display_id) });
 
 /**
  * Point an end at a placeholder (D26) — the endpoint picker. Only an end that is not a device may

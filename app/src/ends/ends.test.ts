@@ -7,7 +7,7 @@ import { loadLevelPlan } from '../plan/data';
 import { DEMO_LEVEL_07_ID, DEMO_LEVEL_ID, ensureDemoCardExtras, ensureDemoJumpExtras, ensureDemoLevel } from '../plan/demo';
 import { setRuleParam } from '@field-survey/rules';
 
-import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndStatus, setEndText } from './actions';
+import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndStatus, setEndText, setPanicSource } from './actions';
 import { CONNECTION_PHRASES, loadCableEnds, riserCheck } from './model';
 
 const ME = uuidv7();
@@ -275,5 +275,94 @@ describe('Fed from on a power feed (T205, D300 (5), D307)', () => {
     expect(ops.find((o) => o.field === 'fed_from')).toMatchObject({ entity_kind: 'cable', now: null, was: 'LP-2A / 14', change_type: 'Correction' });
     expect(new Set(ops.map((o) => o.group_id)).size).toBe(1);
     expect((await loadCableEnds(store, a))!.fedFrom).toMatchObject({ applies: false, value: null });
+  });
+});
+
+describe('the source of a panic input (T206, D300 (6))', () => {
+  /** A relay panel on 06M receiving panic from the project's source placeholder (an R2g input, accepted), and an EBDK on 06M and on 07. */
+  async function withPanic() {
+    const store = await Store.open(new BetterSqliteDriver(), { installId: 'i', search: 'like' });
+    const project = uuidv7();
+    let clock = 1_760_300_000_000;
+    const editor = new Editor(store, { projectId: project, userId: ME, now: () => new Date((clock += 1000)).toISOString() });
+    const level = (await editor.create('level', { project_id: project, level: '06M', floor_order: 1, numbering_group_id: uuidv7(), in_scope: true }, CTX)).id;
+    const l07 = (await editor.create('level', { project_id: project, level: '07', floor_order: 2, numbering_group_id: uuidv7(), in_scope: true }, CTX)).id;
+    const panel = (await editor.create('device', { level_id: level, category: 'Power Distribution', device: 'ERP48', panel_name: 'CT06LCPA', display_id: '06M-04' }, CTX)).id;
+    const ebdk07 = (await editor.create('device', { level_id: l07, category: 'Emergency Equipment', device: 'EBDK', display_id: '07-02' }, CTX)).id;
+    const ebdk = (await editor.create('device', { level_id: level, category: 'Emergency Equipment', device: 'EBDK', display_id: '06M-03' }, CTX)).id;
+    const source = (await editor.create('placeholder', { project_id: project, label: 'Panic source (by others)', kind: 'external' }, CTX)).id;
+    const cable = uuidv7();
+    const [a, b] = [uuidv7(), uuidv7()];
+    await editor.create('cable', { id: cable, project_id: project, cable: 'P', qty: 1, single_row: true, origin: 'library', end_a_id: a, end_b_id: b }, CTX);
+    await editor.create('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: panel, level_id: level, from_text: 'Panic source (by others)', to_text: 'CT06LCPA', status: 'Installed, untested' }, CTX);
+    await editor.create('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'placeholder', placeholder_id: source, level_id: level, from_text: 'Panic source (by others)' }, CTX);
+    const ends = async () =>
+      (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ?', params: [cable], orderBy: 'side' })).map((e) => [e.endpoint_kind, e.device_id ?? e.placeholder_id, e.level_id, e.from_text, e.to_text ?? null]);
+    return { store, editor, project, level, l07, panel, ebdk, ebdk07, source, cable, a, b, ends };
+  }
+
+  it("the source end offers the project's EBDKs, this level first; picking one makes the run that EBDK's — one cable, one group, the From follows", async () => {
+    const { store, editor, level, l07, panel, ebdk, ebdk07, source, a, b, ends } = await withPanic();
+    expect((await loadCableEnds(store, a))!.panicSource).toEqual({
+      endId: b,
+      ebdks: [
+        { id: ebdk, label: '06M-03 EBDK', levelCode: '06M', current: false },
+        { id: ebdk07, label: '07-02 EBDK', levelCode: '07', current: false },
+      ],
+    });
+    expect((await loadCableEnds(store, b))!.panicSource!.endId).toBe(b); // opened from the source end: the same
+    const ops = await setPanicSource(editor, b, { kind: 'device', id: ebdk });
+    expect(new Set(ops.map((o) => o.group_id)).size).toBe(1);
+    expect(ops.every((o) => o.change_type === 'Field survey')).toBe(true);
+    expect(await ends()).toEqual([
+      ['device', panel, level, 'EBDK', 'CT06LCPA'],
+      ['device', ebdk, level, 'EBDK', 'Panic to CT06LCPA'],
+    ]);
+    expect(await store.list('cable', { where: "cable = 'P' AND deleted_at IS NULL" })).toHaveLength(1);
+    // still the panel's input: the source end now names the EBDK, and the picker shows it current
+    expect((await loadCableEnds(store, a))!.panicSource).toMatchObject({ endId: b, ebdks: [{ id: ebdk, current: true }, { id: ebdk07, current: false }] });
+    // an EBDK on another floor: its level, and its To names the panel's
+    await setPanicSource(editor, b, { kind: 'device', id: ebdk07 });
+    expect((await ends())[1]).toEqual(['device', ebdk07, l07, 'EBDK', 'Panic to Level 06M CT06LCPA']);
+    // back to a placeholder: the From that named the EBDK follows; picking the same again writes nothing
+    await setPanicSource(editor, b, { kind: 'placeholder', id: source });
+    expect(await ends()).toEqual([
+      ['device', panel, level, 'Panic source (by others)', 'CT06LCPA'],
+      ['placeholder', source, l07, 'Panic source (by others)', null],
+    ]);
+    expect(await setPanicSource(editor, b, { kind: 'placeholder', id: source })).toEqual([]);
+    // a From a person typed stays
+    await setEndText(editor, a, 'from_text', 'FACP relay 3');
+    await setPanicSource(editor, b, { kind: 'device', id: ebdk });
+    expect((await ends())[0]).toEqual(['device', panel, level, 'FACP relay 3', 'CT06LCPA']);
+  });
+
+  it("refuses a device that is no EBDK and an end that is not the source; an EBDK's own run and other codes have no source to pick", async () => {
+    const { store, editor, project, level, panel, ebdk, a, b } = await withPanic();
+    await expect(setPanicSource(editor, b, { kind: 'device', id: panel })).rejects.toThrow(/Only an EBDK creates a panic output/);
+    await expect(setPanicSource(editor, a, { kind: 'device', id: ebdk })).rejects.toThrow(/not the source/);
+    // the EBDK's own run, its far end still to pick: no input, so no source
+    const run = uuidv7();
+    const [x, y] = [uuidv7(), uuidv7()];
+    await editor.create('cable', { id: run, project_id: project, cable: 'P', qty: 3, single_row: true, origin: 'library', end_a_id: x, end_b_id: y }, CTX);
+    await editor.create('cable_end', { id: x, cable_id: run, side: 'A', endpoint_kind: 'device', device_id: ebdk, level_id: level, from_text: 'EBDK' }, CTX);
+    await editor.create('cable_end', { id: y, cable_id: run, side: 'B', endpoint_kind: null, level_id: level }, CTX);
+    expect((await loadCableEnds(store, x))!.panicSource).toBeNull();
+    await expect(setPanicSource(editor, y, { kind: 'device', id: ebdk })).rejects.toThrow(/not the source/);
+    // a power feed is no panic input
+    const feed = await withFeed();
+    expect((await loadCableEnds(feed.store, feed.a))!.panicSource).toBeNull();
+  });
+
+  it("a code change to panic on a rack reads its input's texts and makes the source placeholder (kind external)", async () => {
+    const { store, editor, rack, cable, a, ends, placeholder } = await withFeed();
+    await setConnectionCode(editor, cable, 'P');
+    const src = await placeholder('Panic source (by others)');
+    expect(src).toMatchObject({ kind: 'external' });
+    expect(await ends()).toEqual([
+      ['Panic source (by others)', 'Equipment Rack 18U', rack],
+      ['Panic source (by others)', null, src!.id],
+    ]);
+    expect((await loadCableEnds(store, a))!.panicSource).toMatchObject({ endId: expect.any(String), ebdks: [] });
   });
 });

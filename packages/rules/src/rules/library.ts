@@ -19,6 +19,7 @@ import { DEFAULT_PARAMS, type ParamRef, type RuleParams } from '../params';
 import type { Rule, RuleContext } from '../rule';
 import type { DeviceRow, LibraryTypeRow, PlaceholderRow } from '../snapshot';
 import { feedSource, isFeedCode } from './feeds';
+import { isPanicInput, panicSource } from './panic';
 import { SIGNAL, cableOf, deviceLabel, str } from './shared';
 
 /** The cable codes a library row may name (CLAUDE.md §3). */
@@ -405,9 +406,11 @@ export function deviceCables(ctx: RuleContext, d: DeviceRow): DeviceCables<Libra
  * the device's role) — the far end `R2g.far` and the starting status `R2g.status`. A text typed on
  * the row wins. A power feed (`isFeedCode`: 120V, 277V, 208V …, T204) reads From its source To the
  * device: with no setting its From and far end are `<n>v Power` and its To `deviceText`, the
- * device's own name. A panic run has no far end and no To among the defaults: it runs to a device
- * a person picks, never to a generic label (D293 (1), D294). `params` are the settings read, for
- * the proposal's `params`.
+ * device's own name. A panic run starts at the EBDK (T206, D300 (6)): on an EBDK it has no far end
+ * and no To among the defaults — it runs to a device a person picks, never to a generic label
+ * (D293 (1), D294); on any other device it is an input, From `R2g.panic_source` (`Panic source
+ * (by others)`) To `deviceText`, its far end on that source (`isPanicInput`). `params` are the
+ * settings read, for the proposal's `params`.
  */
 export function fillLibraryCable(c: LibraryCable, role: Role, params: RuleParams = DEFAULT_PARAMS, deviceText: string | null = null): { cable: LibraryCable; params: ParamRef[] } {
   const refs: ParamRef[] = [];
@@ -417,9 +420,14 @@ export function fillLibraryCable(c: LibraryCable, role: Role, params: RuleParams
     return typeof v === 'string' && v.trim() !== '' ? v : null;
   };
   const feed = isFeedCode(c.code);
-  const from = c.from ?? read('from') ?? (feed ? feedSource(c.code) : null);
-  const to = c.to ?? (feed ? read('to_120v', role) : null) ?? read('to') ?? (feed ? deviceText : null);
-  const far = c.far ?? read('far') ?? (feed ? feedSource(c.code) : null);
+  let source: string | null = null;
+  if (isPanicInput(c.code, role)) {
+    refs.push(['R2g', 'panic_source']);
+    source = panicSource(params);
+  }
+  const from = c.from ?? (source ?? read('from') ?? (feed ? feedSource(c.code) : null));
+  const to = c.to ?? (source ? deviceText : ((feed ? read('to_120v', role) : null) ?? read('to') ?? (feed ? deviceText : null)));
+  const far = c.far ?? (source ?? read('far') ?? (feed ? feedSource(c.code) : null));
   let status = c.status;
   if (!status) {
     const s = read('status');
@@ -474,7 +482,7 @@ function countCode(ctx: RuleContext, d: DeviceRow, code: string): number {
 export const R2g: Rule = {
   id: 'R2g',
   title: 'Device-type library cables',
-  text: "A device's cables come from the Library (D290): the default cables of its accepted type, and of the accessories it carries (D288), are offered as drafts where the device lacks them. A run whose row gives no text takes its From / To / far end / starting status from the per-code settings (0-10V → Fixtures; a power feed — 120V, 277V, 208V — from its source, <n>v Power, To by what it feeds); a panic run's far end is left for a person to pick (D294). Optional cables are offered on the card, never drafted (D292 (3)). Unison (U) stays per level (R2e).",
+  text: "A device's cables come from the Library (D290): the default cables of its accepted type, and of the accessories it carries (D288), are offered as drafts where the device lacks them. A run whose row gives no text takes its From / To / far end / starting status from the per-code settings (0-10V → Fixtures; a power feed — 120V, 277V, 208V — from its source, <n>v Power, To by what it feeds). Panic starts at the EBDK (D300 (6)): an EBDK's panic run goes to a device a person picks (D294); a panic run on any other device comes From the panic source placeholder (Panic source (by others)) To the device, and once a person picks an EBDK as its source it is that EBDK's run — one cable, drafted for neither again. Optional cables are offered on the card, never drafted (D292 (3)). Unison (U) stays per level (R2e).",
   run(ctx) {
     for (const d of ctx.index.device.values()) {
       const plan = deviceCables(ctx, d);

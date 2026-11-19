@@ -1,0 +1,40 @@
+# T206 (D300 (6)): panic starts at the EBDK. 06M-02's panic run C-08 (the master's: From its tag To
+# "EBDK panic wire", its far end the EBDK 06M-03) is a panic input: its other end offers "Change the
+# panic source…" with the project's EBDKs above the placeholders. The source → the placeholder
+# "Panic source (by others)" (seeded with the project, kind External) → back to 06M-03: the same
+# cable each time (its C-08 stays), never a second. Starts and ends on 06M-02's card (_ends-wire).
+appId: productions.luminarytechnology.fieldsurvey
+---
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: card.conn.C-08
+- runFlow:
+    file: _open-end.yaml
+    env:
+      CONN: C-08
+- assertVisible: 'Other end: 06M-03.*'
+- assertNotVisible:
+    id: end.other.placeholder          # the source end is no plain placeholder end
+- tapOn:
+    id: end.other.source
+- assertVisible: Where the panic comes from
+- assertVisible:
+    id: 'source\.device\.06M-03.*'
+- tapOn:
+    id: placeholder.pick.Panic source (by others)
+- extendedWaitUntil:
+    visible: 'Other end: Panic source \(by others\)'
+    timeout: 10000
+- assertVisible: C-08                  # the same row: no second cable
+# and back: the EBDK picked as the source makes the run its own again
+- tapOn:
+    id: end.other.source
+- tapOn:
+    id: 'source\.device\.06M-03.*'
+- extendedWaitUntil:
+    visible: 'Other end: 06M-03.*'
+    timeout: 10000
+- assertVisible: C-08
+- tapOn:
+    id: end.back

@@ -75,6 +75,32 @@ describe('power feeds: one notion of a voltage feed (T204, D300 (3), (4))', () =
     expect(codeTexts(DEFAULT_PARAMS, '277V', 'other', 'Gateway')).toEqual({ from: '277v Power', to: 'Gateway', far: '277v Power' });
     expect(codeTexts(DEFAULT_PARAMS, '0-10V', 'relay_panel', 'CT06LCPA')).toEqual({ from: 'CT06LCPA', to: 'Fixtures', far: 'Fixtures' });
     expect(codeTexts(DEFAULT_PARAMS, 'X', 'relay_panel', 'CT06LCPA')).toEqual({ from: 'CT06LCPA', to: null, far: null });
+    // panic starts at the EBDK (T206): an input on any other device, From its source To the device
+    expect(codeTexts(DEFAULT_PARAMS, 'P', 'relay_panel', 'CT06LCPA')).toEqual({ from: 'Panic source (by others)', to: 'CT06LCPA', far: 'Panic source (by others)' });
+    expect(codeTexts(DEFAULT_PARAMS, 'P', 'ebdk', 'EBDK')).toEqual({ from: 'EBDK', to: null, far: null });
+  });
+
+  it("a connection's code change to or from panic follows the input's texts by role (T206)", () => {
+    const panel = { role: 'relay_panel' as const, deviceText: 'CT06LCPA' };
+    // a panel's 0-10V row → P: From the source, To the panel, the far end on the source
+    expect(refillEndTexts({ ...panel, was: '0-10V', now: 'P', from: 'CT06LCPA', to: 'Fixtures', far: 'Fixtures' })).toEqual({
+      from: 'Panic source (by others)',
+      to: 'CT06LCPA',
+      far: 'Panic source (by others)',
+      changed: ['from', 'far', 'to'],
+    });
+    // and back: every text the input generated follows the 0-10V settings
+    expect(refillEndTexts({ ...panel, was: 'P', now: '0-10V', from: 'Panic source (by others)', to: 'CT06LCPA', far: 'Panic source (by others)' })).toEqual({
+      from: 'CT06LCPA',
+      to: 'Fixtures',
+      far: 'Fixtures',
+      changed: ['from', 'far', 'to'],
+    });
+    // an input whose source a person picked (an EBDK's name) keeps it
+    expect(refillEndTexts({ ...panel, was: 'P', now: '0-10V', from: 'EBDK', to: 'CT06LCPA', far: null }).from).toBe('EBDK');
+    // the project's own label is what "generated" means
+    const own = projectParams({ 'R2g.panic_source': 'Fire alarm (by others)' });
+    expect(refillEndTexts({ ...panel, was: 'P', now: '120V', from: 'Fire alarm (by others)', to: 'CT06LCPA', far: 'Fire alarm (by others)' }, own)).toMatchObject({ from: '120v Power', far: '120v Power' });
   });
 });
 

@@ -76,6 +76,8 @@ SEED_PLACEHOLDERS: tuple[tuple[str, str], ...] = (
     (POWER_LABEL, "power"),
     *((feed_label(c), "power") for c in FEED_CODES if feed_label(c) != POWER_LABEL),
     (BUS_LABEL, "station_bus"),
+    # T206 (D300 (6)): the third-party source of a panic input (rules `R2g.panic_source`)
+    ("Panic source (by others)", "external"),
     ("Level 09", "level_not_in_scope"),
     ("Level 10", "level_not_in_scope"),
     ("Level 11", "level_not_in_scope"),

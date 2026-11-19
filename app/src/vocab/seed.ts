@@ -82,6 +82,8 @@ export const SEED_PLACEHOLDERS: readonly { label: string; kind: PlaceholderKind 
   { label: '277v Power', kind: 'power' },
   { label: '208v Power', kind: 'power' },
   { label: 'Stations & Sensors', kind: 'station_bus' },
+  // T206 (D300 (6)): the third-party source of a panic input (rules `R2g.panic_source`)
+  { label: 'Panic source (by others)', kind: 'external' },
   { label: 'Level 09', kind: 'level_not_in_scope' },
   { label: 'Level 10', kind: 'level_not_in_scope' },
   { label: 'Level 11', kind: 'level_not_in_scope' },

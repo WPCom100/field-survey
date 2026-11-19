@@ -2,7 +2,8 @@
  * Connection end editor (T22, Phase 3 §4.5) in the plan's side panel: the cable with both ends
  * stacked — the end it was opened on first — each with status buttons, note (with phrase chips),
  * From / To text (D32) and who surveyed it, a power feed's Fed from under its device end's From
- * (T205, D307); the riser label check; "Jump to" the far end's device
+ * (T205, D307), a panic input's source picked among the placeholders and the project's EBDKs
+ * (T206, D300 (6)); the riser label check; "Jump to" the far end's device
  * (on this level: select it; on another: open that level's plan with the pin lit). Every tap is
  * one op (D45), `Field survey` (D96). Each end shows the photos linked to it (D128, T65); its
  * 📷 Photo preselects that end in the caption sheet. ⋯ → Delete… removes the cable with both ends
@@ -22,7 +23,7 @@ import { pinStyleFor } from '../plan/pins';
 import { useReload } from '../sync/useReload';
 import { Btn, Chip, FormActions, PanelHeader, color, fieldStyles, font, hit, hitSlopTo, radius, space, tabular, tinted } from '../ui';
 import { PlaceholderPicker } from '../vocab/PlaceholderPicker';
-import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndPlaceholder, setEndStatus, setEndText } from './actions';
+import { setCableFedFrom, setCableTermKit, setConnectionCode, setEndNote, setEndPlaceholder, setEndStatus, setEndText, setPanicSource } from './actions';
 import { CABLE_NAME, loadCableEnds, type CableView, type EndView } from './model';
 
 const CHIPS_SHOWN = 4;
@@ -333,7 +334,9 @@ function EndSection(props: {
   const where = ep.kind === 'device' ? `${ep.label}${ep.model ? ` ${ep.model}` : ''}` : ep.kind === 'placeholder' || ep.kind === 'draft' ? ep.label : '(no endpoint)';
   const level = end.levelCode ? ` (Level ${end.levelCode})` : '';
   const [picking, setPicking] = useState(false);
-  const canPick = !readOnly && !!props.editor && ep.kind !== 'device';
+  // T206: the source of a device's panic input — a placeholder or an EBDK, a device end included
+  const source = view.panicSource?.endId === end.id ? view.panicSource : null;
+  const canPick = !readOnly && !!props.editor && (!!source || ep.kind !== 'device');
   const canJump = !!end.jump && (end.jump.sameLevel || props.canOpenLevels);
 
   return (
@@ -347,16 +350,34 @@ function EndSection(props: {
       </View>
       {ep.kind === 'draft' ? <Text style={styles.muted}>Its device is not on the plan yet.</Text> : null}
       {canPick && !picking ? (
-        <Btn title={ep.kind === 'placeholder' ? 'Change placeholder…' : 'Choose placeholder…'} small onPress={() => setPicking(true)} testID={`end.${props.side}.placeholder`} />
+        source ? (
+          <Btn title={ep.kind === 'none' ? 'Choose the panic source…' : 'Change the panic source…'} small onPress={() => setPicking(true)} testID={`end.${props.side}.source`} />
+        ) : (
+          <Btn title={ep.kind === 'placeholder' ? 'Change placeholder…' : 'Choose placeholder…'} small onPress={() => setPicking(true)} testID={`end.${props.side}.placeholder`} />
+        )
       ) : null}
       {canPick && picking ? (
-        <PlaceholderPicker
-          store={props.store}
-          editor={props.editor!}
-          currentLabel={ep.kind === 'placeholder' ? ep.label : null}
-          onPick={(id) => run((e) => setEndPlaceholder(e, end.id, id))}
-          onClose={() => setPicking(false)}
-        />
+        source ? (
+          <PlaceholderPicker
+            store={props.store}
+            editor={props.editor!}
+            title="Where the panic comes from"
+            devicesTitle="An EBDK: the run is the EBDK's own (one cable)"
+            devices={source.ebdks}
+            onPickDevice={(id) => run((e) => setPanicSource(e, end.id, { kind: 'device', id }))}
+            currentLabel={ep.kind === 'placeholder' ? ep.label : null}
+            onPick={(id) => run((e) => setPanicSource(e, end.id, { kind: 'placeholder', id }))}
+            onClose={() => setPicking(false)}
+          />
+        ) : (
+          <PlaceholderPicker
+            store={props.store}
+            editor={props.editor!}
+            currentLabel={ep.kind === 'placeholder' ? ep.label : null}
+            onPick={(id) => run((e) => setEndPlaceholder(e, end.id, id))}
+            onClose={() => setPicking(false)}
+          />
+        )
       ) : null}
       <View style={styles.rowWrap}>
         {vocab.CONNECTION_STATUS.map((s) => {

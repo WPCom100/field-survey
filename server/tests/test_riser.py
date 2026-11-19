@@ -381,6 +381,52 @@ def test_feeds_read_from_their_source():
     assert (c.from_label, c.to_label) == ("CT05LCPA", "TO LOAD CKTS")
 
 
+def test_panic_runs_start_at_the_ebdk():
+    """T206 (D300 (6)): "The only device that creates a panic output is the EBDK". A panic bubble
+    the model reads from the relay panel to the EBDK is drafted From the EBDK To the panel; one it
+    reads the right way round stays so; a panic run between two other devices keeps the drawing's
+    order (no third-party source is guessed from the riser: its far end comes from the drawing,
+    D294)."""
+    b, sheet, crop = _one_device_band("CT06LCPA", "ERP24", "relay_panel", "Power Distribution")
+    ebdk = rx.Device(
+        id="new-2",
+        band=b,
+        role="ebdk",
+        category="Emergency Equipment",
+        model="EBDK",
+        model_raw="EBDK",
+        name=None,
+        qty=1,
+        qty_source="model",
+        accessories=[],
+        bbox=[100.0, 10.0, 40.0, 40.0],
+        label="EBDK",
+        extraction="model",
+        confidence=0.85,
+    )
+    sheet.devices.append(ebdk)
+
+    def draft(frm: str, to: str):
+        sheet.bubbles.clear()
+        item = {"bubble_id": "new-b1", "code": "P", "from_device": frm, "to_device": to}
+        item.update(bbox=[70, 20, 10, 6], confidence=0.8)
+        rx.apply_answer(sheet, b, crop, {"cables": [item]})
+        (c,) = rx.build(rx.Riser([sheet]), tower_target()).cables
+        ends = {x["side"]: x["label"] for x in c.candidates if x["side"] in ("from", "to")}
+        return c, ends
+
+    for frm, to in (("new-1", "new-2"), ("new-2", "new-1")):
+        c, ends = draft(frm, to)
+        assert c.code == "P"
+        assert (c.from_label, c.to_label) == ("EBDK", "CT06LCPA")
+        assert ends == {"from": "EBDK", "to": "CT06LCPA"}
+        assert "endpoint:unresolved" not in c.conflicts
+    # neither end an EBDK: as drawn
+    ebdk.role, ebdk.label = "relay_panel", "CT06LCPB"
+    c, ends = draft("new-1", "new-2")
+    assert ends == {"from": "CT06LCPA", "to": "CT06LCPB"}
+
+
 def test_trunk_labels_resolve_by_role():
     """T115: `TO RELAY PANEL LEVEL 06` / `TO EQUIP RACK LEVEL 06` name the device of that role on
     the level (`device_on`), whatever its category text says."""
@@ -512,6 +558,16 @@ def test_build_without_a_bom_or_endpoints(analysed):
     assert to06.candidates[0]["kind"] == "draft_device"  # the rack draft on band 06
     to16 = next(c for c in labelled if c.source_ref["label"] == "TO ERn4 LEVEL 16")
     assert to16.to_level_id is None and to16.candidates[0]["label"] == "Level 16"
+    # panic starts at the EBDK (T206, D300 (6)): every traced panic run is drafted From its EBDK
+    # To the panel, though the trace (and the prompts) read it from the panel
+    panic = [c for c in runs if c.code == "P"]
+    assert len(panic) == 15
+    for c in panic:
+        frm = [x for x in c.candidates if x["side"] == "from"]
+        # the device first; a level not in scope adds its `Level nn` after it
+        to = [x for x in c.candidates if x["side"] == "to"]
+        assert (c.from_label, [x["label"] for x in frm]) == ("EBDK", ["EBDK"]), c.source_ref
+        assert to[0]["kind"] == "draft_device" and to[0]["label"] == c.to_label != "EBDK"
     rest = [c for c in runs if not c.source_ref["label"] and not c.source_ref.get("traced")]
     assert len(rest) == 2  # through CT02LCPB's bubbles, which have no vector ink
     assert all("endpoint:unresolved" in c.conflicts and c.confidence == 0 for c in rest)
@@ -586,7 +642,9 @@ def test_runs_traced_to_their_far_ends(analysed, riser_pdf):
     b4 = by[("11", "b4")]
     assert name(b4, "from") == "UFMP4" and b4.to_ref.name == rx.RACK_NAME and not b4.twin
     assert b4.to_level_code == "06"
-    # in-band: a panic run leaves the panel for its EBDK; the rack's network to the touchscreen
+    # in-band: the trace reads a panic run from the panel to its EBDK, as its prompts and their
+    # recorded answers quote it (the draft turns it round, T206); the rack's network to the
+    # touchscreen
     b3 = by[("12", "b3")]
     assert (name(b3, "from"), name(b3, "to")) == ("CT12LCPB", "EBDK")
     assert all(

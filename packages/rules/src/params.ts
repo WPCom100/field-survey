@@ -183,8 +183,9 @@ export const PARAMS: readonly ParamSpec[] = [
   { rule: 'R4b', key: 'notes', kind: 'text', label: 'Notes', changes: 'The Notes of each kit part.', default: 'Need to be ordered' },
   // --- R2g: library runs (T199, D290 (3), D293). What a run gets where its row in the Library
   // gives no text of its own; a text typed on the row wins. These carry the values R2c / R2d wrote
-  // by role before the by-role tables retired. A panic (P) run has no far end and no To here: it
-  // runs to a device a person picks (D293 (1), D294).
+  // by role before the by-role tables retired. An EBDK's panic (P) run has no far end and no To
+  // here: it runs to a device a person picks (D293 (1), D294); a panic run on any other device is
+  // an input From `panic_source` To the device (T206, D300 (6)).
   // A power feed (120V, 277V, 208V — any `<n>V` code, T204) reads From its source To the device.
   {
     rule: 'R2g',
@@ -212,8 +213,16 @@ export const PARAMS: readonly ParamSpec[] = [
     kind: 'text_by_code',
     sparse: true,
     label: 'Far end per cable code',
-    changes: 'The far end of a library run whose row names none: the project\'s placeholder of that label, else the text — a power feed\'s source. No entry: the far end is left for a person to pick (a panic run\'s is a device, D294); a power feed with none ends on "<n>v Power".',
+    changes: 'The far end of a library run whose row names none: the project\'s placeholder of that label, else the text — a power feed\'s source. No entry: the far end is left for a person to pick (an EBDK\'s panic run goes to a device, D294); a power feed with none ends on "<n>v Power".',
     default: { '0-10V': 'Fixtures', '120V': '120v Power', '277V': '277v Power', '208V': '208v Power' },
+  },
+  {
+    rule: 'R2g',
+    key: 'panic_source',
+    kind: 'text',
+    label: 'Panic source of a device that receives panic',
+    changes: 'Only an EBDK creates a panic output (D300 (6), T206): a panic (P) run on any other device reads From this source To the device, its far end on the project\'s placeholder of this label (else the text). On the connection a person picks or adds another placeholder, or picks an EBDK: the run is then that EBDK\'s, one cable. The per-code From / To / far end of P are an EBDK\'s.',
+    default: 'Panic source (by others)',
   },
   { rule: 'R2g', key: 'status', kind: 'status_by_code', sparse: true, label: 'Starting status per cable code', changes: 'The status a library run starts with where its row gives none. No entry: Unsurveyed. P is treated as run.', default: { P: 'Installed, untested' } },
   // --- R2e: the Unison bus per level
