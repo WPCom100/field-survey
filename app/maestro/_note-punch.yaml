@@ -1,0 +1,135 @@
+# T209 (D300 (9), D311): a punch item made from a note, by a person's tap only. On 06M-02's card:
+# its Notes "Missing cover on a wall switch" (Landry's example) → Make punch item → the form holds
+# the note as its Item and waits for a Type and an Owner (none preselected) → Missing part · EC →
+# Save: "Punch item made", the note unchanged, the item on the card. Then the panic run C-08's Note
+# → Make punch item → the Item edited → Replace Part · EC/ETC → Save: the end's Note unchanged and
+# the item on the card. Starts and ends on 06M-02's card (_ends-panic).
+appId: productions.luminarytechnology.fieldsurvey
+---
+# --- the device's Notes
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: card.notes
+# empty the master's note (a tap lands the cursor where it hits the text: twice, as _end-note-clear)
+- tapOn:
+    id: card.notes
+- eraseText: 200
+- tapOn:
+    id: card.notes
+- eraseText: 200
+- inputText: Missing cover on a wall switch
+- pressKey: Enter                 # blur: the note commits
+- runFlow:
+    file: _side-down.yaml          # the action sits under the note's chips
+    env:
+      ID: card.notes.punch
+- tapOn:
+    id: card.notes.punch
+- assertVisible:
+    id: card.punchForm.item
+    text: Missing cover on a wall switch
+- assertVisible: 'Linked to 06M-02 · Open'
+- assertVisible: Needs a Type and an Owner.
+- assertVisible:
+    id: card.punchForm.save
+    enabled: false
+- tapOn:
+    id: card.punchForm.type.Missing part
+- assertVisible:
+    id: card.punchForm.type.Missing part
+    text: ✓ Missing part
+- assertVisible: Needs an Owner.
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.punchForm.owner.EC
+- tapOn:
+    id: card.punchForm.owner.EC
+- assertNotVisible: Needs an Owner.
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.punchForm.save
+- tapOn:
+    id: card.punchForm.save
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: card.notes.punch.made
+- assertVisible:
+    id: card.notes.punch.made
+    text: '✓ Punch item made: Missing cover on a wall switch'
+- assertVisible:
+    id: card.notes
+    text: Missing cover on a wall switch      # the note stays
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.punch.Missing cover on a wall switch
+- assertVisible:
+    id: card.punch.Missing cover on a wall switch
+    text: '.*Missing part · EC · Open.*'      # NEW or its number: the sync may have run
+
+# --- an end's Note
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: card.conn.C-08
+- runFlow:
+    file: _open-end.yaml
+    env:
+      CONN: C-08
+- runFlow: _end-note-clear.yaml
+- inputText: Cover off the panic junction box
+- pressKey: Enter
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: end.this.note.punch
+- tapOn:
+    id: end.this.note.punch
+- assertVisible:
+    id: end.this.punchForm.item
+    text: Cover off the panic junction box
+- assertVisible: 'Linked to C-08 · 06M-02 · Open'
+# the Item is the person's to edit
+- tapOn:
+    id: end.this.punchForm.item
+- eraseText: 80
+- tapOn:
+    id: end.this.punchForm.item
+- eraseText: 80
+- inputText: Replace panic junction box cover
+- pressKey: Enter
+- tapOn:
+    id: end.this.punchForm.type.Replace Part
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: end.this.punchForm.owner.EC/ETC
+- tapOn:
+    id: end.this.punchForm.owner.EC/ETC
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: end.this.punchForm.save
+- tapOn:
+    id: end.this.punchForm.save
+- extendedWaitUntil:
+    visible:
+      id: end.this.note.punch.made
+      text: '✓ Punch item made: Replace panic junction box cover'
+    timeout: 10000
+- assertVisible:
+    id: end.this.note
+    text: Cover off the panic junction box     # the Note stays
+- tapOn:
+    id: end.back
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.punch.Replace panic junction box cover
+- assertVisible:
+    id: card.punch.Replace panic junction box cover
+    text: '.*Replace Part · EC/ETC · Open.*'

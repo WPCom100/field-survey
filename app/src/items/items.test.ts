@@ -1,11 +1,16 @@
-import { Editor, OpError, Store, uuidv7 } from '@field-survey/core';
+import { Editor, LIBRARY_STREAM, OpError, Store, uuidv7, vocab } from '@field-survey/core';
 import { BetterSqliteDriver } from '@field-survey/core/node';
 import { describe, expect, it } from 'vitest';
 
+import { setNotes } from '../card/actions';
+import { loadDeviceCard } from '../card/model';
+import { setEndNote } from '../ends/actions';
 import { loadLevelPlan } from '../plan/data';
-import { DEMO_LEVEL_07_ID, DEMO_LEVEL_ID, ensureDemoJumpExtras, ensureDemoLevel } from '../plan/demo';
+import { DEMO_LEVEL_07_ID, DEMO_LEVEL_ID, ensureDemoCardExtras, ensureDemoJumpExtras, ensureDemoLevel } from '../plan/demo';
+import { acceptSuggestion, addSuggestion } from '../suggestions/model';
 import { SEED_VOCAB } from '../vocab/seed';
 import { localDate, setItemNotes, setItemOwner, setPartStatus, setTrackingStatus } from './actions';
+import { loadPunchForm, makePunchFromNote, punchFormMissing } from './fromNote';
 import { loadItem } from './model';
 
 const ME = uuidv7();
@@ -171,5 +176,113 @@ describe('R3c address items in the editor (T162, D254)', () => {
       FS,
     );
     expect((await loadItem(store, 'punch', all.id, DEMO_LEVEL_ID))!.rule).toEqual({ kind: 'neuron', label: 'Neuron ID', all: true, missing: [] });
+  });
+});
+
+describe('a punch item made from a note (T209, D300 (9), D311)', () => {
+  async function withEnds() {
+    const s = await setup();
+    await ensureDemoCardExtras(s.store);
+    const panel = s.plan.devices.find((d) => d.label === '06M-01')!;
+    const card = (await loadDeviceCard(s.store, panel.id))!;
+    const conn = (label: string) => card.connections.find((c) => c.label === label)!;
+    return { ...s, panel, conn };
+  }
+
+  it("a device's Notes: the form names the device, Type and Owner offered with none picked; Save is one op group, an ordinary Open item; the note stays", async () => {
+    const { store, editor, panel } = await withEnds();
+    await setNotes(editor, panel.id, 'Missing cover on a wall switch');
+    await editor.create('vocab', { project_id: editor.projectId, list: 'punch_item', value: 'Replace wall plate' }, { change_type: 'Master edit', reason: 'test' });
+    const form = await loadPunchForm(store, { kind: 'device', id: panel.id });
+    expect(form).toMatchObject({ linkLabel: '06M-01', note: 'Missing cover on a wall switch', types: vocab.PUNCH_TYPE, owners: vocab.OWNER });
+    expect(form.itemChips).toEqual(['Replace wall plate']); // the project's punch_item list, as the draft Edit form's
+
+    // nothing guessed: Save waits for a Type and an Owner
+    expect(punchFormMissing({ item: 'Missing cover on a wall switch', type: null, owner: null })).toBe('Needs a Type and an Owner.');
+    expect(punchFormMissing({ item: ' ', type: 'Missing part', owner: null })).toBe('Needs an Item and an Owner.');
+    expect(punchFormMissing({ item: ' ', type: null, owner: null })).toBe('Needs an Item, a Type and an Owner.');
+    expect(punchFormMissing({ item: 'x', type: 'Missing part', owner: 'EC' })).toBeNull();
+
+    const before = (await loadDeviceCard(store, panel.id))!.punch.length;
+    const { id, ops } = await makePunchFromNote(editor, { kind: 'device', id: panel.id }, { item: '  Missing cover on a wall switch ', type: 'Missing part', owner: 'EC' });
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ entity_kind: 'punch_item', entity_id: id, kind: 'create', change_type: 'Field survey', user_id: ME, state: 'pending' });
+    expect(ops[0]!.group_id).toBeTruthy();
+    expect(ops[0]!.payload).toEqual({
+      id,
+      level_id: DEMO_LEVEL_ID,
+      device_id: panel.id,
+      cable_end_id: null,
+      item: 'Missing cover on a wall switch',
+      type: 'Missing part',
+      owner: 'EC',
+      tracking_status: 'Open',
+    });
+    const row = (await store.get<Row>('punch_item', id))!;
+    expect(row).toMatchObject({ number: null, rule_id: null, proposal_id: null, date_closed: null, notes: null });
+    expect(!!row.sort_last).toBe(false);
+    // on the card like any item, NEW until the server numbers it; the device's note untouched
+    const card = (await loadDeviceCard(store, panel.id))!;
+    expect(card.punch).toHaveLength(before + 1);
+    expect(card.punch.find((p) => p.id === id)).toMatchObject({ label: 'NEW', item: 'Missing cover on a wall switch', type: 'Missing part', owner: 'EC', tracking: 'Open', open: true });
+    expect(card.device.notes).toBe('Missing cover on a wall switch');
+    expect((await store.opsFor(panel.id)).filter((o) => o.field === 'notes')).toHaveLength(1); // only the note's own edit
+    // the item editor opens it as an ordinary item (no rule keeps it)
+    expect((await loadItem(store, 'punch', id, DEMO_LEVEL_ID))!).toMatchObject({ label: 'NEW', title: 'Missing cover on a wall switch', sub: 'Missing part', status: 'Open', owner: 'EC', rule: null });
+  });
+
+  it("an end's Note: the item links the end and its device on the end's level; the cable code's chips first; the Item as edited", async () => {
+    const { store, editor, panel, conn } = await withEnds();
+    const lib = editor.forStream(LIBRARY_STREAM);
+    await acceptSuggestion(lib, await addSuggestion(lib, store, { scope: 'code', ref: 'X', target: 'punch_item', text: 'Missing DMX termination kit' }));
+    const end = conn('C-03'); // X to 06M-03, its note "Run, not terminated; no term kit"
+    const form = await loadPunchForm(store, { kind: 'end', id: end.id });
+    expect(form).toMatchObject({ linkLabel: 'C-03 · 06M-01', note: 'Run, not terminated; no term kit', itemChips: ['Missing DMX termination kit'] });
+
+    const { id, ops } = await makePunchFromNote(editor, { kind: 'end', id: end.id }, { item: 'Cover plate missing at the gutter', type: 'Termination', owner: 'EC/ETC' });
+    expect(ops).toHaveLength(1);
+    expect(ops[0]!.payload).toMatchObject({ level_id: DEMO_LEVEL_ID, device_id: panel.id, cable_end_id: end.id, item: 'Cover plate missing at the gutter', type: 'Termination', owner: 'EC/ETC', tracking_status: 'Open' });
+    expect((await store.get<Row>('cable_end', end.id))!.note).toBe('Run, not terminated; no term kit'); // the note stays
+    expect((await loadDeviceCard(store, panel.id))!.punch.some((p) => p.id === id)).toBe(true);
+  });
+
+  it("an end on a placeholder links the end alone, on its cable's level; a far end on another level gives that level", async () => {
+    const { store, editor, conn } = await withEnds();
+    const fixturesEnd = (await store.list<Row>('cable_end', { where: `cable_id = (SELECT cable_id FROM cable_end WHERE id = ?) AND side = 'B'`, params: [conn('C-08').id] }))[0]!;
+    expect(fixturesEnd.level_id ?? null).toBeNull(); // the demo's placeholder end carries no level
+    await setEndNote(editor, String(fixturesEnd.id), 'Fixture whip cut short');
+    const form = await loadPunchForm(store, { kind: 'end', id: String(fixturesEnd.id) });
+    expect(form.linkLabel).toMatch(/ · Fixtures$/);
+    expect(form.note).toBe('Fixture whip cut short');
+    const made = await makePunchFromNote(editor, { kind: 'end', id: String(fixturesEnd.id) }, { item: 'Fixture whip cut short', type: 'Wiring', owner: 'EC' });
+    expect(made.ops[0]!.payload).toMatchObject({ level_id: DEMO_LEVEL_ID, device_id: null, cable_end_id: fixturesEnd.id });
+
+    // C-11's far end C-01 sits on Level 07 with its device there: the item is 07's
+    const far = (await store.list<Row>('cable_end', { where: `level_id = ? AND display_id = 'C-01'`, params: [DEMO_LEVEL_07_ID] }))[0]!;
+    const onFar = await makePunchFromNote(editor, { kind: 'end', id: String(far.id) }, { item: 'Rack door missing', type: 'Missing part', owner: 'ETC' });
+    expect(onFar.ops[0]!.payload).toMatchObject({ level_id: DEMO_LEVEL_07_ID, device_id: far.device_id, cable_end_id: far.id });
+  });
+
+  it('refuses an empty Item, a missing or unknown Type or Owner, a deleted device or connection, and writes nothing then', async () => {
+    const { store, editor, panel, conn } = await withEnds();
+    const source = { kind: 'device', id: panel.id } as const;
+    const count = async () => (await store.list<Row>('punch_item', { includeDeleted: true })).length;
+    const n = await count();
+    await expect(makePunchFromNote(editor, source, { item: '   ', type: 'Missing part', owner: 'EC' })).rejects.toThrow('needs an Item');
+    await expect(makePunchFromNote(editor, source, { item: 'x', type: null, owner: 'EC' })).rejects.toThrow('Pick a Type');
+    await expect(makePunchFromNote(editor, source, { item: 'x', type: 'Missing', owner: 'EC' })).rejects.toThrow(OpError);
+    await expect(makePunchFromNote(editor, source, { item: 'x', type: 'Missing part', owner: null })).rejects.toThrow('Pick an Owner');
+    await expect(makePunchFromNote(editor, source, { item: 'x', type: 'Missing part', owner: 'ETC/EC' })).rejects.toThrow(OpError);
+    await expect(makePunchFromNote(editor, { kind: 'device', id: uuidv7() }, { item: 'x', type: 'Missing part', owner: 'EC' })).rejects.toThrow('not on this iPad');
+    await expect(loadPunchForm(store, { kind: 'end', id: uuidv7() })).rejects.toThrow('not on this iPad');
+
+    const c03 = conn('C-03');
+    const cableId = String((await store.get<Row>('cable_end', c03.id))!.cable_id);
+    await editor.delete('cable', cableId, { change_type: 'Correction', reason: 'test' });
+    await expect(makePunchFromNote(editor, { kind: 'end', id: c03.id }, { item: 'x', type: 'Missing part', owner: 'EC' })).rejects.toThrow('deleted');
+    await editor.delete('device', panel.id, { change_type: 'Correction', reason: 'test' });
+    await expect(makePunchFromNote(editor, source, { item: 'x', type: 'Missing part', owner: 'EC' })).rejects.toThrow('deleted');
+    await expect(loadPunchForm(store, source)).rejects.toThrow('deleted');
+    expect(await count()).toBe(n);
   });
 });

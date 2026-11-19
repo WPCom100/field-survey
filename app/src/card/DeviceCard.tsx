@@ -3,7 +3,8 @@
  * T175 (D266, the "Plan · rail, card, status buttons" board) it is built on the UI system
  * (`app/src/ui`): a header with the ID, its badges, "model type" and "category · grid · room", ⋯ and
  * ×; Status as a two-column grid of swatch buttons with a check on the current one ("each tap
- * saves"); Notes with the vocabulary chips; rows for Type, the addresses `addressNeeds` asks for
+ * saves"); Notes with the vocabulary chips and "Make punch item" (T209: the punch form inline, the
+ * note as its Item); rows for the addresses `addressNeeds` asks for
  * (T146) and Photos with thumbnails and Camera / Library; collapsible sections with counts
  * (Accessories, Connections, Punch items, Parts, Quick actions, History) whose open state the card
  * keeps while it is open (`docs/ui-plan.md` §6); proposals as dashed DRAFT cards.
@@ -28,6 +29,7 @@ import { runQuickAction, type QuickAction } from '@field-survey/rules';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { PunchForm } from '../items/PunchForm';
 import { askTypeSetup, questionsForAccessory } from '../library/typeSetup';
 import { PhotoStrip } from '../photo/PhotoStrip';
 import { BadgeStrip } from '../plan/chips';
@@ -310,7 +312,7 @@ export function DeviceCard(props: DeviceCardProps) {
           ))}
         </View>
 
-        <NotesSection card={card} readOnly={readOnly} run={run} />
+        <NotesSection card={card} store={store} readOnly={readOnly} run={run} />
 
         {/* rows: the addresses the device needs or has (T146, D245), Photos; no Type row since T201 (D300 (12)) */}
         <View>
@@ -570,10 +572,18 @@ function Marks({ card, field }: { card: Card; field: string }) {
   );
 }
 
-function NotesSection({ card, readOnly, run }: { card: Card; readOnly: boolean; run: Run }) {
+/**
+ * Notes with their chips; "Make punch item" (T209, D300 (9)) while the box holds text: what is
+ * typed is committed, then the punch form opens under it with that text as the Item. The note stays.
+ */
+function NotesSection({ card, store, readOnly, run }: { card: Card; store: Store; readOnly: boolean; run: Run }) {
   const d = card.device;
   const [draft, setDraft] = useState(d.notes ?? '');
   const [more, setMore] = useState(false);
+  /** The open punch form's first Item text, or null; `made`: the last item it saved. */
+  const [form, setForm] = useState<string | null>(null);
+  const [made, setMade] = useState<string | null>(null);
+  const input = useRef<TextInput>(null);
   const focused = useRef(false);
   /** What the store has (or the last commit sent), so an unchanged blur writes nothing. */
   const saved = useRef(d.notes ?? '');
@@ -613,10 +623,14 @@ function NotesSection({ card, readOnly, run }: { card: Card; readOnly: boolean; 
         <Marks card={card} field="notes" />
       </FieldHead>
       <TextInput
+        ref={input}
         style={[fieldStyles.input, styles.notes, card.inReview.has('notes') && styles.reviewBorder]}
         value={draft}
         editable={!readOnly}
-        onChangeText={edit}
+        onChangeText={(t) => {
+          edit(t);
+          setMade(null);
+        }}
         onFocus={() => (focused.current = true)}
         onBlur={() => {
           focused.current = false;
@@ -646,6 +660,30 @@ function NotesSection({ card, readOnly, run }: { card: Card; readOnly: boolean; 
           {card.phrases.length > CHIPS_SHOWN ? <Chip label={more ? 'less ▴' : `more (${card.phrases.length - CHIPS_SHOWN}) ▾`} onPress={() => setMore((m) => !m)} /> : null}
         </View>
       )}
+      {!readOnly && form === null && draft.trim() ? (
+        <View style={styles.noteAction}>
+          <Btn
+            title="Make punch item"
+            kind="tertiary"
+            small
+            onPress={() => {
+              commit(typed.current);
+              input.current?.blur();
+              setMade(null);
+              setForm(typed.current.trim());
+            }}
+            testID="card.notes.punch"
+          />
+        </View>
+      ) : null}
+      {made !== null && form === null ? (
+        <Text style={styles.made} testID="card.notes.punch.made">
+          ✓ Punch item made: {made}
+        </Text>
+      ) : null}
+      {!readOnly && form !== null ? (
+        <PunchForm store={store} source={{ kind: 'device', id: d.id }} initialItem={form} testID="card.punchForm" run={run} onClose={() => setForm(null)} onMade={setMade} />
+      ) : null}
     </View>
   );
 }
@@ -1148,6 +1186,9 @@ const styles = StyleSheet.create({
   reviewText: { color: color.warning },
   chips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm },
   chip: { maxWidth: '100%' },
+  // "Make punch item" under the note (T209): left-aligned, under the chips
+  noteAction: { flexDirection: 'row', alignItems: 'center' },
+  made: { ...font.captionBold, color: color.success },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm },
   // rows (Type, addresses, Photos): the panel is 287 pt in portrait, so the label column is 80 and a
   // value may wrap to two lines rather than truncate

@@ -3,7 +3,8 @@
  * stacked — the end it was opened on first — each with status buttons, note (with phrase chips),
  * From / To text (D32) and who surveyed it, a power feed's Fed from under its device end's From
  * (T205, D307), a panic input's source picked among the placeholders and the project's EBDKs
- * (T206, D300 (6)); the riser label check; "Jump to" the far end's device
+ * (T206, D300 (6)); "Make punch item" under a Note that holds text (T209, D300 (9): the punch form
+ * inline, the Note as its Item, the end and its device linked); the riser label check; "Jump to" the far end's device
  * (on this level: select it; on another: open that level's plan with the pin lit). Every tap is
  * one op (D45), `Field survey` (D96). Each end shows the photos linked to it (D128, T65); its
  * 📷 Photo preselects that end in the caption sheet. ⋯ → Delete… removes the cable with both ends
@@ -17,6 +18,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import { appendPhrase, deleteCable, restoreCable } from '../card/actions';
 import type { JumpTarget } from '../card/model';
+import { PunchForm } from '../items/PunchForm';
 import { PhotoStrip } from '../photo/PhotoStrip';
 import { chipStyles } from '../plan/chips';
 import { pinStyleFor } from '../plan/pins';
@@ -334,6 +336,9 @@ function EndSection(props: {
   const where = ep.kind === 'device' ? `${ep.label}${ep.model ? ` ${ep.model}` : ''}` : ep.kind === 'placeholder' || ep.kind === 'draft' ? ep.label : '(no endpoint)';
   const level = end.levelCode ? ` (Level ${end.levelCode})` : '';
   const [picking, setPicking] = useState(false);
+  /** T209: the open punch form's first Item text (the Note as typed), or null; `made`: the item it saved last. */
+  const [punchForm, setPunchForm] = useState<string | null>(null);
+  const [made, setMade] = useState<string | null>(null);
   // T206: the source of a device's panic input — a placeholder or an EBDK, a device end included
   const source = view.panicSource?.endId === end.id ? view.panicSource : null;
   const canPick = !readOnly && !!props.editor && (!!source || ep.kind !== 'device');
@@ -420,8 +425,38 @@ function EndSection(props: {
         multiline
         testID={`end.${props.side}.note`}
         phrases={view.phrases}
-        onCommit={(t) => run((e) => setEndNote(e, end.id, t))}
+        onCommit={(t) => {
+          setMade(null);
+          void run((e) => setEndNote(e, end.id, t));
+        }}
+        action={
+          punchForm === null && props.editor
+            ? {
+                label: 'Make punch item',
+                onPress: (t) => {
+                  setMade(null);
+                  setPunchForm(t);
+                },
+              }
+            : null
+        }
       />
+      {made !== null && punchForm === null ? (
+        <Text style={styles.ok} testID={`end.${props.side}.note.punch.made`}>
+          ✓ Punch item made: {made}
+        </Text>
+      ) : null}
+      {punchForm !== null && !readOnly ? (
+        <PunchForm
+          store={props.store}
+          source={{ kind: 'end', id: end.id }}
+          initialItem={punchForm}
+          testID={`end.${props.side}.punchForm`}
+          run={run}
+          onClose={() => setPunchForm(null)}
+          onMade={setMade}
+        />
+      ) : null}
       {end.photos.length && props.resolveBlobUri ? (
         <>
           <Text style={styles.muted}>Photos ({end.photos.length})</Text>
@@ -494,9 +529,15 @@ function TextField(props: {
   onCommit: (text: string) => void;
   /** The box's `testID`; its chips are `<testID>.chip.<phrase>`. */
   testID?: string;
+  /**
+   * A button under the box while it holds text (T209: "Make punch item" under a Note, `<testID>.punch`):
+   * a tap commits what is typed, then hands it over.
+   */
+  action?: { label: string; onPress: (text: string) => void } | null;
 }) {
   const [draft, setDraft] = useState(props.value ?? '');
   const [more, setMore] = useState(false);
+  const input = useRef<TextInput>(null);
   const focused = useRef(false);
   const typed = useRef(draft);
   const saved = useRef(props.value ?? '');
@@ -525,6 +566,7 @@ function TextField(props: {
         {props.marks ? <Text style={styles.marks}> {props.marks}</Text> : null}
       </Text>
       <TextInput
+        ref={input}
         style={[styles.input, props.multiline && styles.multi, props.review && styles.reviewInput, props.readOnly && fieldStyles.off]}
         value={draft}
         editable={!props.readOnly}
@@ -565,6 +607,21 @@ function TextField(props: {
               testID={props.testID ? `${props.testID}.more` : undefined}
             />
           ) : null}
+        </View>
+      ) : null}
+      {!props.readOnly && props.action && draft.trim() ? (
+        <View style={styles.rowWrap}>
+          <Btn
+            title={props.action.label}
+            kind="tertiary"
+            small
+            onPress={() => {
+              commit(typed.current);
+              input.current?.blur();
+              props.action!.onPress(typed.current.trim());
+            }}
+            testID={props.testID ? `${props.testID}.punch` : undefined}
+          />
         </View>
       ) : null}
     </View>
