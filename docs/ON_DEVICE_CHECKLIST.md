@@ -1104,7 +1104,7 @@ Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`. They che
 - [ ] **The three counts that differ from the order are the drawing's.** The riser draws 169 `P-DOC-C-SR` (ordered 165), 62 `P-DOC-C-LR` (ordered 65) and 112 `PI1002` (ordered 110); every other model equals the order. Tell me if any of the three is a misreading rather than the drawing: T222 will flag them, not hide them. → saw:
 - [ ] **A draft can be placed from the pool.** One of the `LOCATION TBD` drafts (a `DEBC-6`): give it a level in Review drafts and it lists there. → saw:
 
-Decision D319 (Proposed), the two points that are yours: (3) a Foundry panel's fixture tag (`A4-A11`, `B5-B6,B8`) stays in the draft's source and is **not** the device's name (it names the fixtures the panel feeds, and one tag covers up to eight panels) — or should it be the name? (4) a `DIN8 WALL-MOUNTED` enclosure holding only a gateway is a device of its own, model `DIN8`, with the `RSN-DMX4-DIN` as its accessory (the DMX and network runs land on it). → Approve / change:
+Decision D319 (3), (4): answered 2026-12-01, **Approved** (D320) — a Foundry panel's fixture tag is not its name (it stays in the draft's source), and a `DIN8 WALL-MOUNTED` holding only a gateway is a device of its own with the gateway as its accessory. Nothing to answer here.
 
 ## Rules for this file
 
