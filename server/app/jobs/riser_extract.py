@@ -186,11 +186,13 @@ LOW_CONFIDENCE = 0.7
 """Below this a draft is flagged for Needs review (D11)."""
 
 RISER_MODEL_MAP: dict[str, str] = {
+    "ERP-FT-121P": "ERP24-FT-121P",
     "ERP-FT-241P": "ERP24-FT-241P",
     "ERP-FT-481P": "ERP48-FT-481P",
     "ERN4-RM": "ERN4-RM-120",
     "ERN4": "ERN4-RM-120",
     "P-NSPS-DIN": "P-NSPS-D",
+    "P-TS18-V2": "P-TS18",
 }
 """The riser's spelling → the BOM's model (the project `model_map` applies after)."""
 
@@ -290,13 +292,28 @@ class Band:
     x0: float
     x1: float
     level_code: str | None = None
-    level_source: str | None = None  # text | interpolated | model
+    level_source: str | None = None  # text | interpolated | model; a grid cell: alias | row
+    # a grid sheet's cells (T220, `riser_grid`): `column` is the cell's place in its row, `index`
+    # the row; the margin holds what stands outside every cell
+    kind: str = "band"  # band | cell | margin
+    label: str | None = None  # the cell's printed label (`CONCOURSE LVL - AREA 45`)
+    level_name: str | None = None  # the label's level name (`CONCOURSE`), read by `level_alias`
+    holes: list[Band] = field(default_factory=list)  # the cells a margin stands outside of
 
     @property
     def key(self) -> str:
+        if self.kind == "cell":
+            return f"p{self.page}r{self.index}c{self.column}"
+        if self.kind == "margin":
+            return f"p{self.page}m"
         return f"p{self.page}c{self.column}b{self.index}"
 
     def contains(self, t: Tok) -> bool:
+        if self.kind == "cell":  # cells share their borders: no slack, each token in one cell
+            return self.top <= t.cy < self.bottom and self.x0 <= t.cx < self.x1
+        if self.kind == "margin":
+            inside = self.top <= t.cy < self.bottom and self.x0 <= t.cx < self.x1
+            return inside and not any(c.contains(t) for c in self.holes)
         return self.top <= t.cy <= self.bottom and self.x0 - 5 <= t.cx <= self.x1 + 5
 
     def bbox(self) -> list[float]:
@@ -326,6 +343,11 @@ class Device:
     confidence: float
     draft_id: Any = None  # the draft_device id once build() has placed it
     bom_ids: list[Any] = field(default_factory=list)
+    # what else the drawing prints with the symbol, kept on the draft's `source_ref` (T220): the
+    # room (`ELEC. RM B.P200.39`), a Foundry panel's fixture tag (`A4-A11`), the enclosure
+    room: str | None = None
+    ref: dict[str, Any] = field(default_factory=dict)
+    location: str | None = None  # `LOCATION TBD`: the drawing gives it no floor (D317 (3))
 
     @property
     def cx(self) -> float:
@@ -419,6 +441,7 @@ class Sheet:
     columns: int
     lines: list[Line] = field(default_factory=list)
     landings: list[Landing] = field(default_factory=list)
+    grid: Any = None  # the sheet's `riser_grid.Grid` when it is drawn as cells (T220)
 
     def band_devices(self, band: Band) -> list[Device]:
         return [d for d in self.devices if d.band is band]
@@ -433,13 +456,24 @@ class Sheet:
 @dataclass
 class Riser:
     sheets: list[Sheet]
+    unmatched_levels: list[str] = field(default_factory=list)  # `riser_grid.name_levels`
 
     @property
     def bands(self) -> list[Band]:
         return [b for s in self.sheets for b in s.bands]
 
     def levels(self) -> list[str]:
-        return [b.level_code for b in self.bands if b.level_code]
+        """The levels the riser shows: one per band; a grid's cells share theirs (each level of
+        the grid's sheets once, T220)."""
+        out: list[str] = []
+        grid: list[str] = []
+        for s in self.sheets:
+            codes = [b.level_code for b in s.bands if b.level_code]
+            if s.grid is None:
+                out.extend(codes)
+            else:
+                grid.extend(c for c in dict.fromkeys(codes) if c not in grid)
+        return out + grid
 
     def stats(self) -> dict[str, Any]:
         return {
@@ -450,7 +484,12 @@ class Riser:
                     "text": s.has_text,
                     "columns": s.columns,
                     "bands": [
-                        {"level": b.level_code, "source": b.level_source, "bbox": b.bbox()}
+                        {
+                            "level": b.level_code,
+                            "source": b.level_source,
+                            "bbox": b.bbox(),
+                            **({"cell": b.label, "key": b.key} if s.grid is not None else {}),
+                        }
                         for b in s.bands
                     ],
                     "devices": len(s.devices),
@@ -460,9 +499,19 @@ class Riser:
                     "traced": sum(1 for b in s.bubbles if b.endpoint_source == "trace"),
                     "twins": sum(1 for b in s.bubbles if b.merged_into),
                     "unison_landings": len(s.landings),
+                    **(
+                        {"layout": "grid", "rows": len(s.grid.rows), "notes": s.grid.notes}
+                        if s.grid is not None
+                        else {}
+                    ),
                 }
                 for s in self.sheets
-            ]
+            ],
+            **(
+                {"unmatched_levels": self.unmatched_levels}
+                if any(s.grid is not None for s in self.sheets)
+                else {}
+            ),
         }
 
 
@@ -1728,14 +1777,23 @@ def _landings(
 
 def analyse(pdf_bytes: bytes) -> Riser:
     """The deterministic pass over every page: bands, levels, devices, bubbles, output labels,
-    lines with no bubble and, on a text sheet, the runs' endpoints by tracing (T107)."""
+    lines with no bubble and, on a text sheet, the runs' endpoints by tracing (T107). A sheet
+    drawn as a grid of dashed cells is read as cells (`riser_grid`, T220); the band layout is
+    tried only where no grid is found."""
+    from app.jobs import riser_grid  # it reads this module's types
+
     sheets: list[Sheet] = []
     for i in range(page_count(pdf_bytes)):
         width, height = page_size(pdf_bytes, i)
         words = words_of(pdf_bytes, i)
         title_x = min((w.x0 for w in words if w.text.upper().startswith("DRAWING")), default=None)
-        image = render(pdf_bytes, i, RASTER_SCALE)
-        bands, ncols = bands_of(image, RASTER_SCALE, i + 1, height, title_x)
+        segs = segments_of(pdf_bytes, i)
+        grid = riser_grid.grid_of(i + 1, words, segs, width, title_x)
+        if grid is not None:
+            bands, ncols = grid.bands, grid.columns
+        else:
+            image = render(pdf_bytes, i, RASTER_SCALE)
+            bands, ncols = bands_of(image, RASTER_SCALE, i + 1, height, title_x)
         in_bands = [w for w in words if any(b.contains(w) for b in bands)]
         has_text = len(in_bands) >= 50
         devices: list[Device] = []
@@ -1743,12 +1801,14 @@ def analyse(pdf_bytes: bytes) -> Riser:
         lines: list[Line] = []
         links = 0
         if has_text:
-            label_levels(bands, words)
+            if grid is None:
+                label_levels(bands, words)
+            else:
+                riser_grid.read_devices(grid, words)  # may add the margin to `bands`
             curves = small_curves(pdf_bytes, i)
-            segs = segments_of(pdf_bytes, i)
             n = 0
             for b in bands:
-                band_devices = devices_of(b, words)
+                band_devices = grid.devices[b.key] if grid is not None else devices_of(b, words)
                 devices.extend(band_devices)
                 bb, lk = bubbles_of(b, words, curves, n)
                 n += len(bb)
@@ -1768,6 +1828,7 @@ def analyse(pdf_bytes: bytes) -> Riser:
             unison_links=links,
             columns=ncols,
             lines=lines,
+            grid=grid,
         )
         if has_text:
             trace_runs(sheet, words, segs, curves)
@@ -2399,6 +2460,7 @@ class _Build:
             "sheet": sheet.drawing,
             "band": band.key,
             "bbox": bbox,
+            **({"cell": band.label} if band.label else {}),
             **extra,
         }
 
@@ -2462,18 +2524,23 @@ class _Build:
         pooled_hits: dict[Any, list[tuple[str, int, list[dict[str, Any]]]]] = defaultdict(list)
         for sheet in self.riser.sheets:
             for band in sheet.bands:
-                level_id, code = self.level_of(band)
+                band_level = self.level_of(band)
                 devs = sheet.band_devices(band)
                 ebdk = sum(d.qty for d in devs if d.role == bx.ROLE_EBDK)
                 erp = sum(1 for d in devs if d.role == bx.ROLE_RELAY)
                 n_runs = any(b.code in ("N", "NG") for b in sheet.band_bubbles(band))
+                # a band is a whole level, so its EBDKs and relay panels can be counted against
+                # each other; a grid cell is one area of a level and the check says nothing (T220)
+                paired = band.kind == "band"
                 for d in devs:
+                    # `LOCATION TBD`: the drawing gives the device no floor (D317 (3))
+                    level_id, code = (None, None) if d.location else band_level
                     m = bx.normalise_model(d.model, self.norm)
                     key = model_key(m.model)
                     conflicts = list(m.conflicts)
                     if code and d.role in bx.PANEL_ROLES and (mezz := self.t.split_level(code)):
                         conflicts.append(f"level:{code}/{mezz}")
-                    if d.role == bx.ROLE_EBDK and ebdk != erp:
+                    if paired and d.role == bx.ROLE_EBDK and ebdk != erp:
                         conflicts.append("pairing:ebdk≠erp")
                         self.findings.append(
                             {"check": "ebdk_erp_pairing", "level": code, "ebdk": ebdk, "erp": erp}
@@ -2493,6 +2560,9 @@ class _Build:
                         label=d.label,
                         qty=d.qty,
                         model=d.model_raw,
+                        **({"room": d.room} if d.room else {}),
+                        **({"location": d.location} if d.location else {}),
+                        **d.ref,
                     )
                     same_level = self.bom_on(code, key, d.role) if code else []
                     if same_level:
@@ -2527,7 +2597,13 @@ class _Build:
                             for a in d.accessories
                         ],
                         source_ref=riser_ref,
-                        level_basis="riser_band" if code else "riser_band_unlabelled",
+                        level_basis=(
+                            "riser_band"
+                            if code
+                            else "riser_location_tbd"
+                            if d.location
+                            else "riser_band_unlabelled"
+                        ),
                         extraction=d.extraction,
                         confidence=d.confidence,
                         conflicts=conflicts,
@@ -3040,6 +3116,9 @@ class _Build:
 def build(riser: Riser, target: Target) -> Result:
     """Devices (merged into the BOM's drafts where they match, D28 / D10), the master
     cross-check (D30), then one `draft_cable` per run (D206) and per line with no bubble."""
+    from app.jobs import riser_grid
+
+    riser_grid.name_levels(riser, target.norm())  # a grid's cells: their levels by alias (T220)
     b = _Build(riser, target)
     b.run_devices()
     b.run_master()

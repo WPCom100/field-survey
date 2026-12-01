@@ -12,6 +12,7 @@ from collections import Counter
 import pytest
 from conftest import HDR, SERVER_DIR
 from sqlalchemy import select
+from test_bom import IAH_DRAFTS
 from test_seed_import import FIXTURE as MASTER
 from test_seed_import import import_file
 
@@ -22,6 +23,7 @@ from app.ids import uuid7
 from app.jobs import bom, riser, runner
 from app.jobs import bom_extract as bx
 from app.jobs import riser_extract as rx
+from app.jobs import riser_grid as rg
 from app.models import (
     Blob,
     DraftCable,
@@ -31,6 +33,7 @@ from app.models import (
     Op,
     Placeholder,
     ReviewItem,
+    Vocab,
 )
 
 FIXTURE = SERVER_DIR.parent / "fixtures" / "riser.pdf"
@@ -1540,3 +1543,686 @@ def test_a_symbol_label_that_ends_its_row_at_the_keyword():
     ]
     devices = rx.devices_of(b, words)
     assert [d.model_raw for d in devices] == ["P-TS7-E"]
+
+
+# ---------------------------------------------- the grid layout (T220, D317)
+
+IAH = SERVER_DIR.parent / "fixtures" / "IAH_riser.pdf"
+IAH_LEVELS = ("B", "01", "02", "03", "04", "05", "06")
+IAH_ALIAS = {
+    "Ticketing": "01",
+    "Concourse": "02",
+    "Checkpoint": "03",
+    "Parking L4": "04",
+    "Parking L5": "05",
+}
+"""D317 (1), as a person types them in Vocabulary → Level aliases (B and 06: not on the riser)."""
+
+IAH_ROWS = ["PARKING L5", "PARKING L4", "CHECKPOINT", "CONCOURSE", "TICKETING"]
+IAH_AREAS = {
+    # sheet → row → the areas its labelled cells name, left to right
+    "001": [
+        [45, 46, 54, 55, 56],
+        [44, 45, 46, 53, 54, 55, 56],
+        [43, 44, 45, 46, 54, 55],
+        [44, 45, 46, 54, 55, 56],
+        [43, 44, 45, 46, 53, 54, 55, 56],
+    ],
+    "002": [[65, 66], [64, 65, 66], [63, 64, 65, 66], [63, 64, 65, 66], [57, 58, 63, 64, 65, 66]],
+}
+
+IAH_TABLE = {
+    # level → model → count, both sheets; `P-NSPS-D*` is the kit (`P-NSPS-DIN W/ENCLOSURE`),
+    # `P-NSPS-D` the loose one in a DIN28 / DIN14 enclosure. Checked by eye on the sheets: three
+    # cells whole (TICKETING 44 and 55, CONCOURSE 65), the rack, eleven of the relay panels and
+    # every room; in the rest every `QTY:` has one symbol it can belong to and none is left over.
+    None: {"DEBC-6": 11, "EBDK": 2},  # `LOCATION TBD` (D317 (3))
+    "01": {
+        "EBDK": 2, "ERP24-FT-241P": 2, "ERP48-FT-481P": 6, "M-TS8": 1, "P-DOC-C-LR": 17,
+        "P-DOC-C-SR": 48, "P-DOC-SM2": 3, "P-LS": 13, "P-NSPS-D": 4, "PI1002": 22, "PI1004": 1,
+        "UFMP4": 8, "UFMP8": 13,
+    },
+    "02": {
+        "35U RACK": 1, "DIN8": 3, "EBDK": 2, "ERP24-FT-241P": 4, "ERP48-FT-481P": 4, "M-TS8": 1,
+        "P-DOC-C-LR": 13, "P-DOC-C-SR": 60, "P-NSPS-D*": 4, "P-TS18": 1, "PI1002": 49,
+        "SNB16F": 4, "UFMP4": 4, "UFMP8": 11,
+    },
+    "03": {
+        "EBDK": 2, "ERP24-FT-121P": 1, "ERP24-FT-241P": 1, "ERP48-FT-481P": 5, "P-DOC-C-LR": 23,
+        "P-DOC-C-SR": 55, "P-DOC-SM2": 4, "P-NSPS-D": 2, "P-NSPS-D*": 2, "P-TS7-E": 1,
+        "PI1002": 20, "UFMP4": 3, "UFMP8": 8,
+    },
+    "04": {
+        "DIN8": 2, "ERP24-FT-121P": 4, "P-DOC-C-LR": 5, "P-DOC-C-SR": 6, "P-LS": 1,
+        "P-NSPS-D*": 4, "PI1002": 17, "UFMP4": 2, "UFMP8": 2,
+    },
+    "05": {
+        "DIN8": 2, "EBDK": 2, "ERP48-FT-481P": 2, "P-DOC-C-LR": 4, "P-LS": 2, "PI1002": 4,
+        "UFMP4": 2,
+    },
+}  # fmt: skip
+
+IAH_ORDER_DIFFERS = {"P-DOC-C-SR": (169, 165), "P-DOC-C-LR": (62, 65), "PI1002": (112, 110)}
+"""Model → (the riser's count, the order's): the only models on which the two sources differ.
+The drawing's own, not a misreading: 231 ceiling sensors drawn against 230 ordered (four more
+small-range, three fewer large-range) and two more stations. T222 flags them; nothing here hides
+them."""
+
+IAH_PANELS = [
+    # level, tag, ERP-FT-…, room, option cards (LVD, RTO, VB)
+    ("05", "HN5A-RP1", "481P", "UPS ROOM B.P700.06", (2, 1, 2)),
+    ("05", "HN5B-RP1", "481P", "UPS ROOM B.P700.08", (2, 1, 2)),
+    ("04", "H4NB2-RP1", "121P", "ELEC. RM B.P500.01", (1, 0, 0)),
+    ("04", "H4NB1-RP1", "121P", "ELEC. RM B.P500.08", (1, 0, 0)),
+    ("03", "H3NA-RP1", "481P", "ELEC. RM B.P300.05", (2, 0, 0)),
+    ("03", "H3NA-RP2", "481P", "ELEC. RM B.P300.05", (2, 1, 2)),
+    ("03", "H3NB-RP1", "481P", "ELEC. RM B.P300.12", (2, 0, 0)),
+    ("02", "H2NA-RP1", "481P", "ELEC. RM B.P250.40", (2, 0, 0)),
+    ("02", "H2NA-RP2", "241P", "ELEC. RM B.P250.40", (1, 1, 1)),
+    ("02", "H2NB1-RP1", "481P", "ELEC. RM B.P200.39", (2, 0, 0)),
+    ("02", "H2NB2-RP1", "241P", "ELEC. RM B.P200.01", (1, 0, 0)),
+    ("01", "H1NA-RP1", "481P", "ELEC. RM B.P150.37", (2, 0, 0)),
+    ("01", "H1NA-RP2", "481P", "ELEC. RM B.P150.37", (2, 1, 2)),
+    ("01", "H1NB2", "241P", "ELEC. RM B.P100.31", (1, 0, 0)),
+    ("04", "H4SB2-RP1", "121P", "ELEC. RM B.P500.31", (1, 0, 0)),
+    ("04", "H4SB1-RP1", "121P", "ELEC. RM B.P500.24", (1, 0, 0)),
+    ("03", "H3SA-RP2", "481P", "ELEC. RM B.P300.61", (2, 1, 1)),
+    ("03", "H3SA-RP1", "241P", "ELEC. RM B.P300.30", (1, 0, 0)),
+    ("03", "H3SA-RP3", "121P", "ELEC. RM B.P300.61", (1, 0, 0)),
+    ("03", "H3SB-RP1", "481P", "ELEC. RM B.P300.61", (2, 0, 0)),
+    ("02", "H2SA-RP1", "481P", "ELEC. RM B.P250.28", (2, 0, 0)),
+    ("02", "H2SA-RP2", "241P", "ELEC. RM B.P250.28", (1, 1, 1)),
+    ("02", "H2SB1-RP1", "481P", "ELEC. RM B.P200.07", (2, 0, 0)),
+    ("02", "H2SB2-RP1", "241P", "ELEC. RM B.P200.04", (1, 0, 0)),
+    ("01", "H1SA-RP1", "481P", "ELEC. RM B.P150.36", (2, 0, 0)),
+    ("01", "H1SA-RP2", "481P", "ELEC. RM B.P150.36", (2, 0, 0)),
+    ("01", "H1SA-RP3", "481P", "ELEC. RM B.P150.36", (2, 0, 0)),
+    ("01", "H1SA-RP4", "481P", "ELEC. RM B.P150.36", (2, 1, 2)),
+    ("01", "H1SB2-RP", "241P", "ELEC. RM B.P100.09", (1, 0, 0)),
+]
+
+IAH_FOUNDRY = [
+    # level, the fixture tag above the symbol, model, QTY
+    ("05", "E1", "UFMP4", 1),
+    ("05", "E2", "UFMP4", 1),
+    ("04", "D1", "UFMP8", 1),
+    ("04", "D2", "UFMP4", 1),
+    ("03", "C1", "UFMP8", 1),
+    ("03", "C2", "UFMP4", 1),
+    ("03", "C3-C4", "UFMP8", 2),
+    ("03", "C5-C7", "UFMP8", 3),
+    ("02", "B1", "UFMP4", 1),
+    ("02", "B2", "UFMP4", 1),
+    ("02", "B3", "UFMP8", 1),
+    ("02", "B4", "UFMP8", 1),
+    ("02", "B5-B6,B8", "UFMP8", 3),
+    ("02", "B7", "UFMP4", 1),
+    ("02", "B9-B13", "UFMP8", 5),
+    ("01", "A1", "UFMP8", 1),
+    ("01", "A2", "UFMP8", 1),
+    ("01", "A3", "UFMP4", 1),
+    ("01", "A4-A11", "UFMP8", 8),
+    ("01", "A4.5,A9.5,A12", "UFMP4", 3),
+    ("01", "A13", "UFMP8", 1),
+    ("01", "A14", "UFMP4", 1),
+    ("04", "D3", "UFMP4", 1),
+    ("04", "D4", "UFMP8", 1),
+    ("03", "C8-C9", "UFMP8", 2),
+    ("03", "C10", "UFMP4", 1),
+    ("03", "C11", "UFMP4", 1),
+    ("02", "B14", "UFMP4", 1),
+    ("02", "B15", "UFMP8", 1),
+    ("01", "A15", "UFMP8", 1),
+    ("01", "A16", "UFMP8", 1),
+    ("01", "B14,A17,A17.5", "UFMP4", 2),
+    ("01", "A18", "UFMP4", 1),
+]
+
+IAH_RACK = [
+    ("P-CCS", 1),
+    ("ERn4-RM", 2),
+    ("P-ACP", 4),
+    ("ERn-BM", 4),
+    ("24-PORT PATCH PANEL", 2),
+    ("BRUSH PANEL 1U", 2),
+    ("C1300-28P", 2),
+    ("MSCX-50-VCC", 1),
+    ("RSN 8-PORT TERM GATEWAY (DUAL)", 3),
+    ("UNINTERRUPTIBLE POWER SUPPLY", 1),
+]
+
+
+def iah_norm(alias: dict[str, str] | None = None) -> bx.Target:
+    levels = {c: uuid7() for c in IAH_LEVELS}
+    return bx.Target(levels=levels, level_alias=IAH_ALIAS if alias is None else alias)
+
+
+def iah_target(alias: dict[str, str] | None = None, **kw) -> rx.Target:
+    norm = iah_norm(alias)
+    return rx.Target(levels=norm.levels, bom_target=norm, file="IAH_riser.pdf", **kw)
+
+
+@pytest.fixture(scope="module")
+def iah() -> rx.Riser:
+    if not IAH.exists():
+        pytest.skip(f"golden fixture missing: {IAH} (CLAUDE.md §6)")
+    return rx.analyse(IAH.read_bytes())
+
+
+def _kind(d: rx.Device) -> str:
+    return d.model + ("*" if d.ref.get("enclosure") == "W/ENCLOSURE" else "")
+
+
+def test_iah_cells_and_their_levels(iah):
+    """Both sheets are grids: five rows each, every labelled cell found (32 + 19) — the label
+    wrapped onto two rows in a narrow cell, the two that share a row — and each cell's level is
+    its name through the project's level aliases, the row's where the label does not say."""
+    s1, s2 = iah.sheets
+    assert (s1.drawing, s1.has_text, s2.drawing, s2.has_text) == ("001", True, "002", True)
+    assert s1.grid is not None and s2.grid is not None
+    rows = {s.drawing: [(round(a), round(b)) for a, b in s.grid.rows] for s in iah.sheets}
+    assert rows["001"] == [(328, 613), (613, 861), (861, 1155), (1155, 1423), (1423, 1731)]
+    # sheet 2 draws no rule under its last row: the column rules' end closes it
+    assert rows["002"] == [(227, 525), (525, 783), (783, 1090), (1090, 1370), (1370, 1692)]
+    assert not s1.grid.notes and not s2.grid.notes  # no label outside a cell, no QTY left over
+
+    # no alias: nothing has a level, and the names a person must add are listed (`PARKING`
+    # alone waits for its row: `PARKING L4` is the name that needs the alias)
+    assert rg.name_levels(iah, iah_norm({})) == sorted(IAH_ROWS)
+    assert iah.levels() == [] and iah.stats()["unmatched_levels"] == sorted(IAH_ROWS)
+
+    assert rg.name_levels(iah, iah_norm()) == []
+    for s in iah.sheets:
+        cells = [b for b in s.bands if b.kind == "cell"]
+        assert all(b.label and b.level_code for b in cells)
+        for ri, areas in enumerate(IAH_AREAS[s.drawing]):
+            row = sorted((b for b in cells if b.index == ri), key=lambda b: b.x0)
+            assert [int(b.label.rsplit(" ", 1)[1]) for b in row] == areas, (s.drawing, ri)
+            assert {b.level_code for b in row} == {IAH_ALIAS[IAH_ROWS[ri].title()]}
+            assert all(a.x1 <= b.x0 + 0.01 for a, b in zip(row, row[1:], strict=False))
+    assert sum(1 for b in s1.bands if b.kind == "cell") == 32
+    assert sum(1 for b in s2.bands if b.kind == "cell") == 19
+    by_label = {b.label: b for b in iah.bands if b.label}
+    # the wrapped labels (`TICKETING LVL -` / `AREA 53`) and the pair on one row
+    assert by_label["TICKETING LVL - AREA 53"].key == "p1r4c4"
+    assert by_label["PARKING L4 LVL - AREA 53"].level_code == "04"
+    assert by_label["TICKETING LVL - AREA 57"].x1 == by_label["TICKETING LVL - AREA 58"].x0
+    # a label that does not say its level takes the row's; every other one reads its alias
+    odd = by_label["PARKING LVL - AREA 66"]
+    assert (odd.level_code, odd.level_source, odd.level_name) == ("04", "row", "PARKING")
+    assert {b.level_source for b in by_label.values() if b is not odd} == {"alias"}
+    # the rack's cell has no column rule at x 538 in its row: AREA 44 runs out to the rule's end
+    assert round(by_label["CONCOURSE LVL - AREA 44"].x0) == 85
+    # what stands left of the grid is the sheet's margin, with no level
+    margin = next(b for b in s1.bands if b.kind == "margin")
+    assert (margin.key, margin.level_code, margin.label) == ("p1m", None, None)
+    assert all(b.kind == "cell" for b in s2.bands)
+    stats = iah.stats()["sheets"][0]
+    assert (stats["layout"], stats["rows"], stats["bands"][0]["cell"]) == (
+        "grid",
+        5,
+        "PARKING L5 LVL - AREA 45",
+    )
+    # only some names known: the rest stay without a level and are reported
+    assert rg.name_levels(iah, iah_norm({"TICKETING LVL": "01"})) == sorted(IAH_ROWS[:4])
+    assert set(iah.levels()) == {"01"}
+    rg.name_levels(iah, iah_norm())
+
+
+def test_iah_devices_by_level_and_model(iah):
+    """Every symbol of both sheets from the text layer: the counts per level and model against
+    the table checked by eye, and against the order's totals — where the two differ the test
+    names the difference."""
+    rg.name_levels(iah, iah_norm())
+    table: dict[str | None, Counter] = {}
+    for s in iah.sheets:
+        for d in s.devices:
+            level = None if d.location else d.band.level_code
+            table.setdefault(level, Counter())[_kind(d)] += d.qty
+    assert {k: dict(sorted(v.items())) for k, v in table.items()} == IAH_TABLE
+    assert (len(iah.sheets[0].devices), len(iah.sheets[1].devices)) == (128, 80)
+    devices = [d for s in iah.sheets for d in s.devices]
+    assert all(d.extraction == "text" and d.confidence == rx.TEXT_CONFIDENCE for d in devices)
+
+    # against the order (the Material List's drafts, T219): equal on every model but three
+    order: Counter = Counter()
+    for _, model, _, qty in IAH_DRAFTS:
+        order[model] += qty
+    drawn: Counter = Counter()
+    for by_model in IAH_TABLE.values():
+        for kind, qty in by_model.items():
+            drawn[kind.rstrip("*")] += qty
+    enclosure_alone = drawn.pop("DIN8")  # on the order a DIN8 is the loose NSPS's accessory
+    assert set(drawn) == set(order)
+    assert {m: (drawn[m], order[m]) for m in order if drawn[m] != order[m]} == IAH_ORDER_DIFFERS
+
+    # the NSPS: 10 kits (`… W/ENCLOSURE`), 6 loose in a DIN28 (4) or DIN14 (2) with what the
+    # enclosure lists; a DIN8 holding a gateway alone is the enclosure itself (D318 (1))
+    nsps = [d for d in devices if d.role == "nsps"]
+    kits = [d for d in nsps if d.ref.get("enclosure") == "W/ENCLOSURE"]
+    loose = [d for d in nsps if d not in kits]
+    assert (len(kits), len(loose)) == (10, 6)
+    assert all(d.model_raw == "P-NSPS-DIN" and d.qty == 1 and not d.accessories for d in kits)
+    assert Counter(d.ref["enclosure"] for d in loose) == {
+        "DIN28-H WALL-MOUNTED": 4,
+        "DIN14-H WALL-MOUNTED": 2,
+    }
+    din28 = next(d for d in loose if d.ref["enclosure"].startswith("DIN28"))
+    assert [(a["model"], a["qty"], a["role"]) for a in din28.accessories] == [
+        ("DIN28", 1, "accessory"),
+        ("RSN-DMX4-DIN", 1, "accessory"),
+        ("RSN-OPTO-8DIN", 1, "accessory"),
+        ("PS-DIN48", 1, "accessory"),
+    ]
+    din8 = [d for d in devices if d.model == "DIN8"]
+    assert len(din8) == enclosure_alone == 7 and all(
+        (d.role, d.category, d.ref["enclosure"]) == ("other", "Equipment", "DIN8 WALL-MOUNTED")
+        and [(a["model"], a["qty"]) for a in d.accessories] == [("RSN-DMX4-DIN", 1)]
+        for d in din8
+    )
+    parts: Counter = Counter()
+    for d in [*nsps, *din8]:
+        for a in d.accessories:
+            parts[a["model"]] += a["qty"]
+    # the order's DIN parts (T219): DIN28 4, DIN14 2, DIN8 7, gateways 13, PS-DIN48 4, OPTO 4
+    assert parts == {
+        "DIN28": 4,
+        "DIN14": 2,
+        "RSN-DMX4-DIN": 13,
+        "PS-DIN48": 4,
+        "RSN-OPTO-8DIN": 4,
+    }
+
+    # the rack is named from its label, with every item printed in it
+    rack = next(d for d in devices if d.role == "equipment_rack")
+    assert (rack.name, rack.model, rack.room, rack.label) == (
+        "Equipment Rack 35U",
+        "35U RACK",
+        "B.P250.40",
+        "EQUIPMENT RACK - 35U",
+    )
+    assert [(a["model"], a["qty"]) for a in rack.accessories] == IAH_RACK
+    assert all(a["role"] == "component" for a in rack.accessories)
+    assert rack.band.label == "CONCOURSE LVL - AREA 44"
+
+    # Foundry panels: the fixture tag above each, and its QTY
+    foundry = [
+        (d.band.level_code, d.ref.get("tag"), d.model, d.qty)
+        for d in devices
+        if d.role == "foundry_panel"
+    ]
+    assert foundry == IAH_FOUNDRY
+    assert all(d.name is None for d in devices if d.role == "foundry_panel")
+
+    # `LOCATION TBD`: the two DEBC-6 left of the grid and the two EBDK on its edge
+    tbd = [(d.model, d.qty, d.band.kind) for d in devices if d.location == "LOCATION TBD"]
+    assert sorted(tbd) == [
+        ("DEBC-6", 5, "margin"),
+        ("DEBC-6", 6, "margin"),
+        ("EBDK", 1, "cell"),
+        ("EBDK", 1, "cell"),
+    ]
+    assert all(
+        (d.role, d.category) == ("other", "Equipment") for d in devices if d.model == "DEBC-6"
+    )
+
+    # the touchscreens by the order's models, each with the room printed under it
+    screens = {
+        d.model_raw: (d.model, d.band.level_code, d.room)
+        for d in devices
+        if d.role == "touchscreen" and d.model != "M-TS8"
+    }
+    assert screens == {
+        "P-TS18-V2": ("P-TS18", "02", "B.P250.40"),
+        "P-TS7-E": ("P-TS7-E", "03", "ELEC. RM B.P300.61"),
+    }
+    assert sorted(d.room for d in devices if d.model == "M-TS8") == ["B.P150.21", "B.P250.40"]
+    snb = [d for d in devices if d.model == "SNB16F"]
+    assert len(snb) == 4 and all(
+        (d.role, d.category, d.band.level_code) == ("other", "Equipment", "02")
+        and [a["model"] for a in d.accessories] == ["MM FIBER KIT"]
+        for d in snb
+    )
+    # every station and sensor carries its own callout; only the screens print none
+    counted = [d for d in devices if d.role in ("station", "sensor", "foundry_panel")]
+    assert all(d.qty_source == "qty" for d in counted)
+    # an EBDK's room is its own, never the panel's beside it
+    ebdk_rooms = Counter(d.room for d in devices if d.role == "ebdk")
+    assert ebdk_rooms == {
+        None: 5,
+        "ELEC. RM B.P300.05": 1,
+        "ELEC. RM B.P250.40": 1,
+        "ELEC. RM B.P150.37": 1,
+        "ELEC. RM B.P250.28": 1,
+        "ELEC. RM B.P150.36": 1,
+    }
+
+
+def test_iah_relay_panels_by_name_and_room(iah):
+    """The 29 relay panels by the label above `ECHO ERP-FT-nnnP`, whatever its form (`H1NB2`,
+    `H1SB2-RP`), with their room and option cards: 5 × 121P, 7 × 241P, 17 × 481P and the cards'
+    totals are the order's."""
+    rg.name_levels(iah, iah_norm())
+    panels = [d for s in iah.sheets for d in s.devices if d.role == "relay_panel"]
+    read = []
+    for d in panels:
+        cards = {a["model"]: a["qty"] for a in d.accessories}
+        assert set(cards) <= {"ERP-FT-LVD", "ERP-RTO", "ERP-FT-VB"}
+        read.append(
+            (
+                d.band.level_code,
+                d.name,
+                d.model_raw.removeprefix("ERP-FT-"),
+                d.room,
+                (cards.get("ERP-FT-LVD", 0), cards.get("ERP-RTO", 0), cards.get("ERP-FT-VB", 0)),
+            )
+        )
+    assert read == IAH_PANELS
+    assert Counter(d.model for d in panels) == {
+        "ERP24-FT-121P": 5,
+        "ERP24-FT-241P": 7,
+        "ERP48-FT-481P": 17,
+    }
+    assert all(d.label == d.name and d.qty == 1 for d in panels)
+    # the order's option cards: 46 ERP-FT-LVD, 8 ERP-RTO, 13 ERP-FT-VB
+    assert tuple(sum(p[4][i] for p in IAH_PANELS) for i in range(3)) == (46, 8, 13)
+
+
+def test_iah_drafts(iah):
+    """`build` on the grid: one draft per symbol on its cell's level, none on a level the project
+    lacks; the `LOCATION TBD` devices with no level; the cell, room and tag in `source_ref`; no
+    EBDK / relay-panel pairing finding (a cell is one area of a level, not the level)."""
+    t = iah_target()
+    res = rx.build(iah, t)
+    by_id = {v: k for k, v in t.levels.items()}
+    assert len(res.drafts) == 208 and res.merged == 0 and not res.edits and not res.deletions
+    assert all(d.level_id is None or d.level_id in by_id for d in res.drafts)
+    table: dict[str | None, Counter] = {}
+    for d in res.drafts:
+        kind = d.model + ("*" if d.source_ref.get("enclosure") == "W/ENCLOSURE" else "")
+        table.setdefault(by_id.get(d.level_id), Counter())[kind] += d.qty
+    assert {k: dict(sorted(v.items())) for k, v in table.items()} == IAH_TABLE
+    assert {"B", "06"}.isdisjoint(d.level_code for d in res.drafts)  # not on the riser
+    none = [d for d in res.drafts if d.level_id is None]
+    assert sorted((d.model, d.qty) for d in none) == [
+        ("DEBC-6", 5),
+        ("DEBC-6", 6),
+        ("EBDK", 1),
+        ("EBDK", 1),
+    ]
+    assert all(
+        d.level_basis == "riser_location_tbd"
+        and d.source_ref["location"] == "LOCATION TBD"
+        and d.row()["source_ref"]["level_code"] is None
+        for d in none
+    )
+    assert all(d.level_basis == "riser_band" for d in res.drafts if d.level_id is not None)
+    # the area is the cell's label in `source_ref`, nowhere else (D317 (2))
+    panel = next(d for d in res.drafts if d.name == "H2NB1-RP1")
+    assert panel.source_ref["cell"] == "CONCOURSE LVL - AREA 45"
+    assert panel.source_ref["room"] == "ELEC. RM B.P200.39"
+    assert (panel.source_ref["band"], panel.source_ref["sheet"]) == ("p1r3c1", "001")
+    assert (panel.role, panel.category, panel.model, panel.model_raw) == (
+        "relay_panel",
+        "Power Distribution",
+        "ERP48-FT-481P",
+        "ERP-FT-481P",
+    )
+    assert [(a["model"], a["qty"]) for a in panel.accessories] == [("ERP-FT-LVD", 2)]
+    assert all("cell" in d.source_ref for d in res.drafts if d.source_ref["band"] != "p1m")
+    tagged = next(d for d in res.drafts if d.source_ref.get("tag") == "A4-A11")
+    assert (tagged.model, tagged.qty, tagged.name) == ("UFMP8", 8, None)
+    rack = next(d for d in res.drafts if d.role == "equipment_rack")
+    assert (rack.name, rack.model, rack.category) == (
+        "Equipment Rack 35U",
+        "35U RACK",
+        "Equipment Panels",
+    )
+    # only the SR / LR question is flagged; no pairing or network finding on a cell
+    assert {c for d in res.drafts for c in d.conflicts} == {"model:SR/LR"}
+    assert not res.findings and not res.conflicts
+    # the library's type, when there is one, names the role and category (T115)
+    norm = iah_norm()
+    norm.library = [bx.LibraryModel("DIN8", "Equipment Rack", role="equipment_rack")]
+    res2 = rx.build(iah, rx.Target(levels=norm.levels, bom_target=norm, file="IAH_riser.pdf"))
+    assert {(d.role, d.category) for d in res2.drafts if d.model == "DIN8"} == {
+        ("equipment_rack", "Equipment Rack")
+    }
+
+
+class _NoCalls:
+    """A Claude client with a key that must never be asked."""
+
+    calls = 0
+
+    def available(self) -> bool:
+        return True
+
+    def extract(self, **_kw):
+        self.calls += 1
+        raise AssertionError("no Claude call is expected")
+
+    def totals(self) -> dict:
+        return {"calls": self.calls}
+
+
+def test_a_grid_with_no_alias_stops_before_any_claude_call(session, store, factory):
+    """A project with no level alias for the riser's names: the job ends `failed` before any
+    Claude call, with the names in `stats.unmatched_levels` and in the message; once the aliases
+    exist the same file runs (a failed batch is not `already extracted`) and every draft has its
+    level. A grid's cells make no call with the band prompt (their own is T221's)."""
+    if not IAH.exists():
+        pytest.skip(f"golden fixture missing: {IAH} (CLAUDE.md §6)")
+    project_id, levels = _project(session, IAH_LEVELS)
+    client = _NoCalls()
+    data = IAH.read_bytes()
+    batch = _run(session, store, factory, project_id, data, client, name="IAH_riser.pdf")
+    assert batch.job_state == "failed", batch.stats
+    s = batch.stats
+    assert s["unmatched_levels"] == sorted(IAH_ROWS)
+    assert "CHECKPOINT, CONCOURSE, PARKING L4, PARKING L5, TICKETING" in s["error"]
+    assert "Level aliases" in s["error"]
+    assert [sh["layout"] for sh in s["sheets"]] == ["grid", "grid"]
+    assert all(b["level"] is None for sh in s["sheets"] for b in sh["bands"])
+    assert client.calls == 0
+    assert not session.scalars(
+        select(DraftDevice).where(DraftDevice.project_id == project_id)
+    ).all()
+
+    for name, code in IAH_ALIAS.items():
+        canonical = Vocab(id=uuid7(), project_id=project_id, list="level_alias", value=code)
+        variant = Vocab(
+            id=uuid7(),
+            project_id=project_id,
+            list="level_alias",
+            value=name,
+            canonical_of_id=canonical.id,
+        )
+        session.add_all([canonical, variant])
+    session.commit()
+    batch = _run(session, store, factory, project_id, data, client, name="IAH_riser.pdf")
+    assert batch.job_state == "done", batch.stats
+    s = batch.stats
+    assert s["unmatched_levels"] == [] and set(s["levels"]) == {"01", "02", "03", "04", "05"}
+    assert client.calls == 0 and s["claude_bands"] == []
+    assert s["device_drafts"] == 208
+    assert s["drafts_by_level"] == {"(none)": 4, "01": 60, "02": 54, "03": 45, "04": 30, "05": 15}
+    rows = session.scalars(select(DraftDevice).where(DraftDevice.project_id == project_id)).all()
+    ids = {lv.id: code for code, lv in levels.items()}
+    assert len(rows) == 208 and all(r.level_id is None or r.level_id in ids for r in rows)
+    assert Counter(ids.get(r.level_id) for r in rows) == {
+        None: 4,
+        "01": 60,
+        "02": 54,
+        "03": 45,
+        "04": 30,
+        "05": 15,
+    }
+    tbd = [r for r in rows if r.level_id is None]
+    assert {r.model for r in tbd} == {"DEBC-6", "EBDK"} and all(
+        r.level_basis == "riser_location_tbd" and r.source_ref["level_code"] is None for r in tbd
+    )
+    panel = next(r for r in rows if r.name == "HN5A-RP1")
+    assert panel.level_id == levels["05"].id
+    assert panel.source_ref["room"] == "UPS ROOM B.P700.06"
+    assert panel.source_ref["cell"] == "PARKING L5 LVL - AREA 56"
+
+
+# a small grid, drawn by hand: what the layout rules do without the fixture
+
+
+def _dashes(pos: float, lo: float, hi: float, across: bool) -> list:
+    """A dashed rule: 7.4 pt dashes 3.7 pt apart, along y = `pos` (`across`) or x = `pos`."""
+    out, a = [], lo
+    while a < hi - 0.01:
+        b = min(a + 7.4, hi)
+        out.append(((a, pos), (b, pos)) if across else ((pos, a), (pos, b)))
+        a = b + 3.7
+    return out
+
+
+def _words(text: str, x: float, y: float, size: float) -> list[rx.Tok]:
+    out = []
+    for word in text.split():
+        w = len(word) * size * 0.5
+        out.append(rx.Tok(word, x, y, x + w, y + size, size))
+        x += w + size * 0.3
+    return out
+
+
+def _small_grid() -> tuple[list, list[rx.Tok]]:
+    """Two rows (y 100–400, 400–700; no rule under the second), column rules at x 300 / 600 /
+    900 through both and at 370 through the second only; the row rules run out to x 100 on the
+    left with no column rule there."""
+    segs = (
+        _dashes(100, 300, 900, True)
+        + _dashes(400, 100, 900, True)
+        + [seg for x in (300, 600, 900) for seg in _dashes(x, 100, 700, False)]
+        + _dashes(370, 400, 700, False)
+        + [((50.0, 250.0), (950.0, 250.0)), ((700.0, 0.0), (700.0, 800.0))]  # wires, solid
+    )
+    words = (
+        _words("NORTH L2 LVL - AREA 1", 110, 380, 8)
+        + _words("NORTH LVL - AREA 3", 610, 380, 8)
+        + _words("SOUTH LVL -", 110, 660, 8)
+        + _words("AREA 4", 110, 670, 8)
+        + _words("SOUTH LVL - AREA 5 SOUTH LVL - AREA 6", 304, 680, 8)
+        + _words("EAST LVL - AREA 7", 610, 680, 8)
+        # the same words at reference size are no cell label
+        + _words("TO P-NSPS-DIN SOUTH LVL - AREA 6", 320, 500, 6)
+        # the cell with no label: a relay panel with its tag, cards and room, a station
+        + _words("LP-7", 414, 150, 3.6)
+        + _words("ECHO ERP-FT-241P", 400, 154, 3.6)
+        + _words("24 x 20 SINGLE", 404, 160, 3)
+        + _words("POLE RELAYS", 407, 163.5, 3)
+        + _words("1 - ERP-FT LVD", 405, 167, 3)
+        + _words("1 - ERP-FT-RTO", 405, 170.5, 3)
+        + _words("ELEC. RM 2.104", 404, 230, 3)
+        + _words("PARADIGM PI1002", 500, 300, 3)
+        + _words("QTY: 03", 506, 330, 3)
+        + _words("QTY: 09", 560, 120, 3)  # under no symbol
+        # on the grid's left edge and outside it
+        + _words("EBDK", 60, 500, 3)
+        + _words("LOCATION TBD", 40, 540, 3)
+    )
+    return segs, words
+
+
+def test_grid_layout_rules():
+    """The grid without the fixture: rows between the row rules and down to the column rules'
+    end, a row's cells between the column rules that span it, labels wrapped and paired, levels
+    by alias and by row, what stands outside in the margin, callouts on their symbols."""
+    segs, words = _small_grid()
+    hs, vs = rg.dashed_rules(segs)
+    assert [(round(r.pos), round(r.lo)) for r in hs] == [(100, 300), (400, 100)]
+    assert all(890 < r.hi <= 900 for r in hs)  # the solid wires are no rule
+    assert sorted(round(r.pos) for r in vs) == [300, 370, 600, 900]
+    grid = rg.grid_of(1, words, segs, 1000.0, None)
+    # no rule under the second row: the column rules' end (their last whole dash) closes it
+    assert grid is not None and [(round(a), round(b)) for a, b in grid.rows] == [
+        (100, 400),
+        (400, 696),
+    ]
+    cells = {c.key: (round(c.x0), round(c.x1), c.label) for c in grid.cells}
+    assert cells == {
+        "p1r0c0": (100, 300, "NORTH L2 LVL - AREA 1"),
+        "p1r0c1": (300, 600, None),
+        "p1r0c2": (600, 900, "NORTH LVL - AREA 3"),
+        "p1r1c0": (100, 300, "SOUTH LVL - AREA 4"),
+        "p1r1c1": (300, 370, "SOUTH LVL - AREA 5"),
+        "p1r1c2": (370, 600, "SOUTH LVL - AREA 6"),
+        "p1r1c3": (600, 900, "EAST LVL - AREA 7"),
+    }
+    assert grid.label_size == 8 and not grid.notes
+    devices = rg.read_devices(grid, words)
+    sheet = rx.Sheet(
+        page=1, drawing="001", width=1000.0, height=800.0, has_text=True, bands=grid.bands,
+        devices=devices, bubbles=[], unison_links=0, columns=grid.columns, grid=grid,
+    )  # fmt: skip
+    riser = rx.Riser([sheet])
+    levels = {c: uuid7() for c in ("01", "02")}
+    norm = bx.Target(levels=levels, level_alias={"North L2": "02", "South": "01"})
+    # a name that says something else than its row is reported, never given the row's level
+    assert rg.name_levels(riser, norm) == ["EAST"]
+    got = {c.key: (c.level_code, c.level_source) for c in grid.cells}
+    assert got == {
+        "p1r0c0": ("02", "alias"),
+        "p1r0c1": ("02", "row"),  # no label
+        "p1r0c2": ("02", "row"),  # `NORTH` says less than `NORTH L2`
+        "p1r1c0": ("01", "alias"),
+        "p1r1c1": ("01", "alias"),
+        "p1r1c2": ("01", "alias"),
+        "p1r1c3": (None, None),
+    }
+    # a name that is a level of the project needs no alias; an alias may carry the label's LVL
+    assert rg.level_of_name("02", norm) == "02" and rg.level_of_name("LEVEL 1", norm) == "01"
+    assert (
+        rg.level_of_name("EAST", bx.Target(levels=levels, level_alias={"east lvl": "01"})) == "01"
+    )
+    assert rg.level_of_name("EAST", bx.Target(levels=levels, level_alias={"EAST": "07"})) is None
+
+    read = {d.model_raw: d for d in devices}
+    assert set(read) == {"ERP-FT-241P", "PI1002", "EBDK"}
+    panel = read["ERP-FT-241P"]
+    assert (panel.name, panel.band.key, panel.room) == ("LP-7", "p1r0c1", "ELEC. RM 2.104")
+    assert [(a["model"], a["qty"]) for a in panel.accessories] == [
+        ("ERP-FT-LVD", 1),
+        ("ERP-RTO", 1),
+    ]
+    assert (read["PI1002"].qty, read["PI1002"].qty_source, read["PI1002"].room) == (3, "qty", None)
+    # the EBDK stands left of every cell: the margin's, and `LOCATION TBD` besides
+    assert (read["EBDK"].band.kind, read["EBDK"].location) == ("margin", "LOCATION TBD")
+    assert [(n["note"], n["text"], n["band"]) for n in grid.notes] == [
+        ("qty_unclaimed", "QTY: 09", "p1r0c1")
+    ]
+    res = rx.build(riser, rx.Target(levels=levels, bom_target=norm, file="grid.pdf"))
+    by_model = {d.model_raw: d for d in res.drafts}
+    assert by_model["ERP-FT-241P"].level_id == levels["02"]
+    assert "cell" not in by_model["ERP-FT-241P"].source_ref  # the cell has no label
+    assert (
+        by_model["EBDK"].level_id is None and by_model["EBDK"].level_basis == "riser_location_tbd"
+    )
+    assert riser.stats()["unmatched_levels"] == ["EAST"]
+
+
+def test_no_grid_without_dashed_rules():
+    """Solid rules, a short dashed detail or one dashed line are no grid: the band layout reads
+    the sheet (the Tower's riser has no dashed rule at all)."""
+    solid = [((100.0, y), (900.0, y)) for y in (100.0, 400.0, 700.0)]
+    assert rg.grid_of(1, [], solid, 1000.0, None) is None
+    detail = _dashes(100, 100, 300, True) + _dashes(400, 100, 300, True)  # 18 dashes each
+    assert rg.dashed_rules(detail) == ([], [])
+    one_way = _dashes(100, 100, 900, True) + _dashes(400, 100, 900, True)
+    assert rg.grid_of(1, [], one_way, 1000.0, None) is None
+
+
+@needs_fixture
+def test_the_tower_is_read_as_bands(analysed):
+    """The grid is a second layout beside the bands: the Tower's sheets draw no dashed rule, so
+    neither is a grid and its bands keep their keys."""
+    assert all(s.grid is None for s in analysed.sheets)
+    assert {b.kind for b in analysed.bands} == {"band"}
+    assert analysed.sheets[0].bands[0].key == "p1c0b0"
+    assert "unmatched_levels" not in analysed.stats()
+    assert "layout" not in analysed.stats()["sheets"][0]
+    assert "cell" not in analysed.stats()["sheets"][0]["bands"][0]

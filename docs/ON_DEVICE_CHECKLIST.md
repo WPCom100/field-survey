@@ -1083,6 +1083,29 @@ Do these in the IAH project after T222 has re-imported `IAH_15090576-MATERIALS.p
 - [ ] **Service lines are excluded as such.** Excluded lists the `VENUE` rows (`Pre-site Visit …`, `Training …`, `BULLETIN 10`, `MOSAIC PROGRAMMING` …), the `S-…` day lines, the extended warranty, `FINAL PROJECT DWGS`, energisation and engineering, each with the reason "service line". None of them is a floor or a draft. → saw:
 - [ ] **Page breaks keep the item whole.** `P-CCS-LT Mk2` (line 240) reads "P-CCS-LT PARADIGM CNTRL CTRL SRVR MK2 R6", and the second patch panel (line 900) reads `ARCH PATCH` "FULLY POPULATED PATCH PANEL". No line's description says "not an Invoice This transaction". → saw:
 
+## T220 — The IAH riser as a grid: cells, levels and devices  ·  Needs: no new build (server only; it ships with M6f's one deploy, T222, and is checked on T222's re-import of the IAH riser)
+
+Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`. They check that the riser's devices are right and on the right floor; the wires are T221's section and the totals against the order T222's.
+
+- [ ] **The level names first.** Before the riser is uploaded: Vocabulary → Level aliases, one alias per name the riser prints — `Ticketing` → 01, `Concourse` → 02, `Checkpoint` → 03, `Parking L4` → 04, `Parking L5` → 05 (your answer of 2026-12-01; nothing is built in). Uploaded without them, the riser's job card reads "Failed: no floor could be read from the riser: it names CHECKPOINT, CONCOURSE, PARKING L4, PARKING L5, TICKETING …" and makes no draft and no Claude call; with them, upload the same file again and it runs. → saw:
+- [ ] **Every device has its floor.** Review drafts, per level, the riser's devices (the table below). Nothing from the riser is on B or 06 (they are not on the drawing), and nothing shows an area: the area is only in the draft's source (its crop). → saw:
+
+  | Level | From the riser |
+  |---|---|
+  | 01 (Ticketing) | relay panels 8 (six 48-relay, two 24-relay), EBDK 2, UFMP8 13, UFMP4 8, NSPS 4 (each in a DIN28 with a gateway, an opto and a PS-DIN48), M-TS8 1, PI1002 22, PI1004 1, P-DOC-C-SR 48, P-DOC-C-LR 17, P-DOC-SM2 3, P-LS 13 |
+  | 02 (Concourse) | the 35U rack, relay panels 8 (four 48, four 24), EBDK 2, UFMP8 11, UFMP4 4, NSPS kit 4, DIN8 with a gateway 3, SNB16F 4, M-TS8 1, P-TS18 1, PI1002 49, P-DOC-C-SR 60, P-DOC-C-LR 13 |
+  | 03 (Checkpoint) | relay panels 7 (five 48, one 24, one 12), EBDK 2, UFMP8 8, UFMP4 3, NSPS 2 (each in a DIN14 with a gateway), NSPS kit 2, P-TS7-E 1, PI1002 20, P-DOC-C-SR 55, P-DOC-C-LR 23, P-DOC-SM2 4 |
+  | 04 (Parking L4) | relay panels 4 (12-relay), UFMP8 2, UFMP4 2, NSPS kit 4, DIN8 with a gateway 2, PI1002 17, P-DOC-C-SR 6, P-DOC-C-LR 5, P-LS 1 |
+  | 05 (Parking L5) | relay panels 2 (48-relay, `HN5A-RP1` and `HN5B-RP1` in the UPS rooms), EBDK 2, UFMP4 2, DIN8 with a gateway 2, PI1002 4, P-DOC-C-LR 4, P-LS 2 |
+  | Pool (no level) | DEBC-6 ×5 and ×6, EBDK 2: the four the drawing marks `LOCATION TBD` |
+
+- [ ] **The relay panels are named and roomed.** All 29 carry the drawing's tag as their name (`H2NB1-RP1`, `HN5A-RP1`, `H1NB2`, `H1SB2-RP` …), never a made-up one, with their option cards (`ERP-FT-LVD` on every panel, `ERP-RTO` and `ERP-FT-VB` on eight) and, in the draft's source, the room printed in the cabinet (`ELEC. RM B.P200.39`, `UPS ROOM B.P700.06`). Before T220 the riser read none of them. → saw:
+- [ ] **The rack is the 35U rack.** One draft on 02, named `Equipment Rack 35U` (not `Equipment Rack 18U`), listing what the drawing shows in it: P-CCS, two ERn4-RM with four P-ACP and four ERn-BM, two patch panels, two brush panels, two C1300-28P switches, the Mosaic MSCX-50-VCC, three dual 8-port gateways, the UPS. → saw:
+- [ ] **The three counts that differ from the order are the drawing's.** The riser draws 169 `P-DOC-C-SR` (ordered 165), 62 `P-DOC-C-LR` (ordered 65) and 112 `PI1002` (ordered 110); every other model equals the order. Tell me if any of the three is a misreading rather than the drawing: T222 will flag them, not hide them. → saw:
+- [ ] **A draft can be placed from the pool.** One of the `LOCATION TBD` drafts (a `DEBC-6`): give it a level in Review drafts and it lists there. → saw:
+
+Decision D319 (Proposed), the two points that are yours: (3) a Foundry panel's fixture tag (`A4-A11`, `B5-B6,B8`) stays in the draft's source and is **not** the device's name (it names the fixtures the panel feeds, and one tag covers up to eight panels) — or should it be the name? (4) a `DIN8 WALL-MOUNTED` enclosure holding only a gateway is a device of its own, model `DIN8`, with the `RSN-DMX4-DIN` as its accessory (the DMX and network runs land on it). → Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

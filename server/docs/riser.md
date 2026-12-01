@@ -11,11 +11,12 @@ Claude API is asked. Normative references: PLAN §7.3, §2.2 (`draft_device` / `
 |---|---|
 | `app/claude.py` | The Claude API client: key from the server `.env` only (`ANTHROPIC_API_KEY`), model `CLAUDE_MODEL` (Opus 5.5), one structured-output call per crop (`messages.create` with `output_config.format`, effort high, the system prompt cached), tokens and USD per call (`claude_call` events) and per job (`totals()`), and the `Recorder` the tests replay. |
 | `app/jobs/riser_extract.py` | Pure functions: pages → bands → devices, bubbles, rack output labels (`analyse`); band crops, the column overview and the prompt for the model (`band_crop`, `column_overview`, `band_prompt`); the model's answer folded back (`apply_answer`); drafts, BOM edits, deletions, placeholders, cables, source conflicts and findings (`build`). No database, no network. |
+| `app/jobs/riser_grid.py` | The grid layout (T220): dashed rules → cells → labels (`grid_of`), the cells' levels by alias and by row (`name_levels`), the symbols of a cell from the text layer (`cell_devices`, `callouts`). Pure functions over the same types. |
 | `app/jobs/riser_endpoints.schema.json` | The committed structured-output schema (`additionalProperties: false` throughout): `level_code`, `devices[]`, `cables[]`, `unlabelled_lines[]` (T108), `notes`. |
 | `app/jobs/riser.py` | The job: `create_riser_batch` (PDF → object store, batch queued), `target_of` (levels, placeholders, the BOM's drafts, the project's devices, the BOM normalisation target), `resolve_with_claude`, `import_riser` (one transaction: ops through `Push`), `run_queued`, CLI. |
 | `app/api/imports.py` | `POST /imports` with `kind=riser` (multipart `project_id`, `file`); `GET /imports/{id}` for `job_state` and `stats`. |
 | `app/worker.py` | Polls queued riser batches with the other jobs. |
-| `tests/test_riser.py` | `fixtures/riser.pdf` end to end; `tests/golden/riser_claude.json` holds the recorded answers. |
+| `tests/test_riser.py` | `fixtures/riser.pdf` end to end; `tests/golden/riser_claude.json` holds the recorded answers. `fixtures/IAH_riser.pdf` (the grid): cells and levels, counts by level and model, the relay panels by name and room, the early stop; a hand-drawn grid for the layout rules. |
 
 ## Running one
 
@@ -135,6 +136,107 @@ host of its own and its chain runs down to **B2's P-NSPS-DIN** (B2's line `l96` 
 on 03 and 02 two chips reach the NSPS. Sheet 002 (no text layer) traces nothing: a level whose
 riser shows no landing is asked once per level (T208). The prompts are unchanged (the model still
 reads `l96`; its answer for a folded line is not drafted), so the recorded answers still replay.
+
+## The grid layout (T220, D317, D319)
+
+A riser can be drawn as a **grid of cells**, one per level and area, instead of a column of level
+bands: `fixtures/IAH_riser.pdf` (IAH Terminal B, 2 sheets, a text layer on both). `analyse` looks
+for the grid first (`riser_grid.grid_of`) and tries the raster bands only where it finds none; the
+Tower's sheets draw no dashed rule at all, so nothing of theirs changes.
+
+**Rules.** A cell border is a *dashed rule*: a chain of at least 25 short collinear dashes with an
+even blank between them (7.4–7.8 pt dashes 3.7–3.9 pt apart; `dashed_rules`), read from the vector
+layer (`segments_of`). A wire, a solid line and the hidden-line detail inside a symbol (10–22
+dashes of 4.4 pt) are none. Sheet 1: row rules at y 328 / 613 / 861 / 1155 / 1423 / 1731, column
+rules at x 538 … 2659; sheet 2: y 227 … 1370, x 451 … 2440. A column rule spans only some rows
+(x 538 has none in the CONCOURSE row, so AREA 44 there runs out to the row rule's end at x 85);
+sheet 2 has no rule under its last row, and the column rules' end closes it (y 1692).
+
+**Cells.** A row lies between two consecutive row rules; its cells lie between the column rules
+that span it, out to the row rules' ends. Each cell is a `Band` of kind `cell` (`key`
+`p<page>r<row>c<n>`), so devices, bubbles and crops are kept per cell as they are per band; a cell
+with no label and no text is not a band. What stands in the rows' height but outside every cell is
+the sheet's `margin` band (`p<page>m`), kept only when it holds a device.
+
+**Labels.** A cell is named by `<NAME> LVL - AREA <nn>` printed inside it: the largest such texts
+of the sheet (8.3–8.7 pt; the same words at 6.2–6.5 pt are the Unison references, T221). 32 + 19
+labels, every labelled cell found: a label wraps onto two rows in a narrow cell (`TICKETING LVL -`
+/ `AREA 53`) and two share a row (`AREA 57` `AREA 58`, told apart word by word).
+
+**Levels** (`riser_grid.name_levels`, called by the job before any Claude call and by `build`).
+The name is the floor, through the project's `vocab(level_alias)` — `TICKETING` → 01, `CONCOURSE`
+→ 02, `CHECKPOINT` → 03, `PARKING L4` → 04, `PARKING L5` → 05 on IAH (D317 (1)), entered in
+Vocabulary → Level aliases and **never built in**; the alias may carry the label's `LVL`
+(`Ticketing LVL`), and a name that is itself a level of the project (`03`, `LEVEL 3`) needs none.
+A cell with no label, or with a label that says less than its row's (`PARKING LVL - AREA 66` in
+the `PARKING L4` row), takes its **row's** level when every labelled cell of the row that has one
+agrees (`level_source` `row`, else `alias`); a label that names something else than its row is
+reported and gets no level. The **area is not a field** anywhere (D317 (2)): the cell's label is
+`source_ref.cell` on every draft read in it. `stats.unmatched_levels` lists the names no alias
+knows (`PARKING` alone is not listed: `PARKING L4` is the name that needs the alias).
+
+**Stop early.** When no band or cell of the file gets a level, and no sheet is left for the model
+to read one from (every sheet with bands has a text layer), the job ends **`failed`** before any
+Claude call: `stats.error` names the level names to add as aliases, and `stats` keeps what was
+found (`sheets`, `unmatched_levels`; `runner.ImportError_.stats`). A failed batch is not "already
+extracted", so the same file runs once the aliases exist. (The 2026-12-01 run spent 12 calls,
+$1.00, on bands that were wires.)
+
+**Devices** (`riser_grid.cell_devices`, text only, no model). The symbols' text is 2–4 pt and
+packed close, so labels are grouped by the text's own size (`labels_of`: one row within a quarter
+of the size, one label until a gap of 1.5 sizes) and whole labels are given to cells, never single
+words (a `LOCATION TBD` printed across the grid's edge stays one label).
+
+| Symbol | Read as |
+|---|---|
+| `H2NB1-RP1` over `ECHO ERP-FT-481P` | a relay panel named by the label above the model line, whatever its form (`HN5A-RP1`, `H1NB2`, `H1SB2-RP`); `ERP-FT-121P` → `ERP24-FT-121P`; its option-card lines as accessories in the order's spelling (`2 - ERP-FT LVD` → `ERP-FT-LVD`, `ERP-FT-RTO` → `ERP-RTO`, `ERP-FT-VB`) |
+| `FOUNDRY` over `UFMP4` / `UFMP8` | a Foundry panel with its `QTY:`; the fixture tag above it (`A2`, `A4-A11`, `A4.5,A9.5,A12`) is `source_ref.tag`, not the name (D319 (3)) |
+| `EBDK` | one EBDK |
+| `PARADIGM P-NSPS-DIN W/ENCLOSURE` | the NSPS kit: model `P-NSPS-D` as on the order, `model_raw` `P-NSPS-DIN`, `source_ref.enclosure` `W/ENCLOSURE` |
+| `DIN28-H WALL-MOUNTED` / `DIN14-H …` with `1 - P-NSPS-D` | a loose NSPS (`P-NSPS-D`, the line's count) carrying the enclosure (`DIN28` / `DIN14`) and the other lines (`RSN-DMX4-DIN`, `RSN-OPTO-8DIN`, `PS-DIN48`) as accessories; `source_ref.enclosure` is the title |
+| `DIN8 WALL-MOUNTED` with `1 - RSN-DMX4-DIN` alone | the enclosure itself, model `DIN8`, role `other` / `Equipment` unless the library types it, the gateway its accessory (D318 (1): the gateway is always an accessory) |
+| `EQUIPMENT RACK - 35U` | the rack, model `35U RACK` (the order's), name `Equipment Rack 35U` from its label, with every item printed in it as a component: a module's first line is the item, by its model word when it prints one (`P-CCS`, `ERn4-RM`, `C1300-28P`, `MSCX-50-VCC`), `n - MODEL` lines by count |
+| `SNB16F 16-PORT SIMPLE NET BOX` | `SNB16F`, role `other`, with the line under it (`MM FIBER KIT`) |
+| `DEBC-6`, `MOSAIC M-TS8`, `PARADIGM P-TS18-V2` (→ `P-TS18`), `P-TS7-E PARADIGM …` | by model, as the order names them |
+| `PARADIGM <model>` | a station or sensor by its model's role, with the `QTY:` under it |
+
+Callouts are matched over the whole sheet, each on **one** symbol and each symbol taking one
+(`callouts`): a `QTY: nn` on the counted symbol it is under (stations, sensors, Foundry panels,
+`DEBC`); a room (`ELEC. RM B.P200.39`, `UPS ROOM B.P700.06`, `B.P250.40`) on the enclosure or
+screen it is printed in or under, never on a station or sensor (`source_ref.room`); `LOCATION TBD`
+on the symbol above it. A `QTY:` no symbol claims is reported in the sheet's `notes`
+(`qty_unclaimed`), with a label outside every cell (`label_outside_cells`) or a second label in
+one (`second_label`); on the IAH file there is none.
+
+**No floor on the riser** (D317 (3)). A device printed with `LOCATION TBD` — the two `DEBC-6`
+(`QTY: 05` and `06`) left of the grid and the two `EBDK` on its edge — or one in the margin keeps
+no level: `level_id` null, `level_basis` `riser_location_tbd`, `source_ref.location`, no
+`level_code`. On the iPad it lists under Pool (no level) for a person to place.
+
+**What does not apply to a cell.** The EBDK / relay-panel pairing finding compares a whole level's
+symbols: a cell is one area of a level, so it is not raised on a grid (10 EBDK to 29 relay panels
+on IAH). No Claude call is made for a cell: the band prompt reads a column of levels, and the
+grid's own prompt is T221's — until then the wire bubbles and lines the band passes find on a
+cell are drafted with their endpoints open, as with no key.
+
+**IAH counts** (`test_riser.py`, `IAH_TABLE`; 208 drafts: 128 symbols on sheet 1, 80 on sheet 2).
+`P-NSPS-D*` is the kit.
+
+| Level | Devices |
+|---|---|
+| 01 Ticketing | ERP48 ×6, ERP24-241P ×2, EBDK 2, UFMP8 13, UFMP4 8, loose P-NSPS-D 4 (DIN28), M-TS8 1, PI1002 22, PI1004 1, P-DOC-C-SR 48, P-DOC-C-LR 17, P-DOC-SM2 3, P-LS 13 |
+| 02 Concourse | 35U rack, ERP48 ×4, ERP24-241P ×4, EBDK 2, UFMP8 11, UFMP4 4, P-NSPS-D* 4, DIN8 3, SNB16F 4, M-TS8 1, P-TS18 1, PI1002 49, P-DOC-C-SR 60, P-DOC-C-LR 13 |
+| 03 Checkpoint | ERP48 ×5, ERP24-241P ×1, ERP24-121P ×1, EBDK 2, UFMP8 8, UFMP4 3, loose P-NSPS-D 2 (DIN14), P-NSPS-D* 2, P-TS7-E 1, PI1002 20, P-DOC-C-SR 55, P-DOC-C-LR 23, P-DOC-SM2 4 |
+| 04 Parking L4 | ERP24-121P ×4, UFMP8 2, UFMP4 2, P-NSPS-D* 4, DIN8 2, PI1002 17, P-DOC-C-SR 6, P-DOC-C-LR 5, P-LS 1 |
+| 05 Parking L5 | ERP48 ×2, EBDK 2, UFMP4 2, DIN8 2, PI1002 4, P-DOC-C-LR 4, P-LS 2 |
+| no level | DEBC-6 11 (5 + 6), EBDK 2 |
+
+Against the order (T219's Material List): equal on every model — relay panels 5 / 7 / 17 with
+their cards (46 `ERP-FT-LVD`, 8 `ERP-RTO`, 13 `ERP-FT-VB`), UFMP4 19, UFMP8 34, EBDK 10, DEBC-6 11,
+both kinds of NSPS (10 + 6), DIN28 4, DIN14 2, DIN8 7, gateways 13, `PS-DIN48` 4, `RSN-OPTO-8DIN`
+4, SNB16F 4, the rack and the four touchscreens, P-LS 16, P-DOC-SM2 7, PI1004 1 — **but three**,
+which are the drawing's own (`IAH_ORDER_DIFFERS`): `P-DOC-C-SR` 169 drawn / 165 ordered,
+`P-DOC-C-LR` 62 / 65, `PI1002` 112 / 110. T222 reconciles the two sources and flags these.
 
 ## The Claude API pass (PLAN §7.3, D21, D189, D190 (4))
 

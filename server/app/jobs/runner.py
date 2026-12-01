@@ -64,7 +64,13 @@ def _event(event: str, **data: Any) -> None:
 
 
 class ImportError_(Exception):
-    """A job failure the batch records (bad file, unknown project…)."""
+    """A job failure the batch records (bad file, unknown project…). `stats` is what the job had
+    found when it stopped: kept on the batch beside the error (T220: a riser none of whose level
+    names the project knows)."""
+
+    def __init__(self, message: str, stats: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.stats = stats or {}
 
 
 @dataclass
@@ -342,7 +348,7 @@ def run_batch(
             s.commit()
         state = "skipped" if "skipped" in stats else "done"
     except ImportError_ as e:
-        stats = {"error": str(e)}
+        stats = {**e.stats, "error": str(e)}
     except Exception as e:  # noqa: BLE001 - recorded on the batch, logged, worker keeps running
         stats = {"error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()[-4000:]}
         log.error(json.dumps({"event": "import_crashed", "batch": str(batch_id), "error": repr(e)}))

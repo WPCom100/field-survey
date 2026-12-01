@@ -39,7 +39,7 @@ from app import claude as claude_api
 from app.auth import system_user, upsert_user
 from app.blobs import object_key
 from app.ids import uuid7
-from app.jobs import bom, riser_extract, runner
+from app.jobs import bom, riser_extract, riser_grid, runner
 from app.models import (
     Blob,
     Device,
@@ -282,6 +282,10 @@ def resolve_with_claude(
     A failed band is recorded and skipped; its cables stay unresolved."""
     report: list[dict[str, Any]] = []
     for sheet in riser.sheets:
+        if sheet.grid is not None:
+            # a grid's cells are asked with their own prompt (T221); the band prompt reads a
+            # column of levels, so no call is spent on a cell with it
+            continue
         for band in sheet.bands:
             label = f"sheet {sheet.drawing} band {band.key} level {band.level_code or '?'}"
             crop = riser_extract.band_crop(pdf_bytes, sheet, band)
@@ -313,6 +317,20 @@ def resolve_with_claude(
 
 
 # --------------------------------------------------------------- the job
+
+
+def no_levels_message(riser: riser_extract.Riser, unmatched: list[str]) -> str:
+    """What the uploader reads when no band or cell of the riser got a level."""
+    if unmatched:
+        return (
+            f"no floor could be read from the riser: it names {', '.join(unmatched)} and the "
+            "project has no level alias for them. Add each in Vocabulary → Level aliases "
+            "(the name as printed → the level), then upload the riser again."
+        )
+    return (
+        f"no floor could be read from the riser: none of its {len(riser.bands)} bands or cells "
+        "carries a level label."
+    )
 
 
 def import_riser(
@@ -356,6 +374,14 @@ def import_riser(
     riser = riser_extract.analyse(data)
     if not riser.bands:
         raise runner.ImportError_("no level bands found (no horizontal rules on any page)")
+    # a grid's cells get their levels from the project's level aliases (T220, D317 (1))
+    unmatched = riser_grid.name_levels(riser, target.norm())
+    if not riser.levels() and all(s.has_text for s in riser.sheets if s.bands):
+        # Nothing on the file has a floor, and no sheet is left for the model to read one from:
+        # stop before any Claude call, with what was found (the 2026-12-01 run spent 12 calls on
+        # bands that were wires). A failed batch is not "already extracted": the same file runs
+        # again once the aliases exist.
+        raise runner.ImportError_(no_levels_message(riser, unmatched), stats=riser.stats())
 
     client = client if client is not None else claude_api.Claude()
     claude_report: list[dict[str, Any]] | None = None
