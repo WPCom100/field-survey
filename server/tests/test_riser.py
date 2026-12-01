@@ -1528,3 +1528,15 @@ def test_claude_cost_and_recording(tmp_path):
 
 TOWER_UNKNOWN_CODE = 220  # 221 lines, B2's l96 folded into B1's Unison landing (T211)
 """Lines with no bubble on the Tower's riser, both sheets, with the recorded answers (T108)."""
+
+
+def test_a_symbol_label_that_ends_its_row_at_the_keyword():
+    """A row `<model> PARADIGM` (or `… UNISON`) that ends at the keyword has no word after it:
+    the model before it is the device (an IndexError on a riser of 2026-12-01)."""
+    b = rx.Band(page=1, column=0, index=0, top=0.0, bottom=100.0, x0=0.0, x1=500.0)
+    words = [
+        rx.Tok("P-TS7-E", 100.0, 40.0, 140.0, 48.0, 8.0),
+        rx.Tok("PARADIGM", 143.0, 40.0, 190.0, 48.0, 8.0),
+    ]
+    devices = rx.devices_of(b, words)
+    assert [d.model_raw for d in devices] == ["P-TS7-E"]

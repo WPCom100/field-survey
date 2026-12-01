@@ -938,7 +938,8 @@ def devices_of(band: Band, words: list[Tok]) -> list[Device]:
                 if raw.upper().startswith("P-NSPS"):
                     role = bx.ROLE_NSPS
                 label = _text(sorted((r[i], model_tok), key=lambda t: t.x0))
-                after = upper[i + 2] if model_tok is r[i + 1] and i + 2 < len(r) else ""
+                # the word after `<keyword> <model>`; a row ending at the keyword has none (T212)
+                after = upper[i + 2] if i + 2 < len(r) and model_tok is r[i + 1] else ""
                 enclosure = after.startswith("W/ENCL")
                 qty = 1 if role == bx.ROLE_NSPS or enclosure else None
                 groups.append(
