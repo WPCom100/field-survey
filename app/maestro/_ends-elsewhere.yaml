@@ -31,6 +31,10 @@ appId: productions.luminarytechnology.fieldsurvey
     env:
       CONN: C-13
 - assertVisible: 'Other end: 04-01 .*\(Level 04\)'
+- runFlow:
+    file: _side-to.yaml        # under the other end's Make punch item since T209 (T212)
+    env:
+      ID: end.other.jump
 - tapOn:
     id: end.other.jump
 - extendedWaitUntil:

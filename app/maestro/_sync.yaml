@@ -15,5 +15,32 @@ appId: productions.luminarytechnology.fieldsurvey
 - assertNotVisible: ".*need attention.*"
 - tapOn:
     id: rail.levels
-- assertVisible:            # the Levels home (T176: the sidebar has no "Field Survey" title)
-    id: nav.projects
+# the rail can lose that tap (T212: ink-peer stayed on Sync): once more if Levels is not up
+- extendedWaitUntil:
+    visible:
+      id: nav.projects
+    timeout: 5000
+    optional: true
+# a store with no project yet (a peer straight after `server reset`, T212): Levels is disabled, so
+# the full sidebar, whose project button (nav.projects) leads to Projects → Refresh
+- runFlow:
+    when:
+      notVisible:
+        id: nav.projects
+      visible: No project on this iPad yet.
+    commands:
+      - tapOn:
+          id: rail.menu
+      - waitForAnimationToEnd:
+          timeout: 3000
+- runFlow:
+    when:
+      notVisible:
+        id: nav.projects
+    commands:
+      - tapOn:
+          id: rail.levels
+- extendedWaitUntil:        # the Levels home (T176: the sidebar has no "Field Survey" title)
+    visible:
+      id: nav.projects
+    timeout: 10000

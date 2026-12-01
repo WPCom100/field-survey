@@ -6,8 +6,19 @@ appId: productions.luminarytechnology.fieldsurvey
 ---
 - waitForAnimationToEnd:
     timeout: 3000
+# down only when it is not on screen: _side-down's last nudge pushed an already visible Type… up
+# under the header, and the tap closed the card (T212, after T201's card) — then clear of the header
 - runFlow:
-    file: _side-down.yaml
+    when:
+      notVisible:
+        id: card.${KIND}.type
+    commands:
+      - runFlow:
+          file: _side-down.yaml
+          env:
+            ID: card.${KIND}.type
+- runFlow:
+    file: _side-up.yaml
     env:
       ID: card.${KIND}.type
 - tapOn:

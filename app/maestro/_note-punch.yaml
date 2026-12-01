@@ -11,13 +11,14 @@ appId: productions.luminarytechnology.fieldsurvey
     file: _side-up.yaml
     env:
       ID: card.notes
-# empty the master's note (a tap lands the cursor where it hits the text: twice, as _end-note-clear)
-- tapOn:
-    id: card.notes
-- eraseText: 200
-- tapOn:
-    id: card.notes
-- eraseText: 200
+# empty the master's note (a tap lands the cursor where it hits the text, and eraseText deletes
+# only before it: the master's note wraps, so four rounds — twice left " run." behind, T212)
+- repeat:
+    times: 4
+    commands:
+      - tapOn:
+          id: card.notes
+      - eraseText: 200
 - inputText: Missing cover on a wall switch
 - pressKey: Enter                 # blur: the note commits
 - runFlow:
@@ -41,14 +42,14 @@ appId: productions.luminarytechnology.fieldsurvey
     text: ✓ Missing part
 - assertVisible: Needs an Owner.
 - runFlow:
-    file: _side-down.yaml
+    file: _side-to.yaml            # clear of the header for the tap (T212)
     env:
       ID: card.punchForm.owner.EC
 - tapOn:
     id: card.punchForm.owner.EC
 - assertNotVisible: Needs an Owner.
 - runFlow:
-    file: _side-down.yaml
+    file: _side-to.yaml            # clear of the header for the tap (T212)
     env:
       ID: card.punchForm.save
 - tapOn:
@@ -84,7 +85,7 @@ appId: productions.luminarytechnology.fieldsurvey
 - inputText: Cover off the panic junction box
 - pressKey: Enter
 - runFlow:
-    file: _side-down.yaml
+    file: _side-to.yaml            # clear of the header for the tap (T212)
     env:
       ID: end.this.note.punch
 - tapOn:
@@ -105,13 +106,13 @@ appId: productions.luminarytechnology.fieldsurvey
 - tapOn:
     id: end.this.punchForm.type.Replace Part
 - runFlow:
-    file: _side-down.yaml
+    file: _side-to.yaml            # clear of the header for the tap (T212)
     env:
       ID: end.this.punchForm.owner.EC/ETC
 - tapOn:
     id: end.this.punchForm.owner.EC/ETC
 - runFlow:
-    file: _side-down.yaml
+    file: _side-to.yaml            # clear of the header for the tap (T212)
     env:
       ID: end.this.punchForm.save
 - tapOn:

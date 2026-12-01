@@ -22,7 +22,7 @@ appId: productions.luminarytechnology.fieldsurvey
 
 # the level is asked for its host: a station and a sensor, no landing, no pick
 - tapOn:
-    id: nav.setup
+    id: '(nav|rail)\.setup'   # the plan shows the rail, not the sidebar (T212)
 - tapOn:
     id: setup.step.drafts
 - tapOn:
@@ -80,7 +80,7 @@ appId: productions.luminarytechnology.fieldsurvey
     file: _side-up.yaml
     env:
       ID: 'card\.conn\..*'
-- assertVisible: 'U → Maestro test rack'
+- assertVisible: '.*U → Maestro test rack.*'   # inside the row's element (T212)
 - assertVisible: '.*1 row.*'
 - tapOn:
     id: card.close
@@ -100,4 +100,4 @@ appId: productions.luminarytechnology.fieldsurvey
     file: _side-up.yaml
     env:
       ID: 'card\.conn\..*'
-- assertVisible: 'U → Stations & Sensors'
+- assertVisible: '.*U → Stations & Sensors.*'

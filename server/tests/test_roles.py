@@ -58,8 +58,10 @@ def test_role_of_reads_the_type_role_then_its_category_then_the_device_category(
 
 def test_device_roles_resolve_by_link_then_by_device_text_first_by_id():
     # one library (T196, D287 (1)): no project types; two types sharing a name → the first by id
+    # (two uuid7s made in one millisecond differ only in random bits: sort them, T212)
+    first_id, second_id = sorted([uuid7(), uuid7()], key=str)
     first = LibraryType(
-        id=uuid7(),
+        id=first_id,
         project_id=None,
         model="ufmp 4",
         aliases=["Foundry 4"],
@@ -67,7 +69,7 @@ def test_device_roles_resolve_by_link_then_by_device_text_first_by_id():
         state="accepted",
     )
     second = LibraryType(
-        id=uuid7(), project_id=None, model="UFMP4", role="foundry_panel", state="draft"
+        id=second_id, project_id=None, model="UFMP4", role="foundry_panel", state="draft"
     )
     rejected = LibraryType(
         id=uuid7(), project_id=None, model="P-NSPS-D-KIT", role="nsps", state="rejected"

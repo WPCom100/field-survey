@@ -21,20 +21,79 @@ appId: productions.luminarytechnology.fieldsurvey
 - assertVisible: Where the panic comes from
 - assertVisible:
     id: 'source\.device\.06M-03.*'
+# the project's panels are listed above the placeholders: scroll the panel down to the placeholder
+# (an id is a regex, so its brackets are escaped — T212)
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: 'placeholder\.pick\.Panic source \(by others\)'
 - tapOn:
-    id: placeholder.pick.Panic source (by others)
+    id: 'placeholder\.pick\.Panic source \(by others\)'
+- waitForAnimationToEnd:
+    timeout: 3000
+# back up to the other end's header, then to the top of the editor (its C-08)
+- repeat:
+    times: 8
+    while:
+      notVisible: 'Other end: Panic source \(by others\).*'
+    commands:
+      - swipe:
+          start: 86%,40%
+          end: 86%,68%
+          duration: 500
+      - waitForAnimationToEnd:
+          timeout: 2000
 - extendedWaitUntil:
-    visible: 'Other end: Panic source \(by others\)'
+    visible: 'Other end: Panic source \(by others\).*'
     timeout: 10000
+- repeat:
+    times: 6
+    while:
+      notVisible: C-08
+    commands:
+      - swipe:
+          start: 86%,40%
+          end: 86%,68%
+          duration: 500
+      - waitForAnimationToEnd:
+          timeout: 2000
 - assertVisible: C-08                  # the same row: no second cable
 # and back: the EBDK picked as the source makes the run its own again
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: end.other.source
 - tapOn:
     id: end.other.source
 - tapOn:
     id: 'source\.device\.06M-03.*'
+- waitForAnimationToEnd:
+    timeout: 3000
+- repeat:
+    times: 8
+    while:
+      notVisible: 'Other end: 06M-03.*'
+    commands:
+      - swipe:
+          start: 86%,40%
+          end: 86%,68%
+          duration: 500
+      - waitForAnimationToEnd:
+          timeout: 2000
 - extendedWaitUntil:
     visible: 'Other end: 06M-03.*'
     timeout: 10000
+- repeat:
+    times: 6
+    while:
+      notVisible: C-08
+    commands:
+      - swipe:
+          start: 86%,40%
+          end: 86%,68%
+          duration: 500
+      - waitForAnimationToEnd:
+          timeout: 2000
 - assertVisible: C-08
 - tapOn:
     id: end.back

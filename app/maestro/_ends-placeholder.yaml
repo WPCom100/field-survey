@@ -34,17 +34,40 @@ appId: productions.luminarytechnology.fieldsurvey
 - tapOn:
     id: end.other.placeholder
 - assertVisible: Choose a placeholder
+- runFlow:                  # M6e's placeholders (208v / 277v Power, Stations & Sensors) lengthen the list (T212)
+    file: _side-down.yaml
+    env:
+      ID: placeholder.pick.Level 11
 - assertVisible:
     id: placeholder.pick.Level 11
+- runFlow:
+    file: _side-to.yaml        # below the picker's list since T206's seeded placeholder (T212)
+    env:
+      ID: placeholder.new
 - tapOn:
     id: placeholder.new
 - inputText: Maestro spare
 - pressKey: Enter          # Return adds it; the keyboard covers "Add & use"
+- repeat:                   # the picker closed: back up to the other end's header
+    times: 6
+    while:
+      notVisible: 'Other end: Maestro spare.*'
+    commands:
+      - swipe:
+          start: 86%,40%
+          end: 86%,68%
+          duration: 500
+      - waitForAnimationToEnd:
+          timeout: 2000
 - extendedWaitUntil:
     visible: 'Other end: Maestro spare'
     timeout: 10000
 - tapOn:
     id: end.other.placeholder
+- runFlow:
+    file: _side-to.yaml        # below the picker's list since T206's seeded placeholder (T212)
+    env:
+      ID: placeholder.manage
 - tapOn:
     id: placeholder.manage
 - extendedWaitUntil:

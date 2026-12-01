@@ -29,10 +29,12 @@ appId: productions.luminarytechnology.fieldsurvey
     id: add.cat.Station
 - assertVisible:
     id: add.cat.Sensor
-- scrollUntilVisible:          # Cancel sits left of Add device at the form's bottom since T191
-    element:
-      id: add.cancel
-    direction: DOWN
+# Cancel sits left of Add device at the form's bottom since T191, under the library's type chips:
+# swipe the side panel (scrollUntilVisible swipes the plan; a rig server with ~25 types, T212)
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: add.cancel
 - tapOn:
     id: add.cancel
 - runFlow:

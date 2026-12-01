@@ -10,10 +10,30 @@ appId: productions.luminarytechnology.fieldsurvey
 - assertVisible: Add device (field addition)
 - tapOn:
     id: add.cat.${CAT}
+# a long type list (a rig server with many library types, T212) pushes it under the fold
+- runFlow:
+    when:
+      notVisible:
+        id: add.model
+    commands:
+      - runFlow:
+          file: _side-down.yaml
+          env:
+            ID: add.model
 - tapOn:
     id: add.model
 - inputText: ${MODEL}
 - tapOn: 'ID'                      # a plain label: closes the keyboard over Add device
+# a long type list (a rig server with many library types, T212) pushes it under the fold
+- runFlow:
+    when:
+      notVisible:
+        id: add.submit
+    commands:
+      - runFlow:
+          file: _side-down.yaml
+          env:
+            ID: add.submit
 - tapOn:
     id: add.submit
 - runFlow: _type-later.yaml   # a draft type with cable rows asks first (T200)

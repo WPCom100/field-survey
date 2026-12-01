@@ -1,0 +1,20 @@
+# Brings ID (an id regex, passed in env) on screen in the side panel and clear of the card's fixed
+# header, ready for a tap (T212). _side-down only when it is not on screen: its last nudge pushes a
+# row that is already visible up under the header, where a tap hits the header (T212: the punch
+# form's Save; `_card-address`'s Type… closed the card). Then _side-up: a row under the header comes
+# down clear of it, and one near the bottom is swiped back where it was.
+appId: productions.luminarytechnology.fieldsurvey
+---
+- runFlow:
+    when:
+      notVisible:
+        id: ${ID}
+    commands:
+      - runFlow:
+          file: _side-down.yaml
+          env:
+            ID: ${ID}
+- runFlow:
+    file: _side-up.yaml
+    env:
+      ID: ${ID}
