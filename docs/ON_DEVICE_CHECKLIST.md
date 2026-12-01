@@ -1062,6 +1062,16 @@ Decision D313 (your answer for Unison, plus Claude's readings): a cable draft is
 
 Decision D314 (your answers at T208's start, plus Claude's readings): (1) every station and sensor, and any device whose type requires a `U`, gets one Unison connection of its own, **one row at the device**, its far end the source device; (2) **amends D301:** the source device keeps one generic row To `Stations & Sensors`, one per source device whatever floors land on it, and its card and floor list show that row, not each station's far end; (3) From is model, tag and room; To is the host's Device text, with `Level <floor>` before it from another floor *(Claude's reading: say if you want role names instead)*; (4) accepted per card, no Accept all; (5) a floor's host is your pick when there is one, else the riser's landing, and a floor with neither is asked in Review drafts and Lint *(Claude's reading of "asked once per level")*; (6) a station accepted before its ID gets a one-tap draft for the tag; (7) the master's stored bus rows are left as they are and tell no floor's host (D302). Say what should change.
 
+## T212 — M6e: the rig regression and the update  ·  Needs: no new build (the JS update T212 published; each iPad is deleted and reinstalled first, `docs/ops.md` §4.4)
+
+The server was emptied on 2026-12-01 (everything: the project, the device library, users, the app vocabulary) and now runs M6e. Do these before any of the M6e checks above, on every iPad.
+
+- [ ] **Each iPad starts clean.** Long-press Field Survey → Remove App → Delete App, install it again from TestFlight (a development iPad: the dev build's link), open it, connect and sign in, then swipe it away and open it again. An iPad that keeps its old store asks the server for a project that is gone, and every sync fails. → saw:
+- [ ] **It runs the M6e update before anything is made.** Sync → Install shows the update "T212: M6e: the rig regression green …". Projects is empty and the Library is empty. Do not create a project on an iPad that does not show it yet: the old JS would make its feeds, panic runs and Unison rows in the old shape. → saw:
+- [ ] **The standard lists come back.** Vocabulary → App library → Load standard lists, then accept the categories and cable codes (Accept all is T216): `277V` and `208V` are in the cable codes. → saw:
+- [ ] **The library comes back.** New project → Setup → Sources → DaVinci (`library.json` with `DaVinci_categories.xlsx`): the types arrive as drafts, and the first device of a type asks Required / Optional once. → saw:
+- [ ] **A second iPad agrees.** After the first iPad's project exists, a second reinstalled iPad lists it after Projects → Refresh and reads Synced with no error. → saw:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".
