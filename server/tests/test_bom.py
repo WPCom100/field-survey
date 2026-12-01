@@ -3,6 +3,7 @@ OCR, the drafts with their candidates, accessories, racks, levels and excluded l
 Material List format on `fixtures/15090056-BOM.pdf`, the job, and the `/imports` route."""
 
 import json
+import re
 import uuid
 
 import pytest
@@ -23,6 +24,10 @@ needs_fixture = pytest.mark.skipif(
 )
 needs_azle = pytest.mark.skipif(
     not AZLE.exists(), reason=f"golden fixture missing: {AZLE} (CLAUDE.md §6)"
+)
+needs_iah = pytest.mark.skipif(
+    not (SERVER_DIR.parent / "fixtures" / "IAH_15090576-MATERIALS.pdf").exists(),
+    reason="golden fixture missing: fixtures/IAH_15090576-MATERIALS.pdf (CLAUDE.md §6)",
 )
 needs_ocr = pytest.mark.skipif(
     not ocr.available(),
@@ -532,6 +537,232 @@ def test_material_list_goes_to_the_project_pool():
     assert sorted(a["model"] for a in station.accessories) == ["EPS05-ELEC", "EPS05-FP"]
     assert any(e.line.part_number == "7131A1075" for e in res.excluded)  # the breaker panel
     assert any(e.line.part_number == "N4036" for e in res.excluded)  # a Cat5 cable
+    # T219: the item at the foot of p.2 keeps its `Model:` and description from p.3, never the
+    # footer; the service lines are excluded as such
+    carried = by_ref(lines, 2, 310)
+    assert carried.delivers_for == 290 and carried.description.startswith("COLORSOURCE")
+    reasons = {e.line.line: e.reason for e in res.excluded}
+    assert reasons[380] == reasons[390] == reasons[400] == "service line"
+    assert (len(res.drafts), len(res.excluded)) == (1, 39)
+
+
+# ------------------------------------------------- the IAH Material List (T219)
+
+IAH = SERVER_DIR.parent / "fixtures" / "IAH_15090576-MATERIALS.pdf"
+
+IAH_CATALOGUE = [
+    # as the DaVinci import types them (`role_of_davinci`): a DEBC and a simple network box are
+    # `other`, the DIN rail enclosures `equipment_rack`, the gateways and rack gear `other`
+    bx.LibraryModel("DEBC-6", "Emergency Equipment", role="other"),
+    bx.LibraryModel("SNB16F", "Equipment Panels", role="other"),
+    bx.LibraryModel("RSN-DMX4-DIN", "Equipment", role="other"),
+    bx.LibraryModel("RSN-OPTO-8DIN", "Equipment", role="other"),
+    bx.LibraryModel("DIN28", "Equipment Rack", role="equipment_rack"),
+    bx.LibraryModel("DIN14", "Equipment Rack", role="equipment_rack"),
+    bx.LibraryModel("DIN8", "Equipment Rack", role="equipment_rack"),
+    bx.LibraryModel("P-NSPS-D", "Equipment", role="nsps"),
+    bx.LibraryModel("M-TS8", "Touchscreen", role="touchscreen"),
+    bx.LibraryModel("MSCX50-VCC Mk3", "Equipment", role="other"),
+    bx.LibraryModel("RSN-DMX8-T", "Equipment", role="other"),
+    bx.LibraryModel("C1300-24P-4G", "Equipment", role="other"),
+    bx.LibraryModel("MAP BR1", "Equipment", role="other"),
+    bx.LibraryModel("2100K1006", "Equipment", aliases=("ARCH PATCH",), role="other"),
+    bx.LibraryModel("N3GA-RM", None, accessory_only=True),
+]
+
+IAH_SERVICE = {565, 575, 585, 595, 605, 615, 625, 635, 645, 655, 665, 675, 685, 695, 705, 715}
+IAH_SERVICE |= {725, 735, 820, 840, 970}  # the VENUE rows: visits and change-order markers
+IAH_SERVICE |= {570, 580, 590, 600, 610, 620, 630, 640, 650, 660, 670, 680, 690, 700, 710}
+IAH_SERVICE |= {720, 730, 740, 850, 980}  # the S-… day lines
+IAH_SERVICE |= {10, 750, 760, 770, 780, 790, 800, 960}  # drawings, warranty, energisation…
+
+IAH_DRAFTS = [
+    (20, "ERP24-FT-121P", "relay_panel", 5),
+    (30, "ERP24-FT-241P", "relay_panel", 7),
+    (40, "ERP48-FT-481P", "relay_panel", 17),
+    (80, "UFMP4", "foundry_panel", 19),
+    (90, "UFMP8", "foundry_panel", 34),
+    (100, "EBDK", "ebdk", 8),
+    (110, "35U RACK", "equipment_rack", 1),
+    (320, "SNB16F", "other", 4),
+    (350, "P-DOC-C-SR", "sensor", 165),
+    (360, "P-DOC-C-LR", "sensor", 65),
+    (370, "P-DOC-SM2", "sensor", 7),
+    (390, "PI1002", "station", 104),
+    (410, "PI1004", "station", 1),
+    (430, "P-TS7-E", "touchscreen", 1),
+    (450, "P-LS", "sensor", 16),
+    (460, "P-NSPS-D", "nsps", 10),
+    (470, "P-TS18", "touchscreen", 1),
+    (560, "P-NSPS-D", "nsps", 6),
+    (860, "DEBC-6", "other", 11),
+    (870, "EBDK", "ebdk", 2),
+    (930, "M-TS8", "touchscreen", 2),
+    (950, "PI1002", "station", 6),
+]
+"""T219 (D318): the IAH order's drafts by line, model, role and quantity, all in the pool."""
+
+IAH_RACK = {120, 130, 140, 150, 160, 180, 210, 220, 230, 240, 250, 260, 270, 280, 290, 310}
+"""The 35U rack's components from the order's rack section (170, its hardware kit, is excluded;
+320 SNB16F is a device of its own and 330 its fibre kit)."""
+
+
+@pytest.fixture(scope="module")
+def iah():
+    if not IAH.exists():
+        pytest.skip(f"golden fixture missing: {IAH} (CLAUDE.md §6)")
+    lines, pages = bx.parse(IAH.read_bytes(), None)
+    return lines, pages
+
+
+def test_iah_lines_whole(iah):
+    """(a) every quantity, the three-digit ones that start left of the band included; (d) an item
+    whose `Model:` or description row is on the next page keeps it, never the footer."""
+    lines, pages = iah
+    assert [p.extraction for p in pages] == ["text"] * 9
+    assert len(lines) == 116
+    assert {ln.job for ln in lines} == {"15090576"}
+    assert all(ln.fmt == "material" and ln.venue is None for ln in lines)
+    assert [ln.line for ln in lines if ln.qty is None] == []
+    q = {ln.line: ln.qty for ln in lines}
+    assert (q[350], q[390], q[400], q[360], q[570]) == (165, 104, 104, 65, 2)
+    assert not [ln.line for ln in lines if re.search(r"invoice|transaction", ln.description, re.I)]
+    whole = {ln.line: (ln.page, ln.model, ln.description) for ln in lines}
+    assert whole[240] == (2, "P-CCS-LT Mk2", "P-CCS-LT PARADIGM CNTRL CTRL SRVR MK2 R6")
+    assert whole[400] == (3, "1IFP-5", "1-GANG INSPIRE FACEPLATE - WHT")
+    assert whole[524] == (4, "DIN8 ACCKIT", "DIN8 INSTALL KIT")
+    assert whole[760][2] == "UP TO 58 DAYS, UP TO 12 TRIPS"
+    assert whole[900] == (8, "ARCH PATCH", "FULLY POPULATED PATCH PANEL")
+    # a carried item keeps its own page's box (the crop)
+    assert by_ref(lines, 2, 240).bbox[3] < 720
+
+
+def _iah_checks(res: bx.Result, rack_extra: set[int]):
+    assert [(d.line.line, d.model, d.role, d.qty) for d in res.drafts] == IAH_DRAFTS
+    assert all(d.level_id is None and d.level_basis == "project_pool" for d in res.drafts)
+    rack = next(d for d in res.drafts if d.role == "equipment_rack")
+    assert {a["source_ref"]["line"] for a in rack.accessories} == IAH_RACK | rack_extra
+    assert all(a["role"] == "component" for a in rack.accessories)
+    service = {e.line.line for e in res.excluded if e.reason == "service line"}
+    assert service == IAH_SERVICE
+    by_line = {d.line.line: d for d in res.drafts}
+    # (b) the DIN rail parts on the loose NSPS, not the kit (which brings its own DIN8)
+    assert not by_line[460].accessories
+    assert [(a["model"], a["qty"]) for a in by_line[560].accessories] == [
+        ("DIN28", 4),
+        ("DIN28 ACCKIT", 4),
+        ("DIN14", 2),
+        ("DIN14#ACCKIT", 2),
+        ("DIN8", 7),
+        ("DIN8 ACCKIT", 7),
+        ("PS-DIN48", 4),
+        ("RSN-DMX4-DIN", 13),
+        ("RSN-OPTO-8DIN", 4),
+    ]
+    assert [(a["model"], a["qty"]) for a in by_line[320].accessories] == [("SNBF-SHK", 4)]
+    assert [(a["model"], a["qty"]) for a in by_line[390].accessories] == [("1IFP", 104)]
+    return by_line
+
+
+@needs_iah
+def test_iah_drafts_without_the_library(iah):
+    """(b), (c) on the built-in tables alone: the rack folds lines 120–310 and stops at the first
+    device (350); DEBC-6, SNB16F and M-TS8 are devices of their own; service lines are excluded;
+    later gear no library type names is excluded, not folded."""
+    lines, _ = iah
+    res = bx.build(lines, target())
+    by_line = _iah_checks(res, set())
+    assert (by_line[860].category, by_line[320].category) == ("Equipment", "Equipment")
+    unknown = {e.line.line for e in res.excluded if e.reason == "not a lighting-control device"}
+    assert unknown == {60, 480, 810, 830, 880, 890, 900, 910, 920, 990}
+    assert {e.line.line for e in res.excluded if e.reason == "hardware kit"} == {170}
+
+
+@needs_iah
+def test_iah_drafts_with_the_library(iah):
+    """With the catalogue's types, the rack gear after the fold (the Mosaic controller, the
+    8-port gateways, the second patch panel, grommet panel and switch, the rack-mount kit) joins
+    the order's one rack, as the riser draws it (D318); the DEBC keeps its type's category and
+    role `other`."""
+    lines, _ = iah
+    res = bx.build(lines, target(library=IAH_CATALOGUE))
+    by_line = _iah_checks(res, {830, 880, 890, 900, 910, 920})
+    assert (by_line[860].role, by_line[860].category) == ("other", "Emergency Equipment")
+    assert by_line[320].category == "Equipment Panels"
+    unknown = {e.line.line for e in res.excluded if e.reason == "not a lighting-control device"}
+    assert unknown == {60, 480, 810, 990}
+
+
+def test_material_list_fold_rules():
+    """T219 on synthetic lines: a Material List rack folds until its first device line; a later
+    unknown line is excluded, a later `other` type joins the rack, an own-device model never
+    folds; a submittal venue keeps folding everything (the Tower's racks, unchanged)."""
+
+    def m(line, model, fmt="material"):
+        ln = _item(line, model, venue=None)
+        ln.fmt = fmt
+        return ln
+
+    lib = [bx.LibraryModel("MSCX50-VCC Mk3", "Equipment", role="other")]
+    lines = [
+        m(10, "35U RACK"),
+        m(20, "MAP S1000R"),  # unknown, folding: a component
+        m(30, "SNB16F"),  # own device inside the fold: a draft, the fold goes on
+        m(40, "C1300-24P-4G"),  # still folding: a component
+        m(50, "PI1002"),  # a device: the fold ends
+        m(60, "WIDGET"),  # unknown after the fold: excluded
+        m(70, "MSCX50-VCC Mk3"),  # a library `other` after the fold: the rack's
+        m(80, "S-SUP_SERVICED"),  # a service line
+        m(90, "VENUE"),
+    ]
+    res = bx.build(lines, bx.Target(levels={}, library=lib))
+    assert [(d.line.line, d.model) for d in res.drafts] == [
+        (10, "35U RACK"),
+        (30, "SNB16F"),
+        (50, "PI1002"),
+    ]
+    assert [a["source_ref"]["line"] for a in res.drafts[0].accessories] == [20, 40, 70]
+    assert [(e.line.line, e.reason) for e in res.excluded] == [
+        (60, "not a lighting-control device"),
+        (80, "service line"),
+        (90, "service line"),
+    ]
+    # the same lines in a submittal venue: everything after the rack that is no device folds
+    sub = [m(ln.line, ln.model, fmt="submittal") for ln in lines]
+    for ln in sub:
+        ln.venue = "Level 1"
+    res2 = bx.build(sub, target(library=lib))
+    assert [d.model for d in res2.drafts] == ["35U RACK", "PI1002"]
+    assert [a["source_ref"]["line"] for a in res2.drafts[0].accessories] == [
+        20,
+        30,
+        40,
+        60,
+        70,
+        80,
+        90,
+    ]
+
+
+def test_material_qty_before_its_unit():
+    """(a) the number before `EA` / `DA` wherever it starts; else the band's first word."""
+    table = bx.Table(
+        "material", 0, 500, 0, {"line": (15, 46), "material": (46, 325), "qty": (325, 490)}
+    )
+
+    def w(text, x):
+        return ocr.Word(text=text, x0=x, top=0, x1=x + 10, bottom=8)
+
+    part = w("7184A1411-5", 51)
+    assert (
+        bx._material_qty([w("350", 24), part, w("165.00", 323.9), w("EA", 361)], part, table, False)
+        == 165
+    )
+    assert (
+        bx._material_qty([w("570", 24), part, w("2.00", 333), w("DA", 360)], part, table, False)
+        == 2
+    )
+    assert bx._material_qty([w("20", 24), part, w("7.00", 333)], part, table, False) == 7
 
 
 # ------------------------------------------------------------------ the job

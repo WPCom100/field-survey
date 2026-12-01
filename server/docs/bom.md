@@ -2,7 +2,7 @@
 
 How a BOM becomes `draft_device` proposals for the per-level review (PLAN §7.1–7.2). Normative
 references: PLAN §7.2 (BOM), §2.2 (`draft_device`), §3.1–3.2 (ops and the apply loop).
-Decisions: D5, D9, D10, D11, D12, D21, D27, D28, D187, D188.
+Decisions: D5, D9, D10, D11, D12, D21, D27, D28, D187, D188, D317, D318.
 
 ## Files
 
@@ -13,7 +13,7 @@ Decisions: D5, D9, D10, D11, D12, D21, D27, D28, D187, D188.
 | `app/jobs/bom.py` | The job: `create_bom_batch` (PDF → object store, batch queued), `target_of` (the project's levels, `vocab(model_map)` / `vocab(level_alias)`, device-type library), `import_bom` (one transaction: drafts as `create` ops through `Push`), `run_queued`, CLI. |
 | `app/api/imports.py` | `POST /imports` with `kind=bom` (multipart `project_id`, `file`); `GET /imports/{id}` for `job_state` and `stats`. |
 | `app/worker.py` | Polls queued BOM batches with the other jobs. |
-| `tests/test_bom.py` | `fixtures/BOM.pdf` end to end (text pages, p.3 by OCR, drafts, the job, the route); `fixtures/15090056-BOM.pdf` (Material List, format only — D4). |
+| `tests/test_bom.py` | `fixtures/BOM.pdf` end to end (text pages, p.3 by OCR, drafts, the job, the route); `fixtures/15090056-BOM.pdf` (a scanned Material List, format example — D4); `fixtures/IAH_15090576-MATERIALS.pdf` (the IAH Material List, a project input since D317: quantities, the rack's fold, service lines, page breaks — T219). |
 
 ## Running one
 
@@ -46,7 +46,7 @@ Two formats (Phase 1f, Phase 1 §4):
 | Format | Rows | Venue | Where seen |
 |---|---|---|---|
 | Submittal BOM (ETC `BOM-n` drawings) | `Line Item · Part Number · Part Description · Model · Quantity (value)`; one or two tables per page; `VENUE` rows group the lines that follow (across a page break) | `Level 1`, `FLOOR 3`, `Floor B2` → one floor; `Level B2 - 12`, `Level 16, 22`, `Link to P-CCS in other building` → pooled | `fixtures/BOM.pdf`: pp.1, 2, 4–6 text layer (pp.4–6 print two title blocks — `dedupe_chars`), p.3 image-only (two columns, OCR) |
-| Material List (ETC order form, scanned) | `Item · Material · Quantity`; an item is two or three rows (`part · qty EA`, `Model: …`, description); `Line 270 delivers for line 260` marks a sub-item | none → project pool | `fixtures/15090056-BOM.pdf` (all four pages OCR) |
+| Material List (ETC order form; scanned or with a text layer) | `Item · Material · Quantity`; an item is two or three rows (`part · qty EA`, `Model: …`, description), and may run over a page break; `Line 270 delivers for line 260` marks a sub-item; its `VENUE` rows are service visits and change-order markers, never floors (D317) | none → project pool | `fixtures/15090056-BOM.pdf` (all four pages OCR); `fixtures/IAH_15090576-MATERIALS.pdf` (9 pp, text layer, 116 lines) |
 
 Column bands come from each table's header words, so text and OCR words go through one row
 parser. Every line keeps `source_ref = {kind: bom_line, file, job, page, line, bbox, venue,
@@ -94,7 +94,11 @@ An accessory line attaches to the nearest line of its parent model in the same j
 preceding first: Inspire faceplates (`1IFP`) → `PI…` stations or the switch-mount sensor
 (`P-DOC-SM…`); `ERP-FT-LVD` / `ERP-RTO` → an `ERP…`; `AD-C18…` → `UHCI…`; `P-LCD-FBB` →
 `P-TS…`; `DIN14` → `P-NSPS…`; `ERM VDK` → `UFMP…` / `ERP…`; `URTO` → the rack; Echo faceplates
-(`EPS05-FP`) → `EPS05`; a Material List sub-item (`Line 270 delivers for line 260`) → line 260.
+(`EPS05-FP`) → `EPS05`; the DIN rail enclosures (`DIN8`, `DIN14`, `DIN28`) and their install
+kits, `RSN-DMX4-DIN`, `RSN-OPTO-8DIN` and `PS-DIN…` → a `P-NSPS…`, the **loose** one (not a
+`…-KIT`, which brings its own DIN8) first (D318); `SNBF-SHK` → its `SNB…F`; a Material List
+sub-item (`Line 270 delivers for line 260`) → line 260. A gateway carried as an accessory
+brings its library type's cables to the device that carries it (D318 (1)).
 An accessory with no parent in its venue is excluded (`accessory without a parent line`).
 
 After those patterns, a line whose model (or alias) is an **accessory-only** library type (the
@@ -111,9 +115,29 @@ as `role: component` (processors, station power modules, Mosaic controller, swit
 panel, fibre, rack ears…). The draft's `model` is the ERn4 enclosure's when the rack has one (`ERN4-RM-120`, the
 master's naming), else the rack line's.
 
+### A Material List's rack and its later lines (T219, D318)
+
+A Material List names no venue to close its rack, and an order lists the rack section first and
+the rest of the job after it. So its rack folds the lines after the `nnU RACK` line only **until
+the first device line** (on the IAH order: the rack at line 110 takes 120–310, the fold ends at
+350, the small ceiling sensor). Then each line is read on its own: an accessory → its parent, a
+sub-item → its parent, a device → a draft by its role, a library type of a component role
+(`other`, `equipment_rack`: the Mosaic controller, gateways, switch, patch panel added by a later
+change order) → still the order's rack, anything else excluded. `DEBC-…` and `SNB…F` are devices of
+their own (`OWN_DEVICE_RE`), never components, inside the fold or after it; with no library type
+the built-in table reads them `other` / `Equipment` and `M-TS…` as a touchscreen. A submittal
+BOM's racks fold as before (its venue closes them).
+
+Each item row's quantity is the number before its unit (`EA`, `DA`) wherever it starts: a
+right-aligned `165.00` begins left of the `Quantity` header's band. An item whose `Model:` or
+description row is on the next page keeps it (the item stays open past the footer; any footer row
+ends the page, `FOOTER_RE`), and keeps its own page's box for the crop.
+
 ### Excluded lines (D12)
 
-Service lines (`ENERGIZATION`, `ENGINEERING`, `DATA TERM OTHERS`, `PROJECT MANUALS`), hardware
+Service lines (`ENERGIZATION`, `ENGINEERING`, `DATA TERM OTHERS`, `PROJECT MANUALS`; on a
+Material List also its `VENUE` rows, the `S-…` day lines, the `9900A…` warranty and `FINAL
+PROJECT DWGS` — D318), hardware
 kits, brackets, and anything the category table does not know (breakers, boxes, cable, Sensor IQ
 parts, consoles…) are listed in the batch `stats.excluded_lines` with a reason and their
 `source_ref` — not as rows (D188). The review screens (T44) show them and promote one by creating
@@ -147,3 +171,14 @@ its header to the scan; it inherits the nearest page's bands.
 - Source crops for the review panel are rendered on request by `GET /imports/{id}/crop` (T44,
   `app/jobs/crops.py`) from the stored PDF (`imports/<batch>/<file>`) at `source_ref.page`;
   the iPad converts a line's `[x0, top, x1, bottom]` box to `x,y,w,h`.
+
+## Stats (`fixtures/IAH_15090576-MATERIALS.pdf`, T219)
+
+116 lines over 9 text pages, no null quantity, all in the project pool. With no library: **22
+drafts** (5 / 7 / 17 relay panels, 19 + 34 Foundry panels, 8 + 2 EBDK, the 35U rack, 4 `SNB16F`,
+165 `P-DOC-C-SR`, 65 `P-DOC-C-LR`, 7 `P-DOC-SM2`, 104 + 6 `PI1002`, `PI1004`, `P-TS7-E`, 16
+`P-LS`, 10 `P-NSPS-D` kits, `P-TS18`, 6 loose `P-NSPS-D` carrying the DIN parts and the 13
+gateways, 11 `DEBC-6`, 2 `M-TS8`), the rack with 16 components (lines 120–310), 49 service lines
+excluded (the 21 `VENUE` rows, 20 `S-…` day lines, the warranty, drawings, energisation, engineering,
+data termination and manuals), the hardware kit and 10 lines no table knows. With the catalogue's types the drafts are the same and the rack gains lines 830–920
+(`tests/test_bom.py::test_iah_drafts_with_the_library`).

@@ -32,7 +32,9 @@ field-survey/
   scripts/mac/    rig.sh — the Mac test rig: simulator, local e2e server, local dev-client build, Metro, flows (T149, docs/ops.md §6)
   fixtures/       golden inputs (private): Lighting_Control_Survey_Master_B2-06_4.xlsx,
                   riser.pdf, BOM.pdf, Level_06M_-_Lighting_Composite_vector.pdf,
-                  15090056-BOM.pdf (format example only, never a project input — D4)
+                  15090056-BOM.pdf (format example only, never a project input — D4),
+                  IAH_15090576-MATERIALS.pdf + IAH_riser.pdf (IAH Terminal B: a Material List
+                  BOM and a grid riser, project inputs — D317, M6f)
   docs/history/   Phase 0–4 documents and the original prompt
   docs/ON_DEVICE_CHECKLIST.md  pending iPad checks, grown per task and reset on "tested"; archive in docs/on-device-log.md (D122)
 ```

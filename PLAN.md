@@ -268,7 +268,7 @@ Upload → per-file job → text layer? pdfplumber : 300-dpi tesseract → deter
 
 ### 7.2 BOM (PDF only, D5)
 
-Column bands from headers; `dedupe_chars`; VENUE rows group; Material List format → project pool. OCR fixes table. `vocab(model_map)` strips `-4Z/-4/-5`, `P-DOC-W-WD`→`P-DOC-W`; SR vs LR → both candidates (D28). `vocab(level_alias)`: `Level 5`→06M. Rack component lines → one Equipment rack draft. Accessories per D27. Non-device lines `excluded`, promotable (D12). Pooled venue → level from riser (D10).
+Column bands from headers; `dedupe_chars`; VENUE rows group; Material List format → project pool (a project input since D317: its VENUE rows are service lines, its rack folds only until the first device line, `DEBC-…` / `SNB…F` are devices of their own, later rack gear of a component role joins the rack, DIN rail parts and `RSN-DMX4-DIN` ride on the loose NSPS — T219, D318). OCR fixes table. `vocab(model_map)` strips `-4Z/-4/-5`, `P-DOC-W-WD`→`P-DOC-W`; SR vs LR → both candidates (D28). `vocab(level_alias)`: `Level 5`→06M. Rack component lines → one Equipment rack draft. Accessories per D27. Non-device lines `excluded`, promotable (D12). Pooled venue → level from riser (D10).
 
 ### 7.3 Riser
 

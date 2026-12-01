@@ -126,8 +126,24 @@ MODEL_ROLE: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^P-DOC"), ROLE_SENSOR),
     (re.compile(r"^P-LS\b"), ROLE_SENSOR),
     (re.compile(r"^UHCI"), ROLE_SENSOR),  # partition sensor interface
+    (re.compile(r"^M-TS\d"), ROLE_TOUCHSCREEN),  # Mosaic touchscreen (T219)
+    (re.compile(r"^DEBC-\d"), ROLE_OTHER),  # DMX emergency bypass controller (T219, D318)
+    (re.compile(r"^SNB\d*F"), ROLE_OTHER),  # simple network box, fibre (T219, D318)
 ]
 """Built-in model → role (D201, T115); the library's types come first."""
+
+MODEL_CATEGORY: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"^DEBC-\d|^SNB\d*F"), "Equipment"),
+]
+"""The category a draft of role `other` gets when no library type names one (T219): `Equipment`
+names no role, so the device stays `other` on the iPad too (D201) — never `Emergency Equipment`
+(an EBDK's) or `Equipment Panels` (a rack's)."""
+
+OWN_DEVICE_RE = re.compile(r"^(?:DEBC-\d|SNB\d*F)")
+"""Models of role `other` that are devices of their own in a Material List, never a rack's
+components (T219, D318): the riser draws each `DEBC-6` and `SNB16F` as its own symbol out on the
+floors. The rest of the catalogue's `other` gear (switches, processors, the Mosaic controller,
+gateways in the rack) stays a component of the order's rack."""
 
 RACK_ROOT_RE = re.compile(r"^(?:\d+U RACK|ERN4)")
 """A line that opens an Equipment rack: the rack itself or an ERn4 enclosure (wall mount)."""
@@ -147,14 +163,35 @@ ACCESSORY_PARENT: list[tuple[re.Pattern[str], re.Pattern[str]]] = [
     (re.compile(r"^ERP-FT-LVD$|^ERP-RTO$"), re.compile(r"^ERP\d+")),  # option cards
     (re.compile(r"^AD-C18"), re.compile(r"^UHCI")),  # through-beam emitter / receiver
     (re.compile(r"^P-LCD-FBB"), re.compile(r"^P-TS\d|^P-LCD")),  # touchscreen backbox
-    (re.compile(r"^DIN14"), re.compile(r"^P-NSPS")),  # DIN enclosure
+    # DIN-rail enclosures, their install kits and the DIN parts in them (T219, D318): the NSPS's
+    (re.compile(r"^DIN(?:8|14|28)(?!\d)"), re.compile(r"^P-NSPS")),
+    (re.compile(r"^RSN-DMX4-DIN|^RSN-OPTO-8DIN|^PS-DIN\d"), re.compile(r"^P-NSPS")),
     (re.compile(r"^ERM[ -]VDK"), re.compile(r"^UFMP|^ERP\d+")),  # Echo divider kit
     (re.compile(r"^URTO"), re.compile(r"^ERN4|^\d+U RACK|^P-ACP")),  # Unison ride-thru
+    (re.compile(r"^SNBF-SHK"), re.compile(r"^SNB\d*F")),  # fibre term kit → its network box
 ]
 """Accessory model → the model its parent line must match (D27)."""
 
+LOOSE_PARENT: list[tuple[re.Pattern[str], re.Pattern[str]]] = [
+    (
+        re.compile(r"^DIN(?:8|14|28)(?!\d)|^RSN-DMX4-DIN|^RSN-OPTO-8DIN|^PS-DIN\d"),
+        re.compile(r"-KIT$"),
+    ),
+]
+"""An accessory that prefers a parent line *not* matching the second pattern (T219, D318): a
+DIN-rail enclosure and its parts go on the loose `P-NSPS-D` before a `P-NSPS-D-KIT`, which
+already brings its own DIN8. With no such line the nearest parent of any spelling takes it."""
+
 EXCLUDED_PART_RE = re.compile(r"^(?:ENERGIZATION|ENGINEERING|DATA|PROJECT)$")
 """Service lines: the part number is a word, not an ETC part."""
+
+MATERIAL_SERVICE_PART_RE = re.compile(r"^(?:VENUE|FINAL|S-[A-Z_]+|9900A\d+)$")
+"""A Material List's service lines (T219, D318): its `VENUE` rows are service visits and
+change-order markers (`Pre-site Visit - 26 09 43 4.2`, `BULLETIN 10`), never floors; the `S-…` day
+lines, the extended warranty (`9900A…`) and `FINAL PROJECT DWGS`."""
+
+UNITS = frozenset({"EA", "DA"})
+"""A Material List quantity's unit: each, or days on a service line."""
 
 EXCLUDED_DESCRIPTION: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"HARDWARE KIT"), "hardware kit"),
@@ -184,6 +221,7 @@ class Line:
     column: int = 0
     # Material List: the line this one "delivers for" (a sub-item of)
     delivers_for: int | None = None
+    fmt: str = "submittal"  # submittal | material (the table it was read from)
 
     @property
     def model_text(self) -> str:
@@ -425,10 +463,13 @@ def fix_ocr_model(text: str) -> str:
     return text.strip()
 
 
-def parse_page(pw: PageWords, fallback: list[Table] | None = None) -> list[Line]:
+def parse_page(
+    pw: PageWords, fallback: list[Table] | None = None, carry: Line | None = None
+) -> list[Line]:
     """Every BOM row on the page, in reading order (left table first). A page whose header the
     OCR missed uses `fallback`, a sibling page's tables (the Material List repeats its layout on
-    every page)."""
+    every page). `carry` is a Material List item left open at the foot of the previous page: the
+    `Model:` or description rows at the top of this one are its (T219)."""
     tables = tables_of(pw.words) or list(fallback or [])
     if not tables:
         return []
@@ -439,7 +480,8 @@ def parse_page(pw: PageWords, fallback: list[Table] | None = None) -> list[Line]
         if table.kind == "submittal":
             lines.extend(_submittal_lines(pw, table, in_table, job, column))
         else:
-            lines.extend(_material_lines(pw, table, in_table, job, column))
+            lines.extend(_material_lines(pw, table, in_table, job, column, carry))
+            carry = None
     return lines
 
 
@@ -510,22 +552,52 @@ DELIVERS_RE = re.compile(r"^Line\s+(\d+)\s+delivers\s+for\s+line\s+(\d+)", re.IG
 SUB_ITEMS_RE = re.compile(r"^Sub-items", re.IGNORECASE)
 
 
+FOOTER_RE = re.compile(
+    r"not an invoice|this transaction is subject|incorporated herein|etcconnect\.com/warranty",
+    re.IGNORECASE,
+)
+"""The Material List's page footer (`This is not an Invoice  This transaction is subject to ETC's
+Warranty…`, then `incorporated herein by this reference…`); its `This is` sits in the line band,
+so the whole row is tested, and any of its rows ends the page — on a scan the first may be
+misread (T219)."""
+
+
+def _material_qty(row: list[Word], part: Word, table: Table, ocr: bool) -> int | None:
+    """An item row's quantity (T219): the number just before its unit (`165.00 EA`, `2.00 DA`),
+    wherever it starts — a right-aligned three-digit quantity begins left of the `Quantity`
+    header's band. With no unit read (an OCR'd scan), the first word in the band."""
+    after = [w for w in row if w.x0 > part.x0]
+    for prev, w in zip(after, after[1:], strict=False):
+        if w.text.strip().upper() in UNITS and (q := _int(prev.text, ocr=ocr)) is not None:
+            return q
+    qty_words = _in_band(row, table.bands["qty"])
+    return _int(qty_words[0].text, ocr=ocr) if qty_words else None
+
+
 def _material_lines(
-    pw: PageWords, table: Table, words: list[Word], job: str | None, column: int
+    pw: PageWords,
+    table: Table,
+    words: list[Word],
+    job: str | None,
+    column: int,
+    carry: Line | None = None,
 ) -> list[Line]:
     """Material List items: an item row (`20  7131A1075  1.00 EA`) followed by `Model: …` and a
-    description row; `Line 270 delivers for line 260` makes 270 a sub-item of 260."""
+    description row; `Line 270 delivers for line 260` makes 270 a sub-item of 260. An item open at
+    the page's footer stays open: `carry` is the previous page's, and the rows above this page's
+    first item row finish it (T219)."""
     lines: list[Line] = []
-    current: Line | None = None
+    current: Line | None = carry
     rows = rows_of(words)
     for row in rows:
+        if FOOTER_RE.search(_text(row)):
+            break  # the rest of the page is the footer; the open item runs on to the next page
         line_words = _in_band(row, table.bands["line"])
         number = _int(_text(line_words), ocr=pw.extraction == "ocr")
         material = _in_band(row, table.bands["material"])
         text = _text(material)
         if number is not None and material:
-            qty_words = _in_band(row, table.bands["qty"])
-            qty = _int(qty_words[0].text, ocr=pw.extraction == "ocr") if qty_words else None
+            qty = _material_qty(row, material[0], table, pw.extraction == "ocr")
             current = Line(
                 page=pw.page,
                 line=number,
@@ -539,23 +611,21 @@ def _material_lines(
                 job=job,
                 venue=None,
                 column=column,
+                fmt="material",
             )
             lines.append(current)
             continue
         if current is None or not text:
             continue
-        if text.lower().startswith("this is not an invoice") or text.lower().startswith(
-            "this transaction"
-        ):
-            current = None
-            continue
-        # the row belongs to the open item: widen its box
-        current.bbox = (
-            min(current.bbox[0], row[0].x0),
-            current.bbox[1],
-            max(current.bbox[2], max(w.x1 for w in row)),
-            max(current.bbox[3], max(w.bottom for w in row)),
-        )
+        if current.page == pw.page:
+            # the row belongs to the open item: widen its box (a carried item keeps its own
+            # page's box, which is where the crop is cut)
+            current.bbox = (
+                min(current.bbox[0], row[0].x0),
+                current.bbox[1],
+                max(current.bbox[2], max(w.x1 for w in row)),
+                max(current.bbox[3], max(w.bottom for w in row)),
+            )
         if m := DELIVERS_RE.match(text):
             if int(m.group(1)) == current.line:
                 current.delivers_for = int(m.group(2))
@@ -589,7 +659,9 @@ def parse(pdf_bytes: bytes, ocr: OcrFn | None) -> tuple[list[Line], list[PageWor
         if not tables[pw.page] and with_header:
             nearest = min(with_header, key=lambda p: abs(p - pw.page))
             fallback = tables[nearest]
-        page_lines = parse_page(pw, fallback)
+        # a Material List item open at the foot of the last page runs on (T219)
+        carry = lines[-1] if lines and lines[-1].fmt == "material" else None
+        page_lines = parse_page(pw, fallback, carry)
         for ln in page_lines:
             if ln.kind == "venue":
                 carried = (ln.job, ln.description)
@@ -771,9 +843,17 @@ def classify(model: str, target: Target) -> Kind | None:
             role = by_cat
         else:
             role = model_role(model) or ROLE_OTHER
-        return Kind(role, roles.canonical_category(t.category) or roles.ROLE_CATEGORY.get(role))
+        category = roles.canonical_category(t.category) or roles.ROLE_CATEGORY.get(role)
+        return Kind(role, category or model_category(model))
     if role := model_role(model):
-        return Kind(role, roles.ROLE_CATEGORY.get(role))
+        return Kind(role, roles.ROLE_CATEGORY.get(role) or model_category(model))
+    return None
+
+
+def model_category(model: str) -> str | None:
+    for pat, category in MODEL_CATEGORY:
+        if pat.match(model):
+            return category
     return None
 
 
@@ -787,6 +867,8 @@ def accessory_parent(model: str) -> re.Pattern[str] | None:
 def exclusion_reason(line: Line, model: str) -> str | None:
     first_word = line.part_number.upper().split(" ")[0] if line.part_number else ""
     if EXCLUDED_PART_RE.match(first_word):
+        return "service line"
+    if line.fmt == "material" and MATERIAL_SERVICE_PART_RE.match(first_word):
         return "service line"
     for pat, reason in EXCLUDED_DESCRIPTION:
         if pat.search(line.description.upper()):
@@ -913,10 +995,16 @@ def build(lines: list[Line], target: Target) -> Result:
         venue = parse_venue(venue_text) if venue_text is not None else None
         models = {id(ln): normalise_model(ln.model_text, target) for ln in items}
         parents: list[tuple[Line, Draft]] = []
-        # an accessory line, how its parent is told, and the rack open when it was read
-        pending: list[tuple[Line, Model, Callable[[Line, Draft], bool], Draft | None]] = []
+        # an accessory line, how its parent is told (tests tried in order), and the rack open
+        # when it was read
+        pending: list[tuple[Line, Model, list[ParentTest], Draft | None]] = []
         rack: Draft | None = None
         by_line = {ln.line: ln for ln in items}
+        # A Material List names no venue to close its rack (T219, D318): the rack folds in the
+        # lines after it only until the first device line; later rack gear (a library type of a
+        # component role) still joins it, anything unknown is excluded.
+        material = all(ln.fmt == "material" for ln in items)
+        folding = False
 
         for ln in items:
             model = models[id(ln)]
@@ -925,7 +1013,7 @@ def build(lines: list[Line], target: Target) -> Result:
                 continue
             parent_pat = accessory_parent(model.model)
             if parent_pat is not None:
-                pending.append((ln, model, _by_pattern(parent_pat), None))
+                pending.append((ln, model, _parent_tests(model.model, parent_pat), None))
                 continue
             # Material List sub-items (`Line 270 delivers for line 260`) are accessories too
             if ln.delivers_for is not None and ln.delivers_for in by_line:
@@ -942,12 +1030,15 @@ def build(lines: list[Line], target: Target) -> Result:
                 rack.model_raw = model.raw
                 drafts.append(rack)
                 parents.append((ln, rack))
+                folding = True
                 continue
             if (acc := target.accessory_type(model.model)) is not None:
-                pending.append((ln, model, _by_library(target, acc, models), rack))
+                pending.append((ln, model, [_by_library(target, acc, models)], rack))
                 continue
             kind = classify(model.model, target)
-            if rack is not None and (kind is None or kind.role in RACK_COMPONENT_ROLES):
+            own = material and kind is not None and bool(OWN_DEVICE_RE.match(model.model))
+            component = (kind is None or kind.role in RACK_COMPONENT_ROLES) and not own
+            if rack is not None and component and (not material or folding or kind is not None):
                 # a component of the open rack (switch, processor, UPS, patch panel…)
                 if RACK_ROOT_RE.match(model.model) and model.model.upper().startswith("ERN4"):
                     rack.model, rack.model_raw = model.model, model.raw
@@ -957,21 +1048,26 @@ def build(lines: list[Line], target: Target) -> Result:
             if kind is None:
                 excluded.append(Excluded(ln, model.model, "not a lighting-control device"))
                 continue
+            if not own:
+                folding = False  # a Material List rack's fold ends at its first device line
             draft = _draft(ln, model, kind, venue, target)
             drafts.append(draft)
             parents.append((ln, draft))
 
         # attach accessories: nearest parent of the right model, preceding first
-        for ln, model, is_parent, open_rack in pending:
+        for ln, model, tests, open_rack in pending:
             best: Draft | None = None
-            best_d = None
-            for p, d in parents:
-                if not is_parent(p, d):
-                    continue
-                dist = (p.page, p.column, p.line) <= (ln.page, ln.column, ln.line)
-                score = (0 if dist else 1, abs(_order(p) - _order(ln)))
-                if best_d is None or score < best_d:
-                    best, best_d = d, score
+            for is_parent in tests:
+                best_d = None
+                for p, d in parents:
+                    if not is_parent(p, d):
+                        continue
+                    dist = (p.page, p.column, p.line) <= (ln.page, ln.column, ln.line)
+                    score = (0 if dist else 1, abs(_order(p) - _order(ln)))
+                    if best_d is None or score < best_d:
+                        best, best_d = d, score
+                if best is not None:
+                    break
             if best is None and open_rack is not None:
                 # an accessory-only part no rack line lists: a component of the rack
                 open_rack.accessories.append(_accessory_entry(ln, model, "component"))
@@ -986,9 +1082,23 @@ def build(lines: list[Line], target: Target) -> Result:
     return Result(drafts, excluded, accessory_lines, component_lines, venues)
 
 
-def _by_pattern(pat: re.Pattern[str]) -> Callable[[Line, Draft], bool]:
+ParentTest = Callable[["Line", "Draft"], bool]
+
+
+def _by_pattern(pat: re.Pattern[str]) -> ParentTest:
     """A D27 parent: its draft's model (or the BOM's spelling of it) matches."""
     return lambda _p, d: bool(pat.match(d.model) or pat.match(d.model_raw))
+
+
+def _parent_tests(model: str, pat: re.Pattern[str]) -> list[ParentTest]:
+    """How an accessory's parent is told, in order (T219): a `LOOSE_PARENT` accessory tries the
+    lines whose BOM spelling avoids its pattern first (the loose `P-NSPS-D` before a kit), then
+    any line of the parent model."""
+    plain = _by_pattern(pat)
+    for acc, avoid in LOOSE_PARENT:
+        if acc.match(model):
+            return [lambda p, d, a=avoid: plain(p, d) and not a.search(d.model_raw), plain]
+    return [plain]
 
 
 def _by_library(
