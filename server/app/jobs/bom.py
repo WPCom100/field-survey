@@ -30,8 +30,18 @@ from sqlalchemy.orm import Session
 from app import ocr
 from app.auth import system_user, upsert_user
 from app.ids import uuid7
-from app.jobs import bom_extract, runner
-from app.models import ImportBatch, Level, LibraryType, Project, User, Vocab
+from app.jobs import bom_extract, reconcile, runner
+from app.models import (
+    DraftDevice,
+    FieldHead,
+    ImportBatch,
+    Level,
+    LibraryType,
+    Op,
+    Project,
+    User,
+    Vocab,
+)
 from app.storage import ObjectStore
 from app.sync import SERVER_INSTALL_ID, OpIn, Push, jsonable
 
@@ -112,6 +122,175 @@ class _Ops:
             )
         )
         return eid
+
+    def set(
+        self, entity_kind: str, entity_id: uuid.UUID, fld: str, was: Any, now: Any, base: Any
+    ) -> None:
+        self.ts += timedelta(microseconds=1)
+        self.ops.append(
+            OpIn(
+                op_id=uuid7(),
+                project_id=self.project_id,
+                user_id=self.user_id,
+                install_id=SERVER_INSTALL_ID,
+                client_ts=self.ts,
+                change_type=CHANGE_TYPE,
+                reason=self.reason,
+                entity_kind=entity_kind,
+                entity_id=entity_id,
+                kind="set",
+                field=fld,
+                was=jsonable(was),
+                now=jsonable(now),
+                base_op_id=base,
+            )
+        )
+
+    def delete(self, entity_kind: str, entity_id: uuid.UUID, base: Any, reason: str) -> None:
+        self.ts += timedelta(microseconds=1)
+        self.ops.append(
+            OpIn(
+                op_id=uuid7(),
+                project_id=self.project_id,
+                user_id=self.user_id,
+                install_id=SERVER_INSTALL_ID,
+                client_ts=self.ts,
+                change_type=CHANGE_TYPE,
+                reason=reason,
+                entity_kind=entity_kind,
+                entity_id=entity_id,
+                kind="delete",
+                base_op_id=base,
+            )
+        )
+
+
+def touched_by_person(session: Session, ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """The drafts among `ids` a person has changed: any op on them from an iPad, not an import
+    job (T222). A pool line a person put there or edited is never drawn down by the riser."""
+    if not ids:
+        return set()
+    return set(
+        session.scalars(
+            select(Op.entity_id)
+            .where(Op.entity_id.in_(ids), Op.install_id != SERVER_INSTALL_ID)
+            .distinct()
+        )
+    )
+
+
+def _head(session: Session, entity_id: uuid.UUID, fld: str) -> uuid.UUID | None:
+    return session.scalar(
+        select(FieldHead.op_id).where(FieldHead.entity_id == entity_id, FieldHead.field == fld)
+    )
+
+
+def riser_drafts(session: Session, project_id: uuid.UUID) -> list[DraftDevice]:
+    """The riser's device drafts no BOM line has met yet (`source_ref.bom` unset): what a
+    Material List imported after the riser draws down (T222)."""
+    rows = session.scalars(
+        select(DraftDevice)
+        .where(
+            DraftDevice.project_id == project_id,
+            DraftDevice.deleted_at.is_(None),
+            DraftDevice.state != "rejected",
+        )
+        .order_by(DraftDevice.id)
+    )
+    return [
+        d
+        for d in rows
+        if (d.source_ref or {}).get("kind") == "riser_symbol" and "bom" not in d.source_ref
+    ]
+
+
+class Drawn:
+    """What a Material List imported after the riser does to the drafts (T222): the riser's
+    drafts it meets get `source_ref.bom` (set ops), its lines the riser placed go (delete ops,
+    after their create, so the drafts' `source_ref.bom.draft_id` names a line that exists)."""
+
+    def __init__(self) -> None:
+        self.sets: list[tuple[uuid.UUID, str, Any, Any, uuid.UUID | None]] = []
+        self.deleted: list[tuple[uuid.UUID, str]] = []
+        self.outcome: reconcile.Outcome | None = None
+
+    def apply(self, ops: _Ops) -> None:
+        for eid, fld, was, now, base in self.sets:
+            ops.set("draft_device", eid, fld, was, now, base)
+        created = {o.entity_id: o.op_id for o in ops.ops if o.kind == "create"}
+        for eid, reason in self.deleted:
+            ops.delete("draft_device", eid, created.get(eid), reason)
+
+    def stats(self) -> dict[str, Any]:
+        if self.outcome is None:
+            return {}
+        return {
+            **self.outcome.stats(),
+            "pool_deleted": len(self.deleted),
+            "riser_drafts_met": sum(1 for s in self.sets if s[1] == "source_ref"),
+            "findings": self.outcome.findings,
+        }
+
+
+def draw_down(session: Session, project_id: uuid.UUID, rows: list[dict[str, Any]]) -> Drawn:
+    """A Material List after the riser (T222, D325): the same `reconcile.reconcile` the riser
+    job runs when the BOM came first, over this file's pool lines and the riser's drafts no BOM
+    line has met. Changes `rows` (the lines about to be created) in place."""
+    drawn = Drawn()
+    pool = [
+        r
+        for r in rows
+        if r.get("level_id") is None
+        and r.get("level_basis") == "project_pool"
+        and not r["source_ref"].get("venue")
+    ]
+    riser = riser_drafts(session, project_id)
+    if not pool or not riser:
+        return drawn
+    lines = [
+        reconcile.Line(
+            id=r["id"],
+            model=r["model"] or "",
+            model_raw=r.get("model_raw") or r["model"] or "",
+            candidates=list(r.get("candidates") or [r["model"]]),
+            qty=r.get("qty") or 0,
+            accessories=list(r.get("accessories") or []),
+            source_ref=dict(r["source_ref"]),
+            conflicts=list(r.get("conflicts") or []),
+        )
+        for r in pool
+    ]
+    placed = [
+        reconcile.Placed(
+            id=d.id,
+            level_code=(d.source_ref or {}).get("level_code"),
+            model=d.model or "",
+            candidates=list(d.candidates or [d.model or ""]),
+            qty=d.qty or 0,
+            accessories=list(d.accessories or []),
+            source_ref=dict(d.source_ref or {}),
+            conflicts=list(d.conflicts or []),
+        )
+        for d in riser
+    ]
+    drawn.outcome = reconcile.reconcile(lines, placed)
+    for r, ln in zip(pool, lines, strict=True):
+        r["qty"] = ln.qty
+        r["conflicts"] = ln.conflicts or None
+        r["source_ref"] = ln.source_ref
+        if ln.deleted:
+            drawn.deleted.append((r["id"], ln.deleted))
+    for d, p in zip(riser, placed, strict=True):
+        if p.source_ref != (d.source_ref or {}):
+            drawn.sets.append(
+                (d.id, "source_ref", d.source_ref, p.source_ref, _head(session, d.id, "source_ref"))
+            )
+        now = p.conflicts or None
+        if now != (sorted(set(d.conflicts)) if d.conflicts else None):
+            drawn.sets.append(
+                (d.id, "conflicts", d.conflicts, now, _head(session, d.id, "conflicts"))
+            )
+    return drawn
 
 
 class _Body:
@@ -237,16 +416,20 @@ def import_bom(session: Session, store: ObjectStore, batch: ImportBatch) -> dict
     user_id = (requester or system_user(session, "import")).id
     name = str(entry.get("name") or "bom.pdf")
     ops = _Ops(project.id, user_id, f"{REASON}: {name}")
-    for draft in result.drafts:
-        ops.create(
-            "draft_device",
-            {
-                "project_id": project.id,
-                "import_batch_id": batch.id,
-                **draft.row(),
-                "source_ref": {**draft.row()["source_ref"], "file": name},
-            },
-        )
+    rows = [
+        {
+            "id": uuid7(),
+            "project_id": project.id,
+            "import_batch_id": batch.id,
+            **draft.row(),
+            "source_ref": {**draft.row()["source_ref"], "file": name},
+        }
+        for draft in result.drafts
+    ]
+    drawn = draw_down(session, project.id, rows)
+    for row in rows:
+        ops.create("draft_device", row)
+    drawn.apply(ops)
     push = Push(session, _Body(project.id), trusted=True)
     out = push.run(ops.ops)
     not_applied = [r for r in out.results if r.outcome != "applied"]
@@ -264,6 +447,7 @@ def import_bom(session: Session, store: ObjectStore, batch: ImportBatch) -> dict
         "ocr_pages": ocr_pages,
         "jobs": sorted({ln.job for ln in lines if ln.job}),
         **result.stats(),
+        **drawn.stats(),
         "excluded_lines": [e.out() for e in result.excluded],
         "ops": len(ops.ops),
         "last_server_seq": push.seq,

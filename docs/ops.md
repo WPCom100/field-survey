@@ -297,6 +297,18 @@ at their Microsoft sign-in, and Vocabulary → **App library** → **Load standa
 categories and cable codes as drafts to accept (a category's old spellings follow it, D308); each project's
 own lists and placeholders come from Vocabulary → **This project** → **Load standard lists**.
 
+Add `--project <id>` instead (T222, D324) to remove **one** project and everything under it — its
+levels, level aliases and other vocabulary, rule parameters, imports, drafts, devices, cables, punch
+items, photos, ops, field heads and review items, and the blobs only its ops or imports name — while
+every other project, the device-type library and its chips, users, installs and the app vocabulary
+stay. The dry run prints the project's name and what the library keeps (types, draft types, chips)
+above the table. The id: `docker compose exec -T postgres psql -U survey -c "select id, name from
+project"`. **Every iPad that has listed Projects since the project was made knows it** and keeps
+pulling it: the server answers 404 and every sync cycle fails, so each such iPad is reset afterwards
+exactly as below (Each iPad afterwards: delete the app, install it again) — check first that each
+reads **Synced** with nothing waiting, since an edit still queued on any project is lost with the
+app.
+
 `--run` stops the API and the worker for the delete and starts them again even if it fails. The delete
 is one transaction (the foreign keys are deferred, so a row left pointing at a gone one fails the
 commit and nothing changes). To undo: restore `/root/pre-wipe-<time>.dump` (§3.3). Blob objects

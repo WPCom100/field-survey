@@ -47,6 +47,7 @@ from app import roles
 from app.feeds import FEED_CODES, feed_label, is_feed_code
 from app.ids import uuid7
 from app.jobs import bom_extract as bx
+from app.jobs import reconcile as rc
 
 # ----------------------------------------------------------------- constants
 
@@ -2210,6 +2211,20 @@ class BomDraft:
     conflicts: list[str]
     confidence: float | None
     name: str | None
+    model_raw: str = ""  # the order's spelling: `P-NSPS-D-KIT` is the kit (T222)
+    untouched: bool = True  # every field still as an import wrote it, no person's op (T222)
+
+    def in_pool(self) -> bool:
+        """A Material List line in the pool, as the BOM wrote it (T222, D325): the riser draws
+        it down. A draft a person put in the pool (`project_pool` too, T143) or touched is
+        never drawn down, nor one an earlier riser already reconciled."""
+        return (
+            self.level_id is None
+            and self.level_basis == "project_pool"
+            and not self.venue
+            and self.untouched
+            and "riser" not in self.source_ref
+        )
 
 
 @dataclass
@@ -2394,6 +2409,7 @@ class Result:
     merged: int
     split: int
     landings: list[dict[str, Any]] = field(default_factory=list)  # T211
+    reconciled: dict[str, Any] = field(default_factory=dict)  # T222: the pool drawn down
 
     def stats(self) -> dict[str, Any]:
         by_level: dict[str, int] = defaultdict(int)
@@ -2433,7 +2449,18 @@ class Result:
             "flagged": sum(1 for d in self.drafts if d.conflicts or d.confidence < LOW_CONFIDENCE),
             "drafts_by_level": dict(sorted(by_level.items())),
             "unison_landings": self.landings,
+            "only_on_bom": [],
+            **self.reconciled,
+            "only_on_riser": self.only_on_riser(),
         }
+
+    def only_on_riser(self) -> list[dict[str, Any]]:
+        """Models the riser places that no BOM line meets (`source:riser_only`), with counts."""
+        out: dict[str, int] = defaultdict(int)
+        for d in self.drafts:
+            if "source:riser_only" in d.conflicts:
+                out[d.model] += d.qty
+        return [{"model": m, "qty": q} for m, q in sorted(out.items())]
 
 
 def _count(items: Any) -> dict[str, int]:
@@ -2463,6 +2490,10 @@ class _Build:
         self.touched: dict[Any, dict[str, Any]] = {}  # BOM draft id → fields set so far
         self.has_bom = bool(target.bom)
         self.landings: list[dict[str, Any]] = []  # T211, for the stats
+        # a Material List's lines in the pool: drawn down after every symbol is read (T222)
+        self.pool = [b for b in target.bom if b.in_pool()]
+        self.unpooled: list[tuple[Device, DeviceDraft]] = []
+        self.reconciled: dict[str, Any] = {}
 
     # ---------------------------------------------------------- helpers
 
@@ -2643,11 +2674,68 @@ class _Build:
                         pooled_hits[p.id].append((code or "?", d.qty, d.accessories))
                         d.bom_ids = [p.id]
                         self.split += 1
+                    elif self.pool:
+                        self.unpooled.append((d, draft))  # the Material List's (T222)
                     elif self.has_bom:
                         draft.conflicts.append("source:riser_only")
                     d.draft_id = draft.id
                     self.drafts.append(draft)
         self.settle_pooled(pooled_hits)
+        if self.pool:
+            self.draw_pool()
+
+    def draw_pool(self) -> None:
+        """The Material List's pool drawn down by the symbols nothing else took (T222, D325):
+        `reconcile.reconcile`, the one function the BOM job calls when the riser came first."""
+        lines = [
+            rc.Line(
+                id=b.id,
+                model=b.model,
+                model_raw=b.model_raw or b.model,
+                candidates=list(b.candidates),
+                qty=b.qty or 0,
+                accessories=list(b.accessories),
+                source_ref=dict(b.source_ref),
+                conflicts=list(b.conflicts),
+            )
+            for b in self.pool
+        ]
+        placed = [
+            rc.Placed(
+                id=draft.id,
+                level_code=draft.level_code,
+                model=draft.model,
+                candidates=list(draft.candidates),
+                qty=draft.qty,
+                accessories=draft.accessories,
+                source_ref=draft.source_ref,
+                conflicts=draft.conflicts,
+            )
+            for _, draft in self.unpooled
+        ]
+        out = rc.reconcile(lines, placed)
+        for (d, draft), p in zip(self.unpooled, placed, strict=True):
+            draft.conflicts = p.conflicts
+            draft.source_ref = p.source_ref
+            if "bom" in p.source_ref:
+                d.bom_ids = [
+                    b.id for b in self.pool if str(b.id) == p.source_ref["bom"]["draft_id"]
+                ]
+        by_id = {b.id: b for b in self.pool}
+        for ln in lines:
+            b = by_id[ln.id]
+            if ln.deleted:
+                self.deletions.append(Deletion(b.id, ln.deleted))
+                continue
+            if ln.qty != (b.qty or 0):
+                self.edit(b, "qty", ln.qty)
+            if ln.conflicts != sorted(set(b.conflicts)):
+                self.edit(b, "conflicts", ln.conflicts or None)
+            if ln.source_ref != b.source_ref:
+                self.edit(b, "source_ref", ln.source_ref)
+        self.split += out.drawn
+        self.findings.extend(out.findings)
+        self.reconciled = out.stats()
 
     def merge(
         self, d: Device, boms: list[BomDraft], riser_ref: dict[str, Any], conflicts: list[str]
@@ -3168,4 +3256,5 @@ def build(riser: Riser, target: Target) -> Result:
         merged=b.merged,
         split=b.split,
         landings=b.landings,
+        reconciled=b.reconciled,
     )

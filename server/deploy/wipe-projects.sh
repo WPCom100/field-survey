@@ -7,6 +7,8 @@
 #   bash /opt/field-survey/server/deploy/wipe-projects.sh --run    # backups, counts, confirm, delete
 # Add --all (after --run, or alone for its dry run) to empty every table, users and the app vocabulary
 # too, and delete every blob object (Landry, 2026-11-18).
+# Add --project <id> instead to remove that one project and everything under it, keeping the library
+# and every other project (T222, D324: the IAH clear before its re-import).
 # --run asks you to type WIPE (or set WIPE_CONFIRM=WIPE). It takes an R2 dump (app.backup) and a local
 # dump in /root first, stops the API and the worker around the delete and starts them again even if
 # the delete fails. The delete is one transaction: a failure leaves the database as it was.
@@ -17,11 +19,19 @@ REPO="${REPO:-/opt/field-survey}"
 cd "$REPO/server"
 step() { echo "wipe $(date -u +%FT%TZ) $*"; }
 
-ALL=""
-[[ "${2:-}" == "--all" || "${1:-}" == "--all" ]] && ALL="--all"
-if [[ "${1:-}" != "--run" ]]; then
-  [[ -z "${1:-}" || "$1" == "--all" ]] || { echo "usage: wipe-projects.sh [--run] [--all]" >&2; exit 2; }
-  docker compose exec -T api python -m app.wipe $ALL
+RUN=""
+SCOPE=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --run) RUN=1; shift ;;
+    --all) SCOPE=(--all); shift ;;
+    --project) [[ -n "${2:-}" ]] || { echo "usage: wipe-projects.sh [--run] [--all | --project <id>]" >&2; exit 2; }
+      SCOPE=(--project "$2"); shift 2 ;;
+    *) echo "usage: wipe-projects.sh [--run] [--all | --project <id>]" >&2; exit 2 ;;
+  esac
+done
+if [[ -z "$RUN" ]]; then
+  docker compose exec -T api python -m app.wipe "${SCOPE[@]}"
   exit 0
 fi
 
@@ -33,7 +43,7 @@ docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRE
 mv "$DUMP.part" "$DUMP"
 
 step "what goes"
-docker compose exec -T api python -m app.wipe $ALL
+docker compose exec -T api python -m app.wipe "${SCOPE[@]}"
 answer="${WIPE_CONFIRM:-}"
 if [[ -z "$answer" ]]; then
   read -r -p "Type WIPE to delete all of the above: " answer
@@ -44,7 +54,7 @@ step "stop api and worker"
 docker compose stop api worker
 trap 'step "start api and worker"; docker compose start api worker' EXIT
 step "delete"
-docker compose run --rm --no-deps -T api python -m app.wipe $ALL --yes
+docker compose run --rm --no-deps -T api python -m app.wipe "${SCOPE[@]}" --yes
 step "done; restore with docs/ops.md §3.3 from $DUMP if needed"
 }
 

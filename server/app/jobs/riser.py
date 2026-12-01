@@ -224,6 +224,9 @@ def target_of(session: Session, project_id: uuid.UUID, filename: str) -> riser_e
             DraftDevice.state != "rejected",
         )
     ).all()
+    touched = bom.touched_by_person(
+        session, [d.id for d in bom_rows if (d.source_ref or {}).get("kind") == "bom_line"]
+    )
     drafts = []
     for d in bom_rows:
         ref = d.source_ref or {}
@@ -245,6 +248,8 @@ def target_of(session: Session, project_id: uuid.UUID, filename: str) -> riser_e
                 conflicts=list(d.conflicts or []),
                 confidence=d.confidence,
                 name=d.name,
+                model_raw=d.model_raw or "",
+                untouched=d.id not in touched,
             )
         )
     master = [

@@ -13,7 +13,9 @@ from collections import Counter
 import pytest
 from conftest import HDR, SERVER_DIR
 from sqlalchemy import select
+from test_bom import IAH as IAH_BOM
 from test_bom import IAH_DRAFTS
+from test_bom import _run as run_bom
 from test_seed_import import FIXTURE as MASTER
 from test_seed_import import import_file
 
@@ -2741,6 +2743,244 @@ def test_a_grid_with_no_alias_stops_before_any_claude_call(session, store, facto
     assert panel.level_id == levels["05"].id
     assert panel.source_ref["room"] == "UPS ROOM B.P700.06"
     assert panel.source_ref["cell"] == "PARKING L5 LVL - AREA 56"
+
+
+# the BOM and the riser as one set of drafts (T222, D325)
+
+IAH_KEPT = 360
+"""The one order line left in the pool: `P-DOC-C-LR`, 65 ordered, 62 on the riser."""
+
+IAH_POOL_TOTALS = [
+    # model by model (D325): the riser's count against the order's, where they differ
+    {"check": "pool_total", "model": "P-DOC-C-SR", "bom": 165, "riser": 169,
+     "levels": ["01", "02", "03", "04"]},
+    {"check": "pool_total", "model": "P-DOC-C-LR", "bom": 65, "riser": 62,
+     "levels": ["01", "02", "03", "04", "05"], "remainder": 3},
+    {"check": "pool_total", "model": "PI1002", "bom": 110, "riser": 112,
+     "levels": ["01", "02", "03", "04", "05"]},
+    # 104 + 7 + 1 + 6 faceplates on the order for 112 PI1002, 1 PI1004 and 7 P-DOC-SM2
+    {"check": "accessories", "model": "1IFP", "bom": 118, "riser": 120},
+]  # fmt: skip
+
+
+def iah_bom_drafts(levels: dict[str, uuid.UUID]) -> list[rx.BomDraft]:
+    """The IAH Material List's drafts (T219: 22 lines, all in the pool) as the riser job reads
+    them from the project."""
+    lines, _ = bx.parse(IAH_BOM.read_bytes(), None)
+    res = bx.build(lines, bx.Target(levels=levels))
+    out = []
+    for d in res.drafts:
+        row = d.row()
+        out.append(
+            rx.BomDraft(
+                id=uuid7(),
+                level_id=d.level_id,
+                level_code=d.level_code,
+                model=d.model,
+                candidates=list(d.candidates),
+                qty=d.qty,
+                level_basis=d.level_basis,
+                venue=row["source_ref"].get("venue"),
+                accessories=list(d.accessories),
+                source_ref=row["source_ref"],
+                conflicts=list(d.conflicts),
+                confidence=d.confidence,
+                name=None,
+                model_raw=d.model_raw,
+            )
+        )
+    return out
+
+
+def test_iah_riser_draws_the_order_down(iah):
+    """The riser after the Material List (D317 (4), D325): every symbol draws its model's line
+    down — the kit apart from the loose NSPS, the two EBDK and PI1002 lines as one total, the
+    `DIN8` drafts against the loose NSPS's `DIN8` ×7 — and the lines go; `P-DOC-C-LR` keeps the
+    3 the riser does not place, flagged; the models over the order are flagged on their drafts;
+    nothing is only on one source; no model is on a level twice."""
+    if not IAH_BOM.exists():
+        pytest.skip(f"golden fixture missing: {IAH_BOM} (CLAUDE.md §6)")
+    t = iah_target()
+    t.bom = iah_bom_drafts(t.levels)
+    assert [b.source_ref["line"] for b in t.bom] == [ln for ln, *_ in IAH_DRAFTS]
+    assert all(b.in_pool() for b in t.bom)
+    res = rx.build(copy.deepcopy(iah), t)
+    line = {b.id: b.source_ref["line"] for b in t.bom}
+    assert sorted(line[d.draft_id] for d in res.deletions) == [
+        ln for ln, *_ in IAH_DRAFTS if ln != IAH_KEPT
+    ]
+    assert all(d.reason.startswith("Placed by the riser: ") for d in res.deletions)
+    debc = next(d for d in res.deletions if line[d.draft_id] == 860)
+    assert debc.reason == "Placed by the riser: 11 (11 with no level), ordered 11"
+    edits = {(line[e.draft_id], e.field): e.now for e in res.edits}
+    assert set(edits) == {(IAH_KEPT, "qty"), (IAH_KEPT, "conflicts"), (IAH_KEPT, "source_ref")}
+    assert edits[(IAH_KEPT, "qty")] == 3
+    assert edits[(IAH_KEPT, "conflicts")] == ["model:SR/LR", "qty:bom≠riser"]
+    assert edits[(IAH_KEPT, "source_ref")]["riser"] == {
+        "ordered": 65,
+        "placed": 62,
+        "remainder": 3,
+        "levels": ["01", "02", "03", "04", "05"],
+    }
+    assert [f for f in res.findings if f["check"] in ("pool_total", "accessories")] == (
+        IAH_POOL_TOTALS
+    )
+
+    # every draft carries the order line it drew (D28), never a `qty` to pick for its level
+    assert len(res.drafts) == 208 and all("bom" in d.source_ref for d in res.drafts)
+    assert not any("qty" in d.source_ref["bom"] for d in res.drafts)
+    drew: dict[str, set] = {}
+    for d in res.drafts:
+        ref = d.source_ref["bom"]
+        lines = tuple(x["line"] for x in ref.get("lines") or [ref])
+        kind = d.model + ("*" if d.source_ref.get("enclosure") == "W/ENCLOSURE" else "")
+        drew.setdefault(kind, set()).add((lines, ref.get("accessory"), ref["ordered"]))
+    assert drew["P-NSPS-D*"] == {((460,), None, 10)}  # the kits
+    assert drew["P-NSPS-D"] == {((560,), None, 6)}  # in a DIN28 / DIN14
+    assert drew["DIN8"] == {((560,), "DIN8", 7)}  # the loose NSPS line's accessory
+    assert drew["EBDK"] == {((100, 870), None, 10)}  # 8 + 2, two of them `LOCATION TBD`
+    assert drew["PI1002"] == {((390, 950), None, 110)}
+    assert drew["P-DOC-C-LR"] == {((360,), None, 65)}
+    flagged = Counter(d.model for d in res.drafts if "qty:bom≠riser" in d.conflicts)
+    by_model = Counter(d.model for d in res.drafts)
+    assert flagged == {"P-DOC-C-SR": by_model["P-DOC-C-SR"], "PI1002": by_model["PI1002"]}
+    faceplates = Counter(d.model for d in res.drafts if "accessories:bom≠riser" in d.conflicts)
+    assert set(faceplates) == {"PI1002", "PI1004", "P-DOC-SM2"}
+    assert not any("source:riser_only" in d.conflicts for d in res.drafts)
+    assert not any("cards:bom≠riser" in d.conflicts for d in res.drafts)  # 46 / 8 cards agree
+
+    s = res.stats()
+    assert (s["pooled_split"], s["bom_deleted"], s["merged_into_bom"]) == (208, 21, 0)
+    assert s["only_on_bom"] == [] and s["only_on_riser"] == []
+    assert s["pool_remainders"] == [{"model": "P-DOC-C-LR", "line": IAH_KEPT, "remainder": 3}]
+
+
+def _iah_project(session, name: str) -> tuple[uuid.UUID, dict[str, Level]]:
+    """A project with the IAH levels and the level aliases a person enters (D317 (1))."""
+    levels = [projects.LevelIn(level=c) for c in IAH_LEVELS]
+    out = projects.create_project(
+        session, projects.ProjectIn(name=name, levels=levels), upsert_user(session, "Landry")
+    )
+    pid = uuid.UUID(out.id)
+    for alias, code in IAH_ALIAS.items():
+        canonical = Vocab(id=uuid7(), project_id=pid, list="level_alias", value=code)
+        variant = Vocab(
+            id=uuid7(),
+            project_id=pid,
+            list="level_alias",
+            value=alias,
+            canonical_of_id=canonical.id,
+        )
+        session.add_all([canonical, variant])
+    session.commit()
+    rows = {lv.level: lv for lv in session.scalars(select(Level).where(Level.project_id == pid))}
+    return pid, rows
+
+
+def _drafts_view(session, project_id: uuid.UUID) -> tuple[list, list]:
+    """A project's device drafts as a comparable list (ids replaced by the order's line
+    numbers), and the order lines that went, by line and reason."""
+    rows = session.scalars(select(DraftDevice).where(DraftDevice.project_id == project_id)).all()
+    line_of = {
+        str(r.id): r.source_ref["line"] for r in rows if r.source_ref.get("kind") == "bom_line"
+    }
+    live, gone = [], []
+    for r in rows:
+        ref = dict(r.source_ref)
+        if r.deleted_at is not None:
+            gone.append((ref.get("line"), r.delete_reason))
+            continue
+        bom_ref = dict(ref.pop("bom", None) or {})
+        if bom_ref:
+            bom_ref["draft_id"] = line_of[bom_ref["draft_id"]]
+            for x in bom_ref.get("lines") or []:
+                x["draft_id"] = line_of[x["draft_id"]]
+        live.append(
+            (
+                ref.get("kind"),
+                ref.get("level_code"),
+                r.model,
+                r.qty,
+                tuple(r.conflicts or ()),
+                r.level_basis,
+                r.state,
+                json.dumps(bom_ref, sort_keys=True),
+                json.dumps(ref.get("riser"), sort_keys=True),
+                ref.get("line") or ref.get("label"),
+                json.dumps(ref.get("bbox")),
+                json.dumps(r.accessories and [(a["model"], a["qty"]) for a in r.accessories]),
+            )
+        )
+    return sorted(live, key=repr), sorted(gone, key=repr)
+
+
+def test_iah_pair_in_either_order(session, store, factory):
+    """Either order, either alone (T222): the Material List alone is the pool it was; the riser
+    alone gives its drafts with no `source:riser_only`; either one after the other gives the same
+    drafts — the order's lines drawn down by the riser in the one function both jobs call."""
+    for f in (IAH, IAH_BOM, IAH_GOLDEN):
+        if not f.exists():
+            pytest.skip(f"golden fixture missing: {f} (CLAUDE.md §6)")
+    bom_pdf, riser_pdf = IAH_BOM.read_bytes(), IAH.read_bytes()
+    bom_name = IAH_BOM.name
+
+    # A: the BOM, then the riser
+    a, _ = _iah_project(session, "IAH A")
+    ba = run_bom(session, store, factory, a, bom_pdf, name=bom_name)
+    assert ba.job_state == "done" and ba.stats["drafts"] == 22
+    assert "pool_drawn" not in ba.stats  # no riser yet: nothing to draw down
+    alone = session.scalars(select(DraftDevice).where(DraftDevice.project_id == a)).all()
+    assert len(alone) == 22 and all(
+        r.level_basis == "project_pool"
+        and r.level_id is None
+        and not {"qty:bom≠riser", "source:bom_only"} & set(r.conflicts or [])
+        for r in alone
+    )
+    ra = _run(session, store, factory, a, riser_pdf, iah_grid_client(), name="IAH_riser.pdf")
+    assert ra.job_state == "done", ra.stats
+    assert (ra.stats["pooled_split"], ra.stats["bom_deleted"], ra.stats["bom_edits"]) == (
+        208,
+        21,
+        3,
+    )
+    assert ra.stats["only_on_bom"] == [] and ra.stats["only_on_riser"] == []
+
+    # B: the riser, then the BOM
+    b, _ = _iah_project(session, "IAH B")
+    rb = _run(session, store, factory, b, riser_pdf, iah_grid_client(), name="IAH_riser.pdf")
+    assert rb.job_state == "done", rb.stats
+    alone = session.scalars(select(DraftDevice).where(DraftDevice.project_id == b)).all()
+    assert len(alone) == 208 and not any(
+        "source:riser_only" in (r.conflicts or []) or "bom" in r.source_ref for r in alone
+    )
+    assert rb.stats["only_on_riser"] == [] and rb.stats["bom_deleted"] == 0
+    bb = run_bom(session, store, factory, b, bom_pdf, name=bom_name)
+    assert bb.job_state == "done", bb.stats
+    s = bb.stats
+    assert (s["drafts"], s["pool_drawn"], s["pool_deleted"], s["riser_drafts_met"]) == (
+        22,
+        208,
+        21,
+        208,
+    )
+    assert s["only_on_bom"] == [] and s["only_on_riser"] == []
+    assert s["pool_remainders"] == [{"model": "P-DOC-C-LR", "line": IAH_KEPT, "remainder": 3}]
+    assert [f for f in s["findings"]] == IAH_POOL_TOTALS
+
+    view_a, view_b = _drafts_view(session, a), _drafts_view(session, b)
+    assert view_a == view_b
+    live, gone = view_a
+    assert len(live) == 209 and len(gone) == 21
+    pool = [x for x in live if x[0] == "bom_line"]
+    assert [(x[2], x[3], x[4]) for x in pool] == [
+        ("P-DOC-C-LR", 3, ("model:SR/LR", "qty:bom≠riser"))
+    ]
+    # no model on a level from two sources
+    on_level: dict[tuple, set] = {}
+    for kind, level, model, *_ in live:
+        if level is not None:
+            on_level.setdefault((level, model), set()).add(kind)
+    assert all(kinds == {"riser_symbol"} for kinds in on_level.values())
 
 
 # a small grid, drawn by hand: what the layout rules do without the fixture

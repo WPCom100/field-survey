@@ -1074,7 +1074,7 @@ The server was emptied on 2026-12-01 (everything: the project, the device librar
 
 ## T219 — The IAH Material List as a project input  ·  Needs: no new build (server only; it ships with M6f's one deploy, T222, and is checked on T222's re-import of the IAH BOM)
 
-Do these in the IAH project after T222 has re-imported `IAH_15090576-MATERIALS.pdf`. They check that the order reads right; T222 adds the per-level totals once the riser places the lines.
+Do these in the IAH project after you have re-imported `IAH_15090576-MATERIALS.pdf` (T222's section: the project is cleared and you upload both files). They check that the order reads right; T222 adds the per-level totals once the riser places the lines.
 
 - [ ] **Quantities are whole.** Review drafts → BOM: `P-DOC-C-SR` 165, `PI1002` 104 (and the second line of 6), `P-DOC-C-LR` 65; no line shows an empty quantity. Before T219 the three-digit ones came in empty. → saw:
 - [ ] **The rack holds only rack gear.** The 35U rack's components list its own section (rear pan, outlet box and strip, door, blank, ERn4 enclosures and blank modules, P-ACP-E, P-CCS-LT, patch panel, grommet panel, C1300 switch, fibre term box and kits, UPS) and, from the later lines, the Mosaic controller `MSCX50-VCC Mk3`, the six `RSN-DMX8-T`, the rack-mount kits and the second patch panel, grommet panel and switch, as the riser draws them. No sensor, station, gateway, `DEBC-6`, `SNB16F`, DIN enclosure, service visit or warranty is in it (before T219 it took 77 lines). A later line the library does not know is in Excluded instead, where you can promote it. → saw:
@@ -1085,7 +1085,7 @@ Do these in the IAH project after T222 has re-imported `IAH_15090576-MATERIALS.p
 
 ## T220 — The IAH riser as a grid: cells, levels and devices  ·  Needs: no new build (server only; it ships with M6f's one deploy, T222, and is checked on T222's re-import of the IAH riser)
 
-Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`. They check that the riser's devices are right and on the right floor; the wires are T221's section and the totals against the order T222's.
+Do these in the IAH project after you have re-imported `IAH_riser.pdf` (T222's section: the project is cleared and you upload both files). They check that the riser's devices are right and on the right floor; the wires are T221's section and the totals against the order T222's.
 
 - [ ] **The level names first.** Before the riser is uploaded: Vocabulary → Level aliases, one alias per name the riser prints — `Ticketing` → 01, `Concourse` → 02, `Checkpoint` → 03, `Parking L4` → 04, `Parking L5` → 05 (your answer of 2026-12-01; nothing is built in). Uploaded without them, the riser's job card reads "Failed: no floor could be read from the riser: it names CHECKPOINT, CONCOURSE, PARKING L4, PARKING L5, TICKETING …" and makes no draft and no Claude call; with them, upload the same file again and it runs. → saw:
 - [ ] **Every device has its floor.** Review drafts, per level, the riser's devices (the table below). Nothing from the riser is on B or 06 (they are not on the drawing), and nothing shows an area: the area is only in the draft's source (its crop). → saw:
@@ -1108,7 +1108,7 @@ Decision D319 (3), (4): answered 2026-12-01, **Approved** (D320) — a Foundry p
 
 ## T221 — The IAH riser's wires: runs, references and Unison landings  ·  Needs: no new build (server only; it ships with M6f's one deploy, T222, and is checked on T222's re-import of the IAH riser)
 
-Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`, in Review drafts → Cables, level by level. They check that the riser's cables are the drawing's and on the right floor.
+Do these in the IAH project after you have re-imported `IAH_riser.pdf` (T222's section: the project is cleared and you upload both files), in Review drafts → Cables, level by level. They check that the riser's cables are the drawing's and on the right floor.
 
 - [ ] **Every level has its cables, and they go where the drawing says.** Per level, the coded cable drafts (the table below); a tap on one opens its riser crop with the bubble outlined. A run to another floor lists under both (`→ 02` on its own level, `from 04` on Concourse), and a run to another area of the same floor is just a cable of that floor: no `Level nn` placeholder anywhere. → saw:
 
@@ -1130,6 +1130,18 @@ Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`, in Revie
 - [ ] **Cost.** The riser's job card: `claude` 2 calls, about $0.11 (it was 12 calls and $1.00 on 2026-12-01). → saw:
 
 Decision D321 (2), (9): answered 2026-12-01, **Approved** (D322) — a cable whose bubble stands midway between two devices reads From the Foundry panel To its gateway enclosure (Foundry to Foundry left to right), and the source label keeps the text layer's `48` where the sheet shows `UP TO 46 DMX OUTPUTS TO F59 FIXTURES`. Nothing to answer here.
+
+## T222 — The BOM and the riser make one set of drafts (IAH)  ·  Needs: no new build (server only; M6f's deploy is live — the JS update CI published with it changes nothing in the app; each iPad that listed the IAH project is deleted and reinstalled first, `docs/ops.md` §4.4)
+
+After the IAH project was cleared (D324): re-create it (levels B, 01–06), enter the five level aliases (T220's first check), then upload the files **BOM first**, do T219's checks, then upload the riser and do T220's, T221's and these. (Riser first, then the BOM, gives the same drafts: either order works.)
+
+- [ ] **No device twice.** Review drafts, level by level: every device comes once, from the riser, with its Src column reading **R+B** (both sources, D28) — no BOM line sits on a level beside the riser's drafts, and the per-level counts are T220's table above. Before T222 the order's 20 lines stayed whole in the pool beside the riser's drafts: every device twice. → saw:
+- [ ] **The order's lines are gone where the riser placed them.** Review drafts → BOM shows 21 of the order's 22 lines deleted, each with the reason "Placed by the riser: n (levels …), ordered n" (`DEBC-6`: "11 (11 with no level), ordered 11"; the two `EBDK` lines and the two `PI1002` lines are counted together, 8 + 2 and 104 + 6). → saw:
+- [ ] **What stays in the pool.** Pool (no level): `P-DOC-C-LR` ×3, flagged — the order has 65, the riser draws 62, so 3 are "ordered, not on the riser" (its detail says `qty:bom≠riser`; the mismatch line reads "BOM qty 3 ≠ riser ?" until T224 words it) — and the four `LOCATION TBD` drafts (two `DEBC-6`, two `EBDK`) from the riser, waiting for you to place them. Nothing else. → saw:
+- [ ] **More than ordered is flagged, never hidden.** Every `P-DOC-C-SR` draft (169 drawn, 165 ordered) and every `PI1002` draft (112 drawn, 110 ordered) is flagged `qty:bom≠riser`; Accept on one asks you to confirm the riser's count (only a "Riser n" choice: the order has no count for one floor). The other models — relay panels 5 / 7 / 17, Foundry panels 19 / 34, EBDK 10, NSPS 10 kits + 6 loose, the rack, `SNB16F` 4, `DEBC-6` 11, touchscreens, `P-DOC-SM2` 7, `P-LS` 16, `PI1004` 1 — equal the order and carry no such flag. → saw:
+- [ ] **The DIN8 boxes count against the order's DIN8.** Each of the seven `DIN8` drafts (Concourse 3, Parking L4 2, Parking L5 2) shows its BOM source as the loose NSPS line's `DIN8` ×7, not as "Riser device not in the BOM". → saw:
+- [ ] **Faceplates.** The stations (`PI1002`, `PI1004`) and the `P-DOC-SM2` sensors carry `accessories:bom≠riser`: the order lists 118 `1IFP` faceplates for the 120 devices on the riser that take one (the two extra `PI1002`). The option cards (46 LVD, 8 RTO) and the DIN parts (DIN28 4, DIN14 2, PS-DIN48 4, gateways 13, opto 4) agree, so no relay panel or NSPS carries such a flag. → saw:
+- [ ] **The job card.** The riser's (BOM uploaded first) reads "Done: 208 device drafts (0 merged into the BOM's), 296 cable drafts, 0 far ends to pick" and its cost (about $0.11). The draw-down's own numbers (208 drafts drew a line, 21 lines deleted, nothing only on one source, `P-DOC-C-LR` 3 left) are in the batch's stats, not on the card: tell me when both are uploaded and I read them on the server. → saw:
 
 ## Rules for this file
 

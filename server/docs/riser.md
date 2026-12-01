@@ -13,6 +13,7 @@ Claude API is asked. Normative references: PLAN §7.3, §2.2 (`draft_device` / `
 | `app/jobs/riser_extract.py` | Pure functions: pages → bands → devices, bubbles, rack output labels (`analyse`); band crops, the column overview and the prompt for the model (`band_crop`, `column_overview`, `band_prompt`); the model's answer folded back (`apply_answer`); drafts, BOM edits, deletions, placeholders, cables, source conflicts and findings (`build`). No database, no network. |
 | `app/jobs/riser_grid.py` | The grid layout (T220): dashed rules → cells → labels (`grid_of`), the cells' levels by alias and by row (`name_levels`), the symbols of a cell from the text layer (`cell_devices`, `callouts`). Pure functions over the same types. |
 | `app/jobs/riser_grid_wires.py` | The grid's wires (T221): rings, outlines and the ink graph (`rings_of`, `find_outlines`, `Ink`), runs, lines with no bubble and Unison chains (`read_wires`), the references between cells and sheets and the landings (`link`), the cell prompt and its answer (`cells_to_ask`, `cell_prompt`, `apply_cell_answer`). |
+| `app/jobs/reconcile.py` | The BOM and the riser as one set of drafts (T222, D325): `reconcile(lines, placed)` draws a Material List's pool down by the riser's placements — the one function the riser job (`_Build.draw_pool`) and the BOM job (`bom.draw_down`) call. Pure. |
 | `app/jobs/riser_endpoints.schema.json` | The committed structured-output schema (`additionalProperties: false` throughout): `level_code`, `devices[]`, `cables[]`, `unlabelled_lines[]` (T108), `notes`. |
 | `app/jobs/riser.py` | The job: `create_riser_batch` (PDF → object store, batch queued), `target_of` (levels, placeholders, the BOM's drafts, the project's devices, the BOM normalisation target), `resolve_with_claude`, `import_riser` (one transaction: ops through `Push`), `run_queued`, CLI. |
 | `app/api/imports.py` | `POST /imports` with `kind=riser` (multipart `project_id`, `file`); `GET /imports/{id}` for `job_state` and `stats`. |
@@ -347,6 +348,57 @@ kits, TICKETING 53's on CHECKPOINT 43's DIN14 as printed; 15 of the 16 NSPS host
 (`F59 Fixtures`) carries no count. A 0-10V leader drawn off its cabinet makes no line. A level
 with several hosts still reads as "two landings, no host" to R2e until T223.
 
+## The BOM and the riser as one set of drafts (T222, D317 (4), D325)
+
+`app/jobs/reconcile.py`. A Material List names no floor: its drafts wait in the pool
+(`level_basis` `project_pool`) until the riser places them. `reconcile.reconcile(lines, placed)`
+is the one function both jobs call, so both upload orders give the same drafts:
+
+- **riser after the BOM:** `_Build.run_devices` reads the symbols as before (a same-level BOM
+  draft takes the symbol, D28; a venue's pooled line is drawn down by `pooled_for` /
+  `settle_pooled`, D10 — the Tower's path, unchanged); every symbol neither took is handed with
+  the pool's lines to `draw_pool` → `reconcile`. A pool line is drawn down only as the BOM wrote
+  it (`BomDraft.in_pool`): `project_pool`, no venue, no op from an iPad on it
+  (`bom.touched_by_person` — a person who put a draft in the pool, T143, or changed it, keeps it
+  out), and no earlier riser's `source_ref.riser`.
+- **BOM after the riser:** `bom.draw_down` runs `reconcile` over the file's pool lines and the
+  riser's drafts that no BOM line has met (`source_ref.kind` `riser_symbol`, no
+  `source_ref.bom`); the lines are created, then the ones the riser placed are deleted in the same
+  push, and the riser's drafts get `source_ref` / `conflicts` set ops.
+
+Matching: by exact model first (`P-DOC-C-SR` and `P-DOC-C-LR` apart; the kit — the order's
+`P-NSPS-D-KIT`, the riser's `source_ref.enclosure` `W/ENCLOSURE` — apart from the loose NSPS),
+then by family (`model_key`, and a line's candidates) for what is left on both sides, then a
+riser device whose model is an accessory on a line (the seven `DIN8` drafts against the loose
+NSPS line's `DIN8` ×7, D320). Two lines of one model (`EBDK` 8 + 2, `PI1002` 104 + 6) are one
+total, drawn in line order.
+
+| The riser places | The pool line(s) | The per-level drafts |
+|---|---|---|
+| as many as ordered | deleted, `Placed by the riser: n (levels …; k with no level), ordered n` | `source_ref.bom` |
+| more | deleted, the same reason | `source_ref.bom`, `qty:bom≠riser` |
+| fewer | the remainder only (`qty`), `qty:bom≠riser`, `source_ref.riser = {ordered, placed, remainder, levels}`; a line the riser covers in full goes | `source_ref.bom` |
+| none of the model | kept whole, `source:bom_only` | — |
+| (no line meets it) | — | `source:riser_only` |
+
+`source_ref.bom = {draft_id, page, line, venue: null, ordered, placed, lines?: [{draft_id, line,
+qty}], accessory?}` — no `qty`: the order has no per-level count, so the app offers none to pick
+(Accept asks only to confirm the riser's). Accessories are counted over the whole order against
+every matched draft: option cards always (a difference flags the relay panels
+`cards:bom≠riser`), a faceplate (`1IFP`, `EPS…-FP`) against the devices its `ACCESSORY_PARENT`
+names, anything else only where the riser lists it at all (it draws no install kits, backboxes or
+VDKs); a difference is a finding (`check: accessories`) and `accessories:bom≠riser` on the drafts,
+and never keeps a line (the count decides, D325). Stats: `pool_drawn`, `pool_remainders`,
+`only_on_bom`, `only_on_riser` (on the riser batch, and on the BOM batch with `pool_deleted`,
+`riser_drafts_met` and the `findings`).
+
+IAH (`IAH_15090576-MATERIALS.pdf` + `IAH_riser.pdf`, either order): 21 of the order's 22 lines
+go; `P-DOC-C-LR` keeps 3 (65 ordered, 62 drawn); the 169 `P-DOC-C-SR` (165 ordered) and 112
+`PI1002` (110) are flagged; faceplates 118 against 120 devices that take one; option cards
+(46 / 8) and the DIN parts agree; nothing only on one source. All 208 riser drafts carry their
+line (`tests/test_riser.py::test_iah_riser_draws_the_order_down`,
+`test_iah_pair_in_either_order`; the rules on synthetic lines in `tests/test_reconcile.py`).
+
 ## The Claude API pass (PLAN §7.3, D21, D189, D190 (4))
 
 One call per band, in band order: the band crop (≤ 2000 px on its long edge, PNG), the whole
@@ -425,18 +477,19 @@ Everything as trusted ops by the uploading user (`Master edit`, reason `Riser ex
 | Op | When |
 |---|---|
 | `placeholder` create | a far-end label names a seed placeholder the project lacks (`fixture_run` from `DMX TO …`, `spare`, `external`, `Level nn` as `level_not_in_scope`) |
-| `draft_device` create | a riser symbol with no BOM draft of its model family on its level — `level_basis = riser_band`, `extraction` `text` (0.9) or `model` (≤ 0.85), `source_ref = {kind: riser_symbol, file, page, sheet, band, bbox, label, qty, model, level_code}`, `name` for panels (the tag) and racks (`Equipment Rack 18U`), accessories with their own `source_ref`; `source_ref.bom` when it draws down a pooled BOM line |
+| `draft_device` create | a riser symbol with no BOM draft of its model family on its level — `level_basis = riser_band`, `extraction` `text` (0.9) or `model` (≤ 0.85), `source_ref = {kind: riser_symbol, file, page, sheet, band, bbox, label, qty, model, level_code}`, `name` for panels (the tag) and racks (`Equipment Rack 18U`), accessories with their own `source_ref`; `source_ref.bom` when it draws down a pooled BOM line (a venue's, D10, or a Material List's, T222: `{draft_id, page, line, venue: null, ordered, placed, lines?, accessory?}`) |
 | `draft_device` set | the merge (D28): a BOM draft of the same model family on the level gets `source_ref.riser` (`shared_with` when several BOM lines share one symbol), `name` from the panel tag (D10), `conflicts` (`qty:bom≠riser`, `cards:bom≠riser`, `pairing:ebdk≠erp`, `network:no_N_run`), `confidence` raised only when the counts agree |
 | (on either) `source_ref.unison` | a host's Unison landings (T211): one entry per level — on a grid per cell, with `cell`, and `traced: false` + `reference` when the chain lands by its printed reference (T221) — whose chain lands on it, on the riser draft's create or the merged BOM draft's `source_ref` set — no op of its own |
 | `draft_device` delete | a pooled BOM line whose riser placements add up (option cards summed per venue): reason `Placed by the riser: n drafts on levels …` |
+| `draft_device` set / delete (Material List) | T222, D325: a pool line the riser places in full or more is deleted (`Placed by the riser: n (levels …; k with no level), ordered m`); one it places only in part keeps the remainder (`qty`, `qty:bom≠riser`, `source_ref.riser = {ordered, placed, remainder, levels}`); one it does not place gets `source:bom_only` |
 | `draft_cable` create | one per run (a run drawn with a bubble at each end once, D206): `code`, `qty 1`, `origin riser`, `from_label` / `to_label` / `to_level_id`, `candidates[]` (`{side: from|to, kind: draft_device|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`; a panic run with an EBDK at one end reads From the EBDK whichever end the trace or the model read first, T206),|to, kind: draft_device\|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`), `source_ref = {kind: riser_bubble, file, page, sheet, band, bbox, label, bubble, note, level_code, traced?, twin?: {bubble, band, bbox}}`, `extraction`, `confidence`, `conflicts` |
 | `draft_cable` create (line) | one per line with no bubble (D192) that is not a Unison landing's line (T211): `code` **null**, conflict `code:unknown`, `candidates` with the guess as `{side: code, value, confidence, source: label\|model, reason?: load}` (never the code) and, for a guessed `0-10V` / `120V`, the library's placeholder (`Fixtures` / `120v Power`, D194; `Fixtures` for a load-circuit line, D221) as the To; `source_ref = {kind: riser_line, …, bbox, line, label, note}` |
 | `review_item` create | `source_conflict` (D30): the riser's count per (level, model family) against the project's live devices on a surveyed floor, `subject = {entity_kind: draft_device, entity_id, field: qty, level_code, model}`, `candidates = [{side: riser}, {side: bom}, {side: master}]` |
 
 Conflicts the reviewer sees on a draft (D11 — anything flagged or under 0.7 waits in Needs
 review): `model:SR/LR` (from the BOM), `level:06/06M` (a panel-class device on a floor the
-project splits, as the BOM job flags), `qty:bom≠riser`, `cards:bom≠riser`, `source:riser_only`,
-`pairing:ebdk≠erp`, `network:no_N_run`, `confidence:low`, `endpoint:low_confidence`,
+project splits, as the BOM job flags), `qty:bom≠riser`, `cards:bom≠riser`, `accessories:bom≠riser` (T222), `source:riser_only`,
+`source:bom_only` (a Material List line, T222), `pairing:ebdk≠erp`, `network:no_N_run`, `confidence:low`, `endpoint:low_confidence`,
 `endpoint:unresolved`, `code:unknown` (a line with no bubble: "What is this cable?").
 `stats.findings` lists the checks behind them with their numbers; `stats.cables_unknown_code`
 and `stats.code_guesses` count the lines (`cables_by_code` counts coded drafts only).

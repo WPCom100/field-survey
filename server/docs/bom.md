@@ -11,6 +11,7 @@ Decisions: D5, D9, D10, D11, D12, D21, D27, D28, D187, D188, D317, D318.
 | `app/ocr.py` | Tesseract for pages with no text layer: render at 300 dpi (`pypdfium2`), cut the page into panels at full-height separator rules, `tesseract --psm 6 … tsv` per panel through `subprocess`, words back in PDF points. `available()` / `tesseract_path()` (`TESSERACT_CMD`, PATH, the Windows default). |
 | `app/jobs/bom_extract.py` | Pure functions: words (text layer or OCR) → tables by header words → column bands → `Line`s → `build()` → drafts, accessories, racks, excluded lines. No database. |
 | `app/jobs/bom.py` | The job: `create_bom_batch` (PDF → object store, batch queued), `target_of` (the project's levels, `vocab(model_map)` / `vocab(level_alias)`, device-type library), `import_bom` (one transaction: drafts as `create` ops through `Push`), `run_queued`, CLI. |
+| `app/jobs/reconcile.py` | T222 (D325): a Material List imported after the riser — `bom.draw_down` hands this file's pool lines and the riser's drafts no BOM line has met to `reconcile.reconcile`, the function the riser job calls when the BOM came first (`docs/riser.md` § The BOM and the riser as one set of drafts). |
 | `app/api/imports.py` | `POST /imports` with `kind=bom` (multipart `project_id`, `file`); `GET /imports/{id}` for `job_state` and `stats`. |
 | `app/worker.py` | Polls queued BOM batches with the other jobs. |
 | `tests/test_bom.py` | `fixtures/BOM.pdf` end to end (text pages, p.3 by OCR, drafts, the job, the route); `fixtures/15090056-BOM.pdf` (a scanned Material List, format example — D4); `fixtures/IAH_15090576-MATERIALS.pdf` (the IAH Material List, a project input since D317: quantities, the rack's fold, service lines, page breaks — T219). |
@@ -61,7 +62,8 @@ quotation mark (`‘630`), which Linux's build does not, and the row was dropped
 ## What the job writes
 
 Only `draft_device` rows, as trusted `create` ops by the user who uploaded the file
-(`change_type` `Master edit`, reason `BOM extraction: <file>`), `state = proposed`:
+(`change_type` `Master edit`, reason `BOM extraction: <file>`), `state = proposed`: — and, when the
+project already has the riser's drafts, the draw-down below (T222).
 
 | Column | From |
 |---|---|
@@ -75,6 +77,21 @@ Only `draft_device` rows, as trusted `create` ops by the user who uploaded the f
 
 Anything with a conflict or confidence < 0.7 is **flagged** for the reviewer (D11); the job never
 accepts anything.
+
+### A Material List after the riser (T222, D325)
+
+When the project already has the riser's device drafts, a Material List's pool lines are drawn
+down by them in the same transaction (`draw_down` → `reconcile.reconcile`, the function the riser
+job runs when the BOM came first — both orders give the same drafts). The lines are created as
+read, then: a line the riser places in full (or more) gets a `delete` op (`Placed by the riser:
+n (levels …), ordered m`); one it places in part keeps only the remainder (`qty`,
+`qty:bom≠riser`, `source_ref.riser = {ordered, placed, remainder, levels}`); one it does not place
+at all is kept whole, `source:bom_only`. The riser's drafts get `set` ops: `source_ref.bom` (the
+line, `ordered`, `placed`) and, where it applies, `qty:bom≠riser` (more than ordered),
+`accessories:bom≠riser` / `cards:bom≠riser` (the order's accessories differ, counted over the
+whole order) or `source:riser_only` (no line meets them). Stats add `pool_drawn`,
+`pool_deleted`, `pool_remainders`, `riser_drafts_met`, `only_on_bom`, `only_on_riser` and the
+`findings`. A submittal BOM's venue lines are not drawn down after the riser (follow-up, TASKS.md).
 
 ### Model normalisation (D9, D187)
 

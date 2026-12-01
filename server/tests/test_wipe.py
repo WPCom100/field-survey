@@ -16,7 +16,10 @@ from app.ids import uuid7
 from app.models import (
     Blob,
     Device,
+    DraftCable,
+    DraftDevice,
     FieldHead,
+    ImportBatch,
     Install,
     LibraryType,
     Op,
@@ -186,3 +189,84 @@ def test_all_empties_every_table_and_the_bucket_but_the_backups(client, session,
     # the server starts again from nothing
     r = client.post("/projects", json={"name": "Tower", "levels": [{"level": "06M"}]}, headers=ANN)
     assert r.status_code == 201, r.text
+
+
+SHA_IAH = "d" * 64
+
+
+def test_one_project_goes_and_the_library_and_the_rest_stay(client, session, engine):
+    """`--project` (T222, D324: "only keep the davinici import library"): the IAH project and
+    everything under it go — levels, level aliases, imports, drafts, its ops and the blob only its
+    import names — while the other project, the library, its chips, the app vocabulary, users and
+    the blobs nothing of the project names stay; the server works after, and the same name can be
+    created again."""
+    w, tower, vid, store = build(client, session)
+    r = client.post(
+        "/projects", json={"name": "IAH", "levels": [{"level": "01"}, {"level": "02"}]}, headers=ANN
+    )
+    assert r.status_code == 201, r.text
+    iah = uuid.UUID(r.json()["id"])
+    level = uuid.UUID(r.json()["levels"][0]["id"])
+    batch = ImportBatch(
+        id=uuid7(),
+        project_id=iah,
+        kind="riser",
+        files=[{"name": "IAH_riser.pdf", "sha256": SHA_IAH}],
+        job_state="done",
+        stats={"blob": SHA_IAH},
+    )
+    session.add(batch)
+    session.flush()
+    session.add_all(
+        [
+            DraftDevice(id=uuid7(), project_id=iah, import_batch_id=batch.id, level_id=level),
+            DraftCable(id=uuid7(), project_id=iah, import_batch_id=batch.id, level_id=level),
+            Vocab(id=uuid7(), project_id=iah, list="level_alias", value="Ticketing"),
+            Blob(sha256=SHA_IAH, size=3, mime="application/pdf", upload_state="complete"),
+        ]
+    )
+    session.commit()
+    store.put_bytes(f"blobs/{SHA_IAH}", b"x")
+    tower_vocab = count(session, Vocab, Vocab.project_id == uuid.UUID(tower["id"]))
+    ops_before = count(session, Op)
+
+    p = wipe.run(engine, store, apply=False, project=str(iah))
+    assert p.notes[0] == f"project: IAH ({iah})"
+    assert p.notes[1].startswith("library kept: 1 types")
+    assert (p.gone["project"], p.kept["project"]) == (1, 1)
+    assert (p.gone["level"], p.gone["import_batch"], p.gone["draft_device"]) == (2, 1, 1)
+    assert p.gone["device"] == 0 and p.kept["device"] == 1  # the Tower's
+    assert p.gone["library_type"] == 0 and p.kept["library_type"] == 1
+    assert p.gone["suggestion"] == 0 and p.gone["app_user"] == 0
+    assert p.gone["op"] >= 1 and p.kept["op"] >= 1
+    assert (p.gone["blob"], p.kept["blob"]) == (1, 3)
+    session.expire_all()
+    assert count(session, Project) == 2 and count(session, Op) == ops_before  # the dry run
+
+    wipe.run(engine, store, apply=True, project=str(iah))
+    session.expire_all()
+    assert [pr.name for pr in session.scalars(select(Project))] == ["Tower"]
+    for model in (DraftDevice, DraftCable, ImportBatch):
+        assert count(session, model) == 0, model
+    assert count(session, Op, Op.project_id == iah) == 0
+    assert count(session, Vocab, Vocab.project_id == iah) == 0
+    assert count(session, Vocab, Vocab.project_id == uuid.UUID(tower["id"])) == tower_vocab
+    assert session.get(Vocab, vid).value == "Station"
+    assert count(session, Device) == 1 and count(session, Photo) == 1
+    assert count(session, LibraryType) == 1 and count(session, Suggestion) == 1
+    assert count(session, ReviewItem) == 1  # the library's conflict
+    assert sorted(b.sha256 for b in session.scalars(select(Blob))) == [
+        SHA_PHOTO,
+        SHA_PART,
+        SHA_KEPT,
+    ]
+    assert f"blobs/{SHA_IAH}" not in store.objects and f"blobs/{SHA_PHOTO}" in store.objects
+    heads = set(session.scalars(select(FieldHead.op_id)))
+    assert heads <= set(session.scalars(select(Op.op_id)))
+    r = client.post("/projects", json={"name": "IAH", "levels": [{"level": "01"}]}, headers=ANN)
+    assert r.status_code == 201, r.text
+
+
+def test_one_project_refuses_an_unknown_id(engine):
+    with pytest.raises(SystemExit, match="no project"):
+        wipe.run(engine, MemoryObjectStore(), apply=False, project=str(uuid7()))
