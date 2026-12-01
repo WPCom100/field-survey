@@ -12,11 +12,12 @@ Claude API is asked. Normative references: PLAN §7.3, §2.2 (`draft_device` / `
 | `app/claude.py` | The Claude API client: key from the server `.env` only (`ANTHROPIC_API_KEY`), model `CLAUDE_MODEL` (Opus 5.5), one structured-output call per crop (`messages.create` with `output_config.format`, effort high, the system prompt cached), tokens and USD per call (`claude_call` events) and per job (`totals()`), and the `Recorder` the tests replay. |
 | `app/jobs/riser_extract.py` | Pure functions: pages → bands → devices, bubbles, rack output labels (`analyse`); band crops, the column overview and the prompt for the model (`band_crop`, `column_overview`, `band_prompt`); the model's answer folded back (`apply_answer`); drafts, BOM edits, deletions, placeholders, cables, source conflicts and findings (`build`). No database, no network. |
 | `app/jobs/riser_grid.py` | The grid layout (T220): dashed rules → cells → labels (`grid_of`), the cells' levels by alias and by row (`name_levels`), the symbols of a cell from the text layer (`cell_devices`, `callouts`). Pure functions over the same types. |
+| `app/jobs/riser_grid_wires.py` | The grid's wires (T221): rings, outlines and the ink graph (`rings_of`, `find_outlines`, `Ink`), runs, lines with no bubble and Unison chains (`read_wires`), the references between cells and sheets and the landings (`link`), the cell prompt and its answer (`cells_to_ask`, `cell_prompt`, `apply_cell_answer`). |
 | `app/jobs/riser_endpoints.schema.json` | The committed structured-output schema (`additionalProperties: false` throughout): `level_code`, `devices[]`, `cables[]`, `unlabelled_lines[]` (T108), `notes`. |
 | `app/jobs/riser.py` | The job: `create_riser_batch` (PDF → object store, batch queued), `target_of` (levels, placeholders, the BOM's drafts, the project's devices, the BOM normalisation target), `resolve_with_claude`, `import_riser` (one transaction: ops through `Push`), `run_queued`, CLI. |
 | `app/api/imports.py` | `POST /imports` with `kind=riser` (multipart `project_id`, `file`); `GET /imports/{id}` for `job_state` and `stats`. |
 | `app/worker.py` | Polls queued riser batches with the other jobs. |
-| `tests/test_riser.py` | `fixtures/riser.pdf` end to end; `tests/golden/riser_claude.json` holds the recorded answers. `fixtures/IAH_riser.pdf` (the grid): cells and levels, counts by level and model, the relay panels by name and room, the early stop; a hand-drawn grid for the layout rules. |
+| `tests/test_riser.py` | `fixtures/riser.pdf` end to end; `tests/golden/riser_claude.json` holds the recorded answers. `fixtures/IAH_riser.pdf` (the grid): cells and levels, counts by level and model, the relay panels by name and room, the early stop, the wires (bubbles, traced runs, references, landings, lines, cable drafts) with the two recorded cell answers in `tests/golden/riser_grid_claude.json`; a hand-drawn grid for the layout and the wire rules. |
 
 ## Running one
 
@@ -215,9 +216,9 @@ no level: `level_id` null, `level_basis` `riser_location_tbd`, `source_ref.locat
 
 **What does not apply to a cell.** The EBDK / relay-panel pairing finding compares a whole level's
 symbols: a cell is one area of a level, so it is not raised on a grid (10 EBDK to 29 relay panels
-on IAH). No Claude call is made for a cell: the band prompt reads a column of levels, and the
-grid's own prompt is T221's — until then the wire bubbles and lines the band passes find on a
-cell are drafted with their endpoints open, as with no key.
+on IAH). Nor is the network finding beyond the cell: an NSPS or rack is flagged
+`network:no_N_run` when no network run starts in its own cell (none on IAH). The band prompt
+reads a column of levels and is never used on a cell: the grid has its own (below).
 
 **IAH counts** (`test_riser.py`, `IAH_TABLE`; 208 drafts: 128 symbols on sheet 1, 80 on sheet 2).
 `P-NSPS-D*` is the kit.
@@ -237,6 +238,114 @@ both kinds of NSPS (10 + 6), DIN28 4, DIN14 2, DIN8 7, gateways 13, `PS-DIN48` 4
 4, SNB16F 4, the rack and the four touchscreens, P-LS 16, P-DOC-SM2 7, PI1004 1 — **but three**,
 which are the drawing's own (`IAH_ORDER_DIFFERS`): `P-DOC-C-SR` 169 drawn / 165 ordered,
 `P-DOC-C-LR` 62 / 65, `PI1002` 112 / 110. T222 reconciles the two sources and flags these.
+
+## The grid's wires (T221, D321)
+
+`riser_grid_wires.read_wires` reads a grid sheet's wires over the whole sheet, after its devices,
+and `link` joins what needs both sheets. It is a pass of its own beside the band passes: the IAH
+sheets draw everything at about half the Tower's size and stand a wire bubble *between* two
+devices, 4.4 pt from each, so the band passes' fixed distances (a ring box of the letter ± 9 pt, a
+2 pt join, an 8 pt shortest line) swallowed every stub — they traced 2 of 115 bubbles. Here
+everything is measured from the drawing: tolerances are shares of the **unit**, the size of the
+symbols' text (2.9 pt on sheet 1, 3.0 on sheet 2).
+
+**Rings** (`rings_of`). A bubble is a lone code letter (`X`, `N`, `NG`, `F`, `P`, `U`; the IAH
+legend prints no `UV`) ringed by at least 30 curve fragments; its **ring is the box of those
+fragments** (44 on every IAH bubble, 11.7 × 4.9 pt), not a box grown from the letter, so two
+bubbles stacked 6 pt apart stay two and a stub that ends at the ring is ink.
+
+**Outlines** (`find_outlines` → `Device.outline`). A device is reached where a line ends on the
+outline drawn round its symbol: the largest rectangle that holds its label (a relay or Foundry
+panel is labelled inside its cabinet), else the one that starts right under it (an enclosure, the
+rack, the network box, an EBDK, a station's plate), else a frame with rounded corners there (the
+`M-TS8`: its four sides end 1.1 pt apart and the corner arcs are not in the vector layer). A
+sensor's circles are no outline: a Unison line runs through them to the next chip.
+
+**Ink** (`Ink`). Every straight piece of vector ink that is no ring, no cell border dash and no
+detail inside an outline, joined end to end within a quarter unit; a crossing is no joint; a
+stroke drawn twice is one piece (its copy would otherwise join its own open end).
+
+**Runs** (`_settle`). Each run bubble's line is followed (`Ink.follow`) through rings of the same
+code to the outlines it reaches, **across cell borders and rows**:
+
+- **two devices, no open end** → traced (`endpoint_source` `trace`, 0.9). It starts at the device
+  its bubble stands at (fewest joints away); a panic run at its EBDK (T206); a bubble midway
+  between two (the DMX bubbles between a Foundry panel and its gateway enclosure) reads From the
+  panel To what feeds it, as the Tower's rows do; two alike left to right.
+- **one device and one open end at a printed note** → From the device To the note (`label`, 0.9):
+  a reference to another cell's device — `TO CONCOURSE LVL AREA 63 SNB16F`, `TO MAIN EQUIIPMENT
+  RACK` (as printed) — found by `link` on either sheet, or a far-end label (`UP TO 48 DMX OUTPUTS
+  TO F59 FIXTURES` → the `F59 Fixtures` fixture-run placeholder; `TO NEAREST ETC NETWORK
+  CONNECTION` → an `external` placeholder).
+- **anything else** stays open for the model, with what the trace saw as its hint; the near
+  device stands when the trace reached exactly one.
+
+An open end within two units of a reached device's outline is a stray tick, not a third end. A
+run is **listed in the cell — so on the level — of the device it starts at** (`Bubble.band`);
+its far end is a device of that cell by id or of another by reference (`to_ref`), and `build`
+writes that device's level in `to_level_id`: **another area of the same level is the same
+level** — the far end is that device's draft, never a `Level nn` placeholder. A run that starts
+at a `LOCATION TBD` device has no level, and one that ends at one no far level (D317 (3)). **A
+run drawn with a bubble at each end is one run** (D206): the first in reading order keeps it; so
+is a run printed at both its ends on two sheets (the rack's `TO CONCOURSE LVL AREA 63 SNB16F`
+and that box's `TO MAIN EQUIIPMENT RACK`), the rack's side keeping it (`source_ref.twin`).
+
+**Lines with no bubble** (`lines_of`; D192, D221). Every piece of ink that leaves a device's
+outline and belongs to no run and no Unison chain, followed to its ends; its label is the note
+within three units of it, and a device's arrows at one note are one line. Notes are the text of
+the rows that is no cell label, no symbol's own label or callout, no bubble letter and not
+printed inside a symbol, its lines joined into blocks of like size (`blocks_of`) — so a 3 pt feed
+note never runs on into the 6 pt Unison reference printed beside it. The guess is the Tower's
+(`label_guess`): `TO LOAD` / `TO LOAD CKTS` → `120V` to Fixtures (D221), `TO 0-10V CONTROL` →
+`0-10V`, a `120V` or `120-277V` feed note → `120V`; the EBDK sense feed and the DEBC-6's
+`100-277VAC` feed have none. Stations and sensors have no line of their own.
+
+**Unison** (`chains_of`, `link`). The `U` chips are chain links, counted and never drafted (D301).
+Chips whose lines meet, or that stand at one station, sensor or screen, are one **chain**; it
+lands on the host its own line reaches (an NSPS or the rack, `HOST_ROLES`) or on the one the
+**reference** printed at its open end names: `TO P-NSPS-DIN <cell>` is the NSPS kit of that cell,
+`TO DIN 28 <cell>` / `TO DIN 14 <cell>` the NSPS in that cell's enclosure of that size. The cell
+is looked up on both sheets by level name and area (`PARKING L4 LVL - AREA 66` names the cell
+labelled `PARKING LVL - AREA 66`). One `Landing` per **(cell, host)**, written on the host's
+draft as on the Tower (`source_ref.unison`), with `cell` (the chain's cell), `traced: false` and
+`reference` (the printed text) when it lands by its reference. **Never guessed:** a reference
+whose cell holds no such device, or two, is `unison_reference_unresolved` in the sheet's `notes`;
+a chain with two hosts `unison_two_hosts`; a chain with no host and no reference
+`unison_no_landing`.
+
+**IAH** (`test_riser.py`: `IAH_BUBBLES`, `IAH_RUN_KINDS`, `IAH_BOX_RUNS`, `IAH_LINES`,
+`IAH_LANDINGS`, `IAH_REFERENCES`).
+
+| | Sheet 001 | Sheet 002 |
+|---|---|---|
+| Run bubbles | 69 — N 33, X 26, P 7, F 3 | 46 — N 29, X 11, NG 1, P 3, F 2 |
+| `U` chips | 65 | 37 |
+| Traced end to end | 64 (+ 1 the other end of a run) | 43 |
+| By the note at their end | 3 (two fibre references, the F59 outputs) | 2 (`TO MAIN EQUIIPMENT RACK`, both the other end of the rack's) |
+| Open, for the model | 1 (the P-TS18's `NET/AC PLUG-IN`) | 1 (`H1SA-RP1`: its line stops 47 pt short of the box) |
+| Lines with no bubble | 106 | 78 |
+| Unison chains / landings | 29 / 29 (22 by reference) | 15 / 15 (9 by reference) |
+
+**112 runs** from 115 bubbles (F 3, N 62, NG 1, P 10, X 36): one network run per relay panel
+(29), per DIN8 (7) and per NSPS supply (22: ten kits, two in each of the six DIN28 / DIN14
+enclosures), each to one of CONCOURSE's four `SNB16F` boxes (15, 16, 13 + 1 NG, 15 runs — no box
+over its 16 ports), plus the two `M-TS8`, the `P-TS7-E` (NG), the rack and the plug-in; one panic
+run per EBDK (10: eight to their relay panel, the two `LOCATION TBD` ones to their `DEBC-6`); one
+DMX run per Foundry symbol (33: 18 to a gateway enclosure, 15 on to the next Foundry panel) and
+three from the rack (the two `DEBC-6`, the F59 outputs); the rack's fibre to the three other
+boxes. By level, with where they go: 01 30 (16 to 02), 02 35, 03 23 (14 to 02), 04 14 (10 to
+02), 05 8 (4 to 02), no level 2. **184 lines**: per relay panel a load arrow and a feed (29
+each) and a 0-10V leader (27: the leaders of `H2SA-RP2` and `H2SB1-RP1` are drawn off their
+cabinets and touch nothing), per Foundry symbol a load arrow and a feed (33 each), the sense feed
+of each EBDK (10), the feed of each NSPS (16), network box (4), `DEBC-6` (2) and the rack. **44
+landings**, one per cell that draws a chain and none on two hosts: 13 by the chain's own line, 31
+by its reference (every reference of the file); PARKING L5's four chains land on PARKING L4's
+kits, TICKETING 53's on CHECKPOINT 43's DIN14 as printed; 15 of the 16 NSPS host at least one.
+
+**Known limits.** The text layer of sheet 1 prints `48` under the `46` the sheet shows in `UP TO
+46 DMX OUTPUTS TO F59 FIXTURES`: the label is kept as the text layer has it; the placeholder
+(`F59 Fixtures`) carries no count. A 0-10V leader drawn off its cabinet makes no line. A level
+with several hosts still reads as "two landings, no host" to R2e until T223.
 
 ## The Claude API pass (PLAN §7.3, D21, D189, D190 (4))
 
@@ -288,6 +397,26 @@ others" the reviewer rejects (kept, D192). Reading the model's lines
 device is its near end, and a trunk that touches no device on the band is dropped there (it is
 asked about on the band whose device it leaves). Effort `medium` would roughly halve it; the overview image is a fifth of the input.
 
+**Grid cells (T221).** A grid sheet is asked **per cell, and only for a cell that holds a run
+the geometry left open** (`riser_grid_wires.cells_to_ask`; `riser.resolve_cells`); a cell with
+nothing to settle makes no call, and the lines with no bubble are never asked about (the
+geometry reads each with its note). The call sends the cell's crop (≤ 2000 px), the whole grid
+at low resolution with the cell outlined in red, and the grid prompt (`GRID_SYSTEM_PROMPT`,
+`cell_prompt`; the band prompt and its recording are untouched): the sheet's cells row by row
+with their levels, the cell's devices, the devices of the other cells a run may end at with
+their place in the overview (`p1r3c2/d2` — every symbol but the stations and sensors), and
+the cell's bubbles, each `RESOLVED: from … to …` or `OPEN` with the trace's hint and the note
+at its end. The same schema comes back with one cable per open bubble: `from_device`,
+`to_device` — an id of this cell or of another as listed — or `to_label`. `apply_cell_answer`
+touches only the bubbles that were open (a settled bubble's answer and a bubble the model adds
+are ignored), keeps the near device the trace reached, and caps the confidence at 0.85; a note
+printed at the run's end stays its far end. **IAH: 2 calls for 51 cells** — `CONCOURSE LVL -
+AREA 44` (the `NET/AC PLUG-IN`'s network run: From the P-TS18 it belongs to) and `TICKETING
+LVL - AREA 63` (`H1SA-RP1` → the `SNB16F` its line stops short of) — 25,081 input and 645
+output tokens, **$0.11 per run** (`stats.claude`; `stats.claude_bands` lists each cell with
+`asked`). Before T220 the same file spent 12 calls and $1.00 on bands that were wires, and
+after T220 none (with every wire unresolved).
+
 ## What the job writes
 
 Everything as trusted ops by the uploading user (`Master edit`, reason `Riser extraction:
@@ -298,7 +427,7 @@ Everything as trusted ops by the uploading user (`Master edit`, reason `Riser ex
 | `placeholder` create | a far-end label names a seed placeholder the project lacks (`fixture_run` from `DMX TO …`, `spare`, `external`, `Level nn` as `level_not_in_scope`) |
 | `draft_device` create | a riser symbol with no BOM draft of its model family on its level — `level_basis = riser_band`, `extraction` `text` (0.9) or `model` (≤ 0.85), `source_ref = {kind: riser_symbol, file, page, sheet, band, bbox, label, qty, model, level_code}`, `name` for panels (the tag) and racks (`Equipment Rack 18U`), accessories with their own `source_ref`; `source_ref.bom` when it draws down a pooled BOM line |
 | `draft_device` set | the merge (D28): a BOM draft of the same model family on the level gets `source_ref.riser` (`shared_with` when several BOM lines share one symbol), `name` from the panel tag (D10), `conflicts` (`qty:bom≠riser`, `cards:bom≠riser`, `pairing:ebdk≠erp`, `network:no_N_run`), `confidence` raised only when the counts agree |
-| (on either) `source_ref.unison` | a host's Unison landings (T211): one entry per level whose chain lands on it, on the riser draft's create or the merged BOM draft's `source_ref` set — no op of its own |
+| (on either) `source_ref.unison` | a host's Unison landings (T211): one entry per level — on a grid per cell, with `cell`, and `traced: false` + `reference` when the chain lands by its printed reference (T221) — whose chain lands on it, on the riser draft's create or the merged BOM draft's `source_ref` set — no op of its own |
 | `draft_device` delete | a pooled BOM line whose riser placements add up (option cards summed per venue): reason `Placed by the riser: n drafts on levels …` |
 | `draft_cable` create | one per run (a run drawn with a bubble at each end once, D206): `code`, `qty 1`, `origin riser`, `from_label` / `to_label` / `to_level_id`, `candidates[]` (`{side: from|to, kind: draft_device|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`; a panic run with an EBDK at one end reads From the EBDK whichever end the trace or the model read first, T206),|to, kind: draft_device\|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`), `source_ref = {kind: riser_bubble, file, page, sheet, band, bbox, label, bubble, note, level_code, traced?, twin?: {bubble, band, bbox}}`, `extraction`, `confidence`, `conflicts` |
 | `draft_cable` create (line) | one per line with no bubble (D192) that is not a Unison landing's line (T211): `code` **null**, conflict `code:unknown`, `candidates` with the guess as `{side: code, value, confidence, source: label\|model, reason?: load}` (never the code) and, for a guessed `0-10V` / `120V`, the library's placeholder (`Fixtures` / `120v Power`, D194; `Fixtures` for a load-circuit line, D221) as the To; `source_ref = {kind: riser_line, …, bbox, line, label, note}` |

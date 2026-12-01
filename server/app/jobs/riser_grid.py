@@ -21,7 +21,7 @@ keeps no level (D317 (3)).
 
 Devices are read from the text layer alone, symbol by symbol (`cell_devices`): the labels here are
 3 pt text packed close, so rows and runs are grouped by the text's own size (`labels_of`), not by
-the band layout's fixed gaps. Wires are T221's.
+the band layout's fixed gaps. The grid's wires are `riser_grid_wires`' (T221).
 
 Pure functions, as `riser_extract`: no database, no network.
 """
@@ -212,6 +212,8 @@ class Grid:
     symbol_max: float
     notes: list[dict[str, Any]] = field(default_factory=list)
     devices: dict[str, list[rx.Device]] = field(default_factory=dict)  # by band key
+    syms: list[_Sym] = field(default_factory=list)  # every symbol with its labels (T221)
+    wires: Any = None  # the sheet's `riser_grid_wires.Wires` once its wires are read (T221)
 
     @property
     def columns(self) -> int:
@@ -816,6 +818,7 @@ def read_devices(grid: Grid, words: list[rx.Tok]) -> list[rx.Device]:
         syms.extend(found)
         loose.extend((band, lb) for lb in rest)
     callouts(syms, loose, grid.notes)
+    grid.syms = syms
     if grid.devices[grid.margin.key] and grid.margin not in grid.bands:
         grid.bands.append(grid.margin)
     return out

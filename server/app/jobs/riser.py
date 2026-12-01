@@ -39,7 +39,7 @@ from app import claude as claude_api
 from app.auth import system_user, upsert_user
 from app.blobs import object_key
 from app.ids import uuid7
-from app.jobs import bom, riser_extract, riser_grid, runner
+from app.jobs import bom, riser_extract, riser_grid, riser_grid_wires, runner
 from app.models import (
     Blob,
     Device,
@@ -279,12 +279,13 @@ def resolve_with_claude(
 ) -> list[dict[str, Any]]:
     """One structured call per band: the crop, the column overview, the known devices and
     bubbles → endpoints (and, on a sheet with no text layer, the devices and bubbles too).
-    A failed band is recorded and skipped; its cables stay unresolved."""
+    A grid sheet is asked per cell, and only for the cells with an endpoint the geometry
+    could not settle (`resolve_cells`, T221). A failed band is recorded and skipped; its
+    cables stay unresolved."""
     report: list[dict[str, Any]] = []
     for sheet in riser.sheets:
         if sheet.grid is not None:
-            # a grid's cells are asked with their own prompt (T221); the band prompt reads a
-            # column of levels, so no call is spent on a cell with it
+            report.extend(resolve_cells(pdf_bytes, sheet, client, levels_known))
             continue
         for band in sheet.bands:
             label = f"sheet {sheet.drawing} band {band.key} level {band.level_code or '?'}"
@@ -313,6 +314,49 @@ def resolve_with_claude(
                     **answer.out(),
                 }
             )
+    return report
+
+
+def resolve_cells(
+    pdf_bytes: bytes,
+    sheet: riser_extract.Sheet,
+    client: claude_api.Claude,
+    levels_known: list[str],
+) -> list[dict[str, Any]]:
+    """A grid sheet's calls (T221): one per cell that holds a run the geometry left open — the
+    cell's crop, the whole sheet with the cell outlined, the grid prompt. A cell with nothing
+    to settle makes no call; a failed cell is recorded and its runs stay unresolved."""
+    report: list[dict[str, Any]] = []
+    for band in riser_grid_wires.cells_to_ask(sheet):
+        label = f"sheet {sheet.drawing} cell {band.key} {band.label or 'margin'}"
+        crop = riser_extract.band_crop(pdf_bytes, sheet, band)
+        png, overview = riser_grid_wires.sheet_overview(pdf_bytes, sheet, band)
+        prompt = riser_grid_wires.cell_prompt(sheet, band, crop, overview, levels_known)
+        asked = len(riser_grid_wires.open_bubbles(sheet, band))
+        try:
+            answer = client.extract(
+                system=riser_grid_wires.GRID_SYSTEM_PROMPT,
+                prompt=prompt,
+                schema=riser_extract.SCHEMA,
+                images=[crop.png, png],
+                label=label,
+            )
+        except claude_api.ClaudeError as e:
+            report.append({"band": band.key, "level": band.level_code, "error": str(e)})
+            _event("riser_band_failed", band=band.key, error=str(e))
+            continue
+        riser_grid_wires.apply_cell_answer(sheet, band, answer.data)
+        report.append(
+            {
+                "band": band.key,
+                "cell": band.label,
+                "level": band.level_code,
+                "asked": asked,
+                "cables": len(answer.data.get("cables") or []),
+                "devices": 0,
+                **answer.out(),
+            }
+        )
     return report
 
 

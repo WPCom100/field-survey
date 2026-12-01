@@ -1,0 +1,64 @@
+{
+ "4a52df948262d5715a46118253ed11741887ceffb60e70ce4c20b09da75decb8": {
+  "data": {
+   "cables": [
+    {
+     "bbox": [
+      672,
+      416,
+      31,
+      13
+     ],
+     "bubble_id": "b39",
+     "code": "N",
+     "confidence": 0.85,
+     "from_device": "d1",
+     "from_label": null,
+     "note": "Line from the H1SA-RP1 N bubble runs left to x~660, then straight up out of the top of the cell into CONCOURSE LVL - AREA 63. On the full sheet it joins the bundle of parallel lines that ends at the SNB16F 16-PORT SIMPLE NET BOX, the same as the RP2-RP4 runs (b40-b42).",
+     "to_device": "p2r3c0/d4",
+     "to_label": null,
+     "to_level_code": "02"
+    }
+   ],
+   "devices": [],
+   "level_code": null,
+   "notes": "Only b39 was open. It follows the same pattern as the resolved b40-b42 relay-panel network runs, which go up to the CONCOURSE LVL - AREA 63 SNB16F.",
+   "unlabelled_lines": []
+  },
+  "input_tokens": 12526,
+  "label": "sheet 002 cell p2r4c2 TICKETING LVL - AREA 63",
+  "model": "claude-opus-5-5",
+  "output_tokens": 318
+ },
+ "7afb45bff82fc211017fb0177da48c0707cd2e5c412b23ff0f2eec30edb80e9d": {
+  "data": {
+   "cables": [
+    {
+     "bbox": [
+      732,
+      446,
+      23,
+      10
+     ],
+     "bubble_id": "b52",
+     "code": "N",
+     "confidence": 0.85,
+     "from_device": "d15",
+     "from_label": null,
+     "note": "The N bubble leaves the NET/AC PLUG-IN box drawn beside the PARADIGM P-TS18-V2 touchscreen. That box is part of the touchscreen (d15), so d15 is taken as the start. The line ends at the printed note 'TO NEAREST ETC NETWORK CONNECTION' and does not reach any device.",
+     "to_device": null,
+     "to_label": "TO NEAREST ETC NETWORK CONNECTION",
+     "to_level_code": null
+    }
+   ],
+   "devices": [],
+   "level_code": null,
+   "notes": "Only b52 was open. Its run starts at the touchscreen's network plug-in box and ends at a note rather than a device. Its destination is undetermined: the nearest ETC network connection should be confirmed in the field.",
+   "unlabelled_lines": []
+  },
+  "input_tokens": 12555,
+  "label": "sheet 001 cell p1r3c0 CONCOURSE LVL - AREA 44",
+  "model": "claude-opus-5-5",
+  "output_tokens": 327
+ }
+}

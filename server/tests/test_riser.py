@@ -5,6 +5,7 @@ Claude API (recorded answers in `tests/golden/riser_claude.json`), and the `/imp
 
 from __future__ import annotations
 
+import copy
 import json
 import uuid
 from collections import Counter
@@ -24,6 +25,7 @@ from app.jobs import bom, riser, runner
 from app.jobs import bom_extract as bx
 from app.jobs import riser_extract as rx
 from app.jobs import riser_grid as rg
+from app.jobs import riser_grid_wires as gw
 from app.models import (
     Blob,
     DraftCable,
@@ -1990,6 +1992,632 @@ def test_iah_drafts(iah):
     }
 
 
+# ------------------------------------------- the grid's wires (T221, D321)
+
+IAH_GOLDEN = SERVER_DIR / "tests" / "golden" / "riser_grid_claude.json"
+
+IAH_BUBBLES = {
+    # sheet → the run bubbles by code, the `U` chips; the legend prints no `UV`
+    "001": ({"N": 33, "X": 26, "P": 7, "F": 3}, 65),
+    "002": ({"N": 29, "X": 11, "NG": 1, "P": 3, "F": 2}, 37),
+}
+IAH_RUNS = {"F": 3, "N": 62, "NG": 1, "P": 10, "X": 36}
+"""115 bubbles, 112 runs: three are a run's other end (one DMX run between two Foundry panels
+drawn with a bubble at each, and the two fibre runs printed at both ends on two sheets)."""
+
+IAH_RUN_KINDS = {
+    # code, From role, To role, To model, how the far end is known → runs. One network run per
+    # relay panel (29), per DIN8 (7) and per NSPS supply (10 kits, two each in the six DIN28 /
+    # DIN14 enclosures); one panic run per EBDK (10); one DMX run per Foundry symbol (33).
+    ("F", "equipment_rack", "other", "SNB16F", "label"): 2,
+    ("F", "equipment_rack", "other", "SNB16F", "trace"): 1,
+    ("N", "equipment_rack", "other", "SNB16F", "trace"): 1,
+    ("N", "nsps", "other", "SNB16F", "trace"): 22,
+    ("N", "other", "other", "SNB16F", "trace"): 7,
+    ("N", "relay_panel", "other", "SNB16F", "trace"): 28,
+    ("N", "relay_panel", None, None, None): 1,  # H1SA-RP1: its line stops short of the box
+    ("N", "touchscreen", "equipment_rack", "35U RACK", "trace"): 1,
+    ("N", "touchscreen", "other", "SNB16F", "trace"): 1,
+    ("N", None, None, None, None): 1,  # the P-TS18's NET/AC PLUG-IN
+    ("NG", "touchscreen", "other", "SNB16F", "trace"): 1,
+    ("P", "ebdk", "other", "DEBC-6", "trace"): 2,
+    ("P", "ebdk", "relay_panel", "ERP24-FT-241P", "trace"): 2,
+    ("P", "ebdk", "relay_panel", "ERP48-FT-481P", "trace"): 6,
+    ("X", "equipment_rack", "other", "DEBC-6", "trace"): 2,
+    ("X", "equipment_rack", None, None, "label"): 1,
+    ("X", "foundry_panel", "foundry_panel", "UFMP4", "trace"): 9,
+    ("X", "foundry_panel", "foundry_panel", "UFMP8", "trace"): 6,
+    ("X", "foundry_panel", "nsps", "P-NSPS-D", "trace"): 7,
+    ("X", "foundry_panel", "other", "DIN8", "trace"): 11,
+}
+
+IAH_BOX_RUNS = {
+    # each 16-port network box: the runs that land on it, by code (H1SA-RP1's would be the
+    # fourteenth N on CONCOURSE 63)
+    "CONCOURSE 44": {"N": 15},
+    "CONCOURSE 46": {"F": 1, "N": 16},
+    "CONCOURSE 63": {"F": 1, "N": 13, "NG": 1},
+    "CONCOURSE 66": {"F": 1, "N": 15},
+}
+
+IAH_LINES = {
+    # role (model) of the device, the guess, its reason → lines with no bubble
+    ("ebdk", None, None): 10,  # the sense feed: no code in its text
+    ("equipment_rack", "120V", None): 1,
+    ("foundry_panel", "120V", "load"): 33,
+    ("foundry_panel", "120V", None): 33,
+    ("nsps", "120V", None): 16,
+    ("other:DEBC-6", None, None): 2,  # `100-277VAC`: no guess
+    ("other:SNB16F", "120V", None): 4,
+    ("relay_panel", "0-10V", None): 27,  # two leaders are drawn off their cabinets
+    ("relay_panel", "120V", "load"): 29,
+    ("relay_panel", "120V", None): 29,
+}
+
+IAH_LANDINGS = {
+    # the chain's cell → (its host, the host's cell, `U` chips, traced — else by its reference)
+    "PARKING L5 46": ("P-NSPS-DIN", "PARKING L4 44", 2, False),
+    "PARKING L5 54": ("P-NSPS-DIN", "PARKING L4 46", 2, False),
+    "PARKING L5 56": ("P-NSPS-DIN", "PARKING L4 46", 1, False),
+    "PARKING L4 44": ("P-NSPS-DIN", "PARKING L4 44", 1, True),
+    "PARKING L4 45": ("P-NSPS-DIN", "PARKING L4 44", 2, False),
+    "PARKING L4 46": ("P-NSPS-DIN", "PARKING L4 46", 2, True),
+    "PARKING L4 53": ("P-NSPS-DIN", "PARKING L4 46", 1, False),
+    "PARKING L4 54": ("P-NSPS-DIN", "PARKING L4 46", 1, False),
+    "PARKING L4 55": ("P-NSPS-DIN", "PARKING L4 46", 2, False),
+    "PARKING L4 56": ("P-NSPS-DIN", "PARKING L4 46", 2, False),
+    "CHECKPOINT 44": ("DIN14", "CHECKPOINT 43", 4, False),
+    "CHECKPOINT 45": ("P-NSPS-DIN", "CHECKPOINT 45", 3, True),
+    "CHECKPOINT 46": ("P-NSPS-DIN", "CHECKPOINT 45", 3, False),
+    "CHECKPOINT 54": ("P-NSPS-DIN", "CHECKPOINT 45", 4, False),
+    "CHECKPOINT 55": ("P-NSPS-DIN", "CHECKPOINT 45", 1, False),
+    "CONCOURSE 44": ("P-NSPS-DIN", "CONCOURSE 44", 3, True),
+    "CONCOURSE 45": ("P-NSPS-DIN", "CONCOURSE 45", 3, True),
+    "CONCOURSE 46": ("P-NSPS-DIN", "CONCOURSE 45", 1, False),
+    "CONCOURSE 54": ("P-NSPS-DIN", "CONCOURSE 44", 2, False),
+    "CONCOURSE 55": ("P-NSPS-DIN", "CONCOURSE 66", 3, False),  # on the other sheet
+    "CONCOURSE 56": ("P-NSPS-DIN", "CONCOURSE 66", 1, False),
+    "TICKETING 43": ("DIN28", "TICKETING 44", 1, False),
+    "TICKETING 44": ("DIN28", "TICKETING 44", 4, True),
+    "TICKETING 45": ("DIN28", "TICKETING 46", 5, False),
+    "TICKETING 46": ("DIN28", "TICKETING 46", 3, True),
+    "TICKETING 53": ("DIN14", "CHECKPOINT 43", 1, False),  # two floors up, as printed
+    "TICKETING 54": ("DIN28", "TICKETING 44", 1, False),
+    "TICKETING 55": ("DIN28", "TICKETING 46", 4, False),
+    "TICKETING 56": ("DIN28", "TICKETING 46", 2, False),
+    "PARKING L5 66": ("P-NSPS-DIN", "PARKING 66", 2, False),  # `PARKING L4 LVL - AREA 66`
+    "PARKING L4 64": ("P-NSPS-DIN", "PARKING L4 64", 1, True),
+    "PARKING L4 65": ("P-NSPS-DIN", "PARKING L4 64", 2, False),
+    "PARKING 66": ("P-NSPS-DIN", "PARKING 66", 2, True),
+    "CHECKPOINT 64": ("P-NSPS-DIN", "CHECKPOINT 65", 4, False),
+    "CHECKPOINT 65": ("P-NSPS-DIN", "CHECKPOINT 65", 3, True),
+    "CHECKPOINT 66": ("P-NSPS-DIN", "CHECKPOINT 65", 2, False),
+    "CONCOURSE 64": ("P-NSPS-DIN", "CONCOURSE 65", 3, False),
+    "CONCOURSE 65": ("P-NSPS-DIN", "CONCOURSE 65", 3, True),
+    "CONCOURSE 66": ("P-NSPS-DIN", "CONCOURSE 66", 2, True),
+    "TICKETING 57": ("DIN28", "TICKETING 63", 1, False),
+    "TICKETING 58": ("DIN28", "TICKETING 63", 1, False),
+    "TICKETING 64": ("DIN28", "TICKETING 63", 3, False),
+    "TICKETING 65": ("DIN28", "TICKETING 66", 5, False),
+    "TICKETING 66": ("DIN28", "TICKETING 66", 3, True),
+}
+"""44 landings, one per cell that draws a chain: 13 by the chain's own line, 31 by the reference
+printed at its end (22 on sheet 1, 9 on sheet 2 — every one of the file). No cell lands on two
+hosts."""
+
+IAH_REFERENCES = {
+    "TO P-NSPS-DIN PARKING L4 LVL - AREA 46": 6,
+    "TO P-NSPS-DIN PARKING L4 LVL - AREA 44": 2,
+    "TO P-NSPS-DIN PARKING L4 LVL - AREA 64": 1,
+    "TO P-NSPS-DIN PARKING L4 LVL - AREA 66": 1,
+    "TO DIN 14 CHECKPOINT LVL - AREA 43": 2,
+    "TO P-NSPS-DIN CHECKPOINT LVL - AREA 45": 3,
+    "TO P-NSPS-DIN CHECKPOINT LVL - AREA 65": 2,
+    "TO P-NSPS-DIN CONCOURSE LVL - AREA 44": 1,
+    "TO P-NSPS-DIN CONCOURSE LVL - AREA 45": 1,
+    "TO P-NSPS-DIN CONCOURSE LVL - AREA 65": 1,
+    "TO P-NSPS-DIN CONCOURSE LVL - AREA 66": 2,
+    "TO DIN 28 TICKETING LVL - AREA 44": 2,
+    "TO DIN 28 TICKETING LVL - AREA 46": 3,
+    "TO DIN 28 TICKETING LVL - AREA 63": 3,
+    "TO DIN 28 TICKETING LVL - AREA 66": 1,
+}
+"""The 6.2–6.5 pt Unison references of both sheets, counted on the text layer by hand."""
+
+
+def _area(band: rx.Band) -> str:
+    return band.label.replace(" LVL - AREA ", " ") if band.label else "margin"
+
+
+def _run_ends(s: rx.Sheet, b: rx.Bubble) -> tuple[rx.Device | None, rx.Device | None]:
+    devs = {d.id: d for d in s.band_devices(b.band)}
+    return devs.get(b.from_device or ""), devs.get(b.to_device or "") or b.to_ref
+
+
+def _iah_run(r: rx.Riser, code: str, frm: str, cell: str) -> tuple[rx.Sheet, rx.Bubble]:
+    """The live run of `code` that starts at the device named `frm` in the cell `cell`."""
+    for s in r.sheets:
+        for b in s.bubbles:
+            f = _run_ends(s, b)[0]
+            if (
+                b.code == code
+                and not b.merged_into
+                and f is not None
+                and (f.name or f.label) == frm
+                and _area(f.band) == cell
+            ):
+                return s, b
+    raise AssertionError(f"no {code} run from {frm} in {cell}")
+
+
+def test_iah_bubbles_and_traced_runs(iah):
+    """The wire bubbles of both sheets and their runs, by geometry alone: every bubble's ring
+    is the box of its own outline, its line followed across cell borders to the outlines it
+    reaches. 107 runs traced end to end, 3 by the note printed at their open end, 2 left open
+    for the model; a run with a bubble at each end, or printed at both ends on two sheets, once."""
+    rg.name_levels(iah, iah_norm())
+    for s in iah.sheets:
+        codes, chips = IAH_BUBBLES[s.drawing]
+        assert dict(Counter(b.code for b in s.bubbles)) == codes
+        assert s.unison_links == chips
+        assert {b.fragments for b in s.bubbles} == {44}  # every ring whole, none shared
+        assert len({b.id for b in s.bubbles}) == len(s.bubbles)
+    live = [(s, b) for s in iah.sheets for b in s.bubbles if not b.merged_into]
+    assert dict(sorted(Counter(b.code for _, b in live).items())) == IAH_RUNS
+    kinds: Counter = Counter()
+    boxes: dict[str, Counter] = {}
+    for s, b in live:
+        f, t = _run_ends(s, b)
+        assert f is None or f is not t  # no cable between a device and itself
+        assert f is None or f.band is b.band  # a run is listed in the cell it starts in
+        kinds[
+            (b.code, f.role if f else None, t.role if t else None, t.model if t else None)
+            + (b.endpoint_source,)
+        ] += 1
+        for d in (f, t):
+            if d is not None and d.model == "SNB16F":
+                boxes.setdefault(_area(d.band), Counter())[b.code] += 1
+    assert dict(kinds) == IAH_RUN_KINDS
+    assert {k: dict(sorted(v.items())) for k, v in boxes.items()} == IAH_BOX_RUNS
+    s1, s2 = iah.sheets
+    stats = iah.stats()["sheets"]
+    # `traced` counts the bubble at a traced run's other end too
+    assert [(x["bubbles"], x["traced"], x["twins"], x["unison_links"]) for x in stats] == [
+        (69, 65, 1, 65),
+        (46, 43, 2, 37),
+    ]
+    assert all(b.confidence == rx.TRACE_CONFIDENCE for _, b in live if b.endpoint_source == "trace")
+
+    # across cells and levels: PARKING L5's gateway to the network box two floors down
+    s, b = _iah_run(iah, "N", "HN5A-RP1", "PARKING L5 56")
+    to = _run_ends(s, b)[1]
+    assert (to.model, _area(to.band), to.band.level_code, b.to_device) == (
+        "SNB16F",
+        "CONCOURSE 46",
+        "02",
+        None,
+    )
+    # another area of the same level is the same level: CHECKPOINT 44's Foundry to 43's DIN14
+    s, b = _iah_run(iah, "X", "FOUNDRY UFMP8", "CHECKPOINT 44")
+    to = _run_ends(s, b)[1]
+    assert (to.label, _area(to.band), to.band.level_code) == (
+        "DIN14-H WALL-MOUNTED",
+        "CHECKPOINT 43",
+        "03",
+    )
+    # panic starts at the EBDK (T206), whichever side of the bubble it stands
+    s, b = _iah_run(iah, "P", "EBDK", "PARKING L5 56")
+    assert _run_ends(s, b)[1].name in ("HN5A-RP1", "HN5B-RP1")
+    # the rack's DMX to the two `LOCATION TBD` DEBC-6 left of the grid, and their EBDKs' panic
+    racks = [b for b in s1.bubbles if b.code == "X" and b.to_ref and b.to_ref.model == "DEBC-6"]
+    assert len(racks) == 2 and {b.to_ref.band.kind for b in racks} == {"margin"}
+    assert {(b.to_ref.qty, b.to_ref.location) for b in racks} == {
+        (5, "LOCATION TBD"),
+        (6, "LOCATION TBD"),
+    }
+    # the M-TS8's frame has rounded corners: reached all the same
+    screens = [
+        (f.band.label, t.model)
+        for s, b in live
+        for f, t in [_run_ends(s, b)]
+        if f is not None and f.model == "M-TS8"
+    ]
+    assert sorted(screens) == [
+        ("CONCOURSE LVL - AREA 44", "35U RACK"),
+        ("TICKETING LVL - AREA 55", "SNB16F"),
+    ]
+
+    # a bubble at each end of one line is one run: the first in reading order keeps it
+    twin = next(b for b in s1.bubbles if b.merged_into)
+    keep = next(b for b in s1.bubbles if b.id == twin.merged_into)
+    assert (twin.code, keep.twin, _area(twin.band), _area(keep.band)) == (
+        "X",
+        twin,
+        "TICKETING 56",
+        "TICKETING 55",
+    )
+    # the fibre between the rack and the network boxes of the other sheet, printed at both ends
+    fibre = sorted((b for b in s1.bubbles if b.code == "F"), key=lambda b: b.bbox[1])
+    assert [(b.endpoint_source, b.output_label) for b in fibre] == [
+        ("label", "TO CONCOURSE LVL AREA 63 SNB16F"),
+        ("label", "TO CONCOURSE LVL AREA 66 SNB16F"),
+        ("trace", None),
+    ]
+    assert [(_area(b.to_ref.band), b.to_ref.band.page) for b in fibre] == [
+        ("CONCOURSE 63", 2),
+        ("CONCOURSE 66", 2),
+        ("CONCOURSE 46", 1),
+    ]
+    far = [b for b in s2.bubbles if b.code == "F"]
+    assert {b.output_label for b in far} == {"TO MAIN EQUIIPMENT RACK"}
+    assert sorted(b.merged_into for b in far) == sorted(b.id for b in fibre[:2])
+    assert sorted(b.twin.id for b in fibre[:2]) == sorted(b.id for b in far)
+    assert fibre[2].twin is None
+    assert all(b.to_ref.role == "equipment_rack" and b.to_ref.band.page == 1 for b in far)
+    assert all(b.confidence == rx.LABEL_CONFIDENCE for b in fibre[:2])
+    # the rack's fixture outputs end at their note (the text layer prints 48 under the 46 drawn)
+    out = next(b for b in s1.bubbles if b.code == "X" and b.output_label)
+    assert out.output_label == "UP TO 48 DMX OUTPUTS TO F59 FIXTURES"
+    assert (out.endpoint_source, out.to_device, out.to_ref) == ("label", None, None)
+
+    # what the geometry leaves open, with what it saw: one run per sheet
+    assert [[b.band.key for b in s.bubbles if b.endpoint_source is None] for s in iah.sheets] == [
+        ["p1r3c0"],
+        ["p2r4c2"],
+    ]
+    plug = next(b for b in s1.bubbles if b.endpoint_source is None)
+    assert (plug.code, plug.from_device, plug.output_label) == (
+        "N",
+        None,
+        "TO NEAREST ETC NETWORK CONNECTION",
+    )
+    assert plug.trace_hint == (
+        "stops 39 pt from PARADIGM P-TS18-V2; ends at the note 'TO NEAREST ETC NETWORK CONNECTION'"
+    )
+    short = next(b for b in s2.bubbles if b.endpoint_source is None)
+    assert (short.code, short.from_label, short.to_device, short.to_ref) == (
+        "N",
+        "H1SA-RP1",
+        None,
+        None,
+    )
+    assert short.trace_hint == (
+        "reaches d1; stops 47 pt from SNB16F 16-PORT SIMPLE NET BOX in CONCOURSE LVL - AREA 63"
+    )
+    assert not s1.grid.notes and not s2.grid.notes  # no reference without its device
+
+
+def test_iah_unison_references_and_landings(iah):
+    """Where each cell's Unison chain lands: on the NSPS its own line reaches, else on the one
+    the reference printed at its end names — in another cell, on another level (`PARKING L5` →
+    `PARKING L4`), on the other sheet. One landing per cell, on the host's draft; never a cable."""
+    t = iah_target()
+    res = rx.build(iah, t)
+    got = {}
+    for s in iah.sheets:
+        for ld in s.landings:
+            enclosure = str(ld.host.ref["enclosure"])
+            host = "P-NSPS-DIN" if enclosure == "W/ENCLOSURE" else enclosure.split("-")[0]
+            assert _area(ld.band) not in got  # no cell lands on two hosts
+            got[_area(ld.band)] = (host, _area(ld.host.band), ld.chips, ld.reference is None)
+            assert ld.host.role == "nsps"
+    assert got == IAH_LANDINGS
+    assert [len(s.landings) for s in iah.sheets] == [29, 15]
+    refs = Counter(ld.reference for s in iah.sheets for ld in s.landings if ld.reference)
+    assert dict(refs) == IAH_REFERENCES and sum(refs.values()) == 31
+    # every chain has its landing: each cell that draws a station or sensor is in the table
+    chained = {
+        _area(b)
+        for s in iah.sheets
+        for b in s.bands
+        if any(d.role in ("station", "sensor") for d in s.band_devices(b))
+    }
+    assert chained == set(IAH_LANDINGS)
+    assert sum(len(s.grid.wires.chains) for s in iah.sheets) == 44
+    assert sum(len(c.chips) for s in iah.sheets for c in s.grid.wires.chains) == 65 + 37
+    by_level = Counter(
+        (ld.band.level_code, ld.host.band.level_code) for s in iah.sheets for ld in s.landings
+    )
+    assert dict(by_level) == {
+        ("01", "01"): 12,
+        ("01", "03"): 1,
+        ("02", "02"): 9,
+        ("03", "03"): 8,
+        ("04", "04"): 10,
+        ("05", "04"): 4,  # PARKING L5 has no NSPS of its own
+    }
+
+    # on the hosts' drafts: 15 of the 16 NSPS host a chain (CHECKPOINT 63's DIN14 hosts none)
+    hosts = [d for d in res.drafts if d.source_ref.get("unison")]
+    assert len(hosts) == 15 and {d.role for d in hosts} == {"nsps"}
+    assert sum(len(d.source_ref["unison"]) for d in hosts) == 44 == len(res.landings)
+    host = next(
+        d
+        for d in hosts
+        if d.source_ref["cell"] == "PARKING L4 LVL - AREA 44" and d.model == "P-NSPS-D"
+    )
+    entries = host.source_ref["unison"]
+    assert [(u["level_code"], u["cell"], u["chips"], u["traced"]) for u in entries] == [
+        ("05", "PARKING L5 LVL - AREA 46", 2, False),
+        ("04", "PARKING L4 LVL - AREA 44", 1, True),
+        ("04", "PARKING L4 LVL - AREA 45", 2, False),
+    ]
+    assert entries[0] == {
+        "kind": "riser_unison",
+        "file": "IAH_riser.pdf",
+        "page": 1,
+        "sheet": "001",
+        "band": "p1r0c2",
+        "bbox": [1433.0, 512.6, 11.7, 4.9],
+        "cell": "PARKING L5 LVL - AREA 46",
+        "chip": entries[0]["chip"],
+        "level_code": "05",
+        "level_id": str(t.levels["05"]),
+        "chips": 2,
+        "traced": False,
+        "reference": "TO P-NSPS-DIN PARKING L4 LVL - AREA 44",
+    }
+    assert "reference" not in entries[1]
+    # a chain on the other sheet lands here too: CONCOURSE 55 and 56 on 66's kit
+    far = next(
+        d
+        for d in hosts
+        if d.source_ref["cell"] == "CONCOURSE LVL - AREA 66" and d.source_ref["page"] == 2
+    )
+    assert [(u["cell"], u["page"]) for u in far.source_ref["unison"]] == [
+        ("CONCOURSE LVL - AREA 55", 1),
+        ("CONCOURSE LVL - AREA 56", 1),
+        ("CONCOURSE LVL - AREA 66", 2),
+    ]
+    assert not any(c.code == "U" for c in res.cables)  # D301: recorded, never drafted
+    assert {x["level"] for x in res.stats()["unison_landings"]} == {"01", "02", "03", "04", "05"}
+
+
+def test_iah_lines_with_no_bubble(iah):
+    """The lines drawn with no bubble (D192, D221): the load arrows, the 0-10V leaders, the feed
+    arrows and the EBDK sense feeds, each from its device with the note printed beside it."""
+    got: Counter = Counter()
+    for s in iah.sheets:
+        for ln in s.lines:
+            d = next(d for d in s.band_devices(ln.band) if d.id == ln.from_device)
+            kind = d.role + (f":{d.model}" if d.role == "other" else "")
+            got[(kind, ln.guess, ln.guess_reason)] += 1
+            assert ln.label and ln.to_device is None and ln.endpoint_source == "geometry"
+    assert dict(got) == IAH_LINES
+    assert [len(s.lines) for s in iah.sheets] == [106, 78] and sum(IAH_LINES.values()) == 184
+    labels = {ln.label for s in iah.sheets for ln in s.lines}
+    assert "TO LOAD CKTS" in labels and "TO LOAD" in labels
+    assert "(2) #16 AWG STRANDED WIRES PER CHANNEL TO 0-10V CONTROL (NOT BY ETC)" in labels
+    assert (
+        "4-WIRE 20A MAX. SENSE FEED TO ENGINEER SPECIFIED NORMAL POWER SOURCE (NOT BY ETC)"
+        in labels
+    )
+    # a note never runs on into the Unison reference printed beside it
+    assert not any("TO P-NSPS-DIN" in lb or "TO DIN" in lb for lb in labels)
+    # the two relay panels whose 0-10V leader is drawn off the cabinet: no line for it
+    bare = []
+    for s in iah.sheets:
+        for d in s.devices:
+            mine = [ln for ln in s.lines if ln.band is d.band and ln.from_device == d.id]
+            if d.role == "relay_panel":
+                assert sorted(str(ln.guess_reason) for ln in mine if ln.guess == "120V") == [
+                    "None",
+                    "load",
+                ]
+                if not any(ln.guess == "0-10V" for ln in mine):
+                    bare.append(d.name)
+    assert bare == ["H2SA-RP2", "H2SB1-RP1"]
+
+
+def test_iah_cable_drafts(iah):
+    """`build` on the grid's wires: one `draft_cable` per run on its From device's level, its far
+    end's level in `to_level_id` — another area of the same level is that level, no placeholder —
+    and one per line with no bubble, its code unknown."""
+    t = iah_target()
+    res = rx.build(iah, t)
+    code_of = {v: k for k, v in t.levels.items()}
+    runs = [c for c in res.cables if c.code]
+    lines = [c for c in res.cables if c.code is None]
+    stats = res.stats()
+    assert stats["cables_by_code"] == IAH_RUNS and len(runs) == 112
+    assert (stats["cable_drafts"], stats["cables_unknown_code"]) == (296, 184)
+    assert stats["code_guesses"] == {"0-10V": 27, "120V": 145, "none": 12}
+    assert (stats["endpoints_traced"], stats["twins_folded"], stats["endpoints_unresolved"]) == (
+        107,
+        3,
+        2,
+    )
+    assert dict(sorted(Counter((c.level_code, c.code) for c in runs).items(), key=str)) == {
+        ("01", "N"): 17, ("01", "P"): 2, ("01", "X"): 11,
+        ("02", "F"): 3, ("02", "N"): 18, ("02", "P"): 2, ("02", "X"): 12,
+        ("03", "N"): 13, ("03", "NG"): 1, ("03", "P"): 2, ("03", "X"): 7,
+        ("04", "N"): 10, ("04", "X"): 4,
+        ("05", "N"): 4, ("05", "P"): 2, ("05", "X"): 2,
+        (None, "P"): 2,
+    }  # fmt: skip
+    # where the runs go: every level's network to CONCOURSE's boxes
+    assert dict(Counter((c.level_code, code_of.get(c.to_level_id)) for c in runs)) == {
+        ("01", "01"): 13, ("01", "02"): 16, ("01", None): 1,
+        ("02", "02"): 31, ("02", None): 4,
+        ("03", "02"): 14, ("03", "03"): 9,
+        ("04", "02"): 10, ("04", "04"): 4,
+        ("05", "02"): 4, ("05", "05"): 4,
+        (None, None): 2,
+    }  # fmt: skip
+    drafts = {str(d.id): d for d in res.drafts}
+    settled = [c for c in runs if not c.conflicts]
+    assert len(settled) == 110 and all(c.confidence == 0.9 for c in settled)
+    for c in settled:
+        ends = {x["side"]: x for x in c.candidates}
+        assert set(ends) == {"from", "to"} and ends["from"]["kind"] == "draft_device"
+        assert ends["from"]["id"] != ends["to"]["id"]  # no cable between a device and itself
+        assert drafts[ends["from"]["id"]].level_id == c.level_id
+        if ends["to"]["kind"] == "draft_device":
+            assert drafts[ends["to"]["id"]].level_id == c.to_level_id
+        assert c.extraction == "text" and c.source_ref["kind"] == "riser_bubble"
+    # another area of the same level: a device draft, never a `Level nn` placeholder
+    assert [(p.label, p.kind) for p in res.placeholders] == [
+        ("Fixtures", "fixtures"),
+        ("120v Power", "power"),
+        ("F59 Fixtures", "fixture_run"),
+        ("Nearest ETC network connection", "external"),
+    ]
+    same = next(
+        c
+        for c in runs
+        if c.code == "X"
+        and c.source_ref["cell"] == "CHECKPOINT LVL - AREA 44"
+        and c.to_label == "DIN14-H WALL-MOUNTED"
+    )
+    assert same.level_id == same.to_level_id == t.levels["03"]
+    assert same.source_ref["traced"] is True and same.source_ref["band"] == "p1r2c1"
+    assert drafts[same.candidates[1]["id"]].source_ref["cell"] == "CHECKPOINT LVL - AREA 43"
+    # the rack's outputs: a fixture-run placeholder, the fibre to the other sheet's boxes once
+    f59 = next(c for c in runs if c.source_ref["label"] == "UP TO 48 DMX OUTPUTS TO F59 FIXTURES")
+    assert (f59.code, f59.from_label, f59.to_label, f59.to_level_id) == (
+        "X",
+        "Equipment Rack 35U",
+        "F59 Fixtures",
+        None,
+    )
+    assert [(x["side"], x["kind"]) for x in f59.candidates] == [
+        ("to", "placeholder"),
+        ("from", "draft_device"),
+    ]
+    fibre = [c for c in runs if c.code == "F"]
+    assert all(c.from_label == "Equipment Rack 35U" for c in fibre)
+    assert all(c.to_label == "SNB16F 16-PORT SIMPLE NET BOX" for c in fibre)
+    assert sorted(c.source_ref.get("twin", {}).get("band", "") for c in fibre) == [
+        "",
+        "p2r3c0",
+        "p2r3c3",
+    ]
+    assert sorted(
+        drafts[x["id"]].source_ref["cell"]
+        for c in fibre
+        for x in c.candidates
+        if x["side"] == "to" and x["kind"] == "draft_device"
+    ) == ["CONCOURSE LVL - AREA 46", "CONCOURSE LVL - AREA 63", "CONCOURSE LVL - AREA 66"]
+    # `LOCATION TBD` (D317 (3)): the two EBDKs' panic runs have no level, like their devices;
+    # the rack's DMX to the DEBC-6 keeps the rack's and has no far level
+    tbd = [c for c in runs if c.level_id is None]
+    assert [(c.code, c.from_label, c.to_label, c.to_level_id) for c in tbd] == [
+        ("P", "EBDK", "DEBC-6", None)
+    ] * 2
+    assert all(c.row()["source_ref"]["level_code"] is None for c in tbd)
+    debc = [c for c in runs if c.code == "X" and c.to_label == "DEBC-6"]
+    assert [(c.level_code, c.to_level_id) for c in debc] == [("02", None)] * 2
+    # every panic run reads From its EBDK (T206)
+    assert {c.from_label for c in runs if c.code == "P"} == {"EBDK"}
+    # the two the geometry left open wait for the model, flagged
+    open_ = sorted((c for c in runs if c.conflicts), key=lambda c: c.source_ref["page"])
+    assert [(c.from_label, c.to_label, sorted(set(c.conflicts))) for c in open_] == [
+        (
+            None,
+            "Nearest ETC network connection",
+            ["endpoint:low_confidence", "endpoint:unresolved"],
+        ),
+        ("H1SA-RP1", None, ["endpoint:low_confidence", "endpoint:unresolved"]),
+    ]
+    # lines: code null, the guess a candidate, a feed From its source (T204), load to Fixtures
+    assert all(c.conflicts and "code:unknown" in c.conflicts for c in lines)
+    assert dict(Counter(c.level_code for c in lines)) == {
+        "01": 52,
+        "02": 51,
+        "03": 41,
+        "04": 24,
+        "05": 12,
+        None: 4,
+    }
+    load = next(c for c in lines if c.source_ref["label"] == "TO LOAD CKTS")
+    assert [(x["side"], x.get("kind"), x.get("label") or x.get("value")) for x in load.candidates][
+        1:
+    ] == [
+        ("code", None, "120V"),
+        ("to", "placeholder", "Fixtures"),
+    ]
+    feed = next(c for c in lines if (c.source_ref["label"] or "").startswith("(48) 20A 120V."))
+    assert feed.to_label == feed.candidates[0]["label"] and feed.from_label.startswith("(48) 20A")
+    assert [(x["side"], x.get("kind"), x.get("label") or x.get("value")) for x in feed.candidates][
+        1:
+    ] == [
+        ("code", None, "120V"),
+        ("from", "placeholder", "120v Power"),
+    ]
+    assert not res.findings and not res.conflicts
+
+
+def iah_grid_client() -> claude_api.Claude:
+    """Replays `tests/golden/riser_grid_claude.json` (the two cells of the IAH riser that hold
+    an open run); records live answers with `RISER_RECORD=1`."""
+    return claude_api.Claude(recorder=claude_api.recorder_from_env(IAH_GOLDEN))
+
+
+def test_iah_open_cells_and_the_recorded_answers(iah):
+    """One Claude call per cell with an endpoint the geometry could not settle — two on the IAH
+    riser, of 51 cells — with the grid prompt; the recorded answers settle both, capped at 0.85."""
+    if not IAH_GOLDEN.exists():
+        pytest.skip(f"no recorded answers: {IAH_GOLDEN}")
+    r = copy.deepcopy(iah)  # the answers are folded into the bubbles
+    t = iah_target()
+    rg.name_levels(r, t.norm())
+    asked = [[b.key for b in gw.cells_to_ask(s)] for s in r.sheets]
+    assert asked == [["p1r3c0"], ["p2r4c2"]]
+    data = IAH.read_bytes()
+    s1 = r.sheets[0]
+    cell = gw.cells_to_ask(s1)[0]
+    crop = rx.band_crop(data, s1, cell)
+    _, overview = gw.sheet_overview(data, s1, cell)
+    prompt = gw.cell_prompt(s1, cell, crop, overview, sorted(t.levels, key=rx.level_order_key))
+    assert "the cell CONCOURSE LVL - AREA 44 (level 02)" in prompt
+    assert "- CONCOURSE LVL - AREA 44 = 02; CONCOURSE LVL - AREA 45 = 02" in prompt
+    assert prompt.count("OPEN") == 2 and prompt.count("RESOLVED: from") == 16
+    assert "- p1r3c2/d2: SNB16F 16-PORT SIMPLE NET BOX, CONCOURSE LVL - AREA 46" in prompt
+    assert "PARADIGM PI1002" not in prompt.split("Devices of the other cells")[1]  # no chain symbol
+    assert "LEVEL 03" not in gw.GRID_SYSTEM_PROMPT and "column" not in gw.GRID_SYSTEM_PROMPT
+
+    client = iah_grid_client()
+    report = riser.resolve_with_claude(data, r, client, sorted(t.levels, key=rx.level_order_key))
+    assert [(x["band"], x["cell"], x["asked"], x["cables"]) for x in report] == [
+        ("p1r3c0", "CONCOURSE LVL - AREA 44", 1, 1),
+        ("p2r4c2", "TICKETING LVL - AREA 63", 1, 1),
+    ]
+    totals = client.totals()
+    assert (totals["calls"], totals["input_tokens"], totals["output_tokens"]) == (2, 25081, 645)
+    assert totals["cost_usd"] == pytest.approx(0.1132, abs=1e-4)
+    assert [gw.cells_to_ask(s) for s in r.sheets] == [[], []]  # nothing left to ask
+    res = rx.build(r, t)
+    assert res.stats()["endpoints_unresolved"] == 0 and res.stats()["cables_by_code"] == IAH_RUNS
+    model = sorted(
+        (c for c in res.cables if c.extraction == "model"), key=lambda c: c.source_ref["page"]
+    )
+    assert [(c.code, c.from_label, c.to_label, c.confidence, c.conflicts) for c in model] == [
+        ("N", "PARADIGM P-TS18-V2", "Nearest ETC network connection", 0.85, []),
+        ("N", "H1SA-RP1", "SNB16F 16-PORT SIMPLE NET BOX", 0.85, []),
+    ]
+    plug, short = model
+    assert [(x["side"], x["kind"]) for x in plug.candidates] == [
+        ("to", "placeholder"),
+        ("from", "draft_device"),
+    ]
+    assert plug.source_ref["label"] == "TO NEAREST ETC NETWORK CONNECTION"
+    assert (short.level_id, short.to_level_id) == (t.levels["01"], t.levels["02"])
+    box = next(d for d in res.drafts if str(d.id) == short.candidates[1]["id"])
+    assert box.source_ref["cell"] == "CONCOURSE LVL - AREA 63"
+    # an answer for a bubble the geometry settled, or for one the prompt never listed, is ignored
+    r2 = copy.deepcopy(iah)
+    s2 = r2.sheets[1]
+    cell2 = gw.cells_to_ask(s2)[0]
+    traced = next(b for b in s2.band_bubbles(cell2) if b.endpoint_source == "trace")
+    before = (traced.from_device, traced.to_ref)
+    item = {"code": "N", "from_device": "d6", "to_device": "d5", "confidence": 1.0}
+    gw.apply_cell_answer(
+        s2, cell2, {"cables": [{**item, "bubble_id": traced.id}, {**item, "bubble_id": "new-b1"}]}
+    )
+    assert (traced.from_device, traced.to_ref, traced.endpoint_source) == (*before, "trace")
+    assert len(s2.bubbles) == 46
+
+
 class _NoCalls:
     """A Claude client with a key that must never be asked."""
 
@@ -2010,7 +2638,8 @@ def test_a_grid_with_no_alias_stops_before_any_claude_call(session, store, facto
     """A project with no level alias for the riser's names: the job ends `failed` before any
     Claude call, with the names in `stats.unmatched_levels` and in the message; once the aliases
     exist the same file runs (a failed batch is not `already extracted`) and every draft has its
-    level. A grid's cells make no call with the band prompt (their own is T221's)."""
+    level; then only the two cells that hold an open run are asked (T221), with the grid prompt,
+    and the runs, lines and Unison landings are written."""
     if not IAH.exists():
         pytest.skip(f"golden fixture missing: {IAH} (CLAUDE.md §6)")
     project_id, levels = _project(session, IAH_LEVELS)
@@ -2040,11 +2669,57 @@ def test_a_grid_with_no_alias_stops_before_any_claude_call(session, store, facto
         )
         session.add_all([canonical, variant])
     session.commit()
-    batch = _run(session, store, factory, project_id, data, client, name="IAH_riser.pdf")
+    if not IAH_GOLDEN.exists():
+        pytest.skip(f"no recorded answers: {IAH_GOLDEN}")
+    recorded = iah_grid_client()
+    batch = _run(session, store, factory, project_id, data, recorded, name="IAH_riser.pdf")
     assert batch.job_state == "done", batch.stats
     s = batch.stats
     assert s["unmatched_levels"] == [] and set(s["levels"]) == {"01", "02", "03", "04", "05"}
-    assert client.calls == 0 and s["claude_bands"] == []
+    # two calls for 51 cells: the cells with a run the geometry left open
+    assert client.calls == 0 and (s["claude"]["calls"], s["claude"]["replayed"]) == (2, 2)
+    assert s["claude"]["cost_usd"] == pytest.approx(0.1132, abs=1e-4)
+    assert [(b["band"], b["cell"], b["asked"]) for b in s["claude_bands"]] == [
+        ("p1r3c0", "CONCOURSE LVL - AREA 44", 1),
+        ("p2r4c2", "TICKETING LVL - AREA 63", 1),
+    ]
+    assert (s["cable_drafts"], s["cables_unknown_code"], s["cables_by_code"]) == (
+        296,
+        184,
+        IAH_RUNS,
+    )
+    assert (s["endpoints_unresolved"], s["endpoints_traced"], s["twins_folded"]) == (0, 107, 3)
+    assert [(sh["bubbles"], sh["unison_links"], sh["unlabelled_lines"]) for sh in s["sheets"]] == [
+        (69, 65, 106),
+        (46, 37, 78),
+    ]
+    assert [sh["unison_landings"] for sh in s["sheets"]] == [29, 15]
+    assert len(s["unison_landings"]) == 44 and s["placeholders_added"] == 4
+    cables = session.scalars(select(DraftCable).where(DraftCable.project_id == project_id)).all()
+    assert len(cables) == 296 and all(c.origin == "riser" and c.state == "proposed" for c in cables)
+    lv = {code: row.id for code, row in levels.items()}
+    assert (
+        Counter((c.code, c.level_id, c.to_level_id) for c in cables if c.code == "N")[
+            ("N", lv["05"], lv["02"])
+        ]
+        == 4
+    )  # PARKING L5's network runs land on CONCOURSE's boxes
+    short = next(c for c in cables if c.from_label == "H1SA-RP1" and c.code == "N")
+    assert (short.extraction, short.confidence, short.conflicts) == ("model", 0.85, None)
+    assert (short.level_id, short.to_level_id) == (lv["01"], lv["02"])
+    hosts = session.scalars(
+        select(DraftDevice).where(DraftDevice.project_id == project_id, DraftDevice.role == "nsps")
+    ).all()
+    landed = [u for h in hosts for u in h.source_ref.get("unison") or []]
+    assert len(hosts) == 16 and len(landed) == 44
+    assert Counter(u["level_id"] for u in landed) == {
+        str(lv["01"]): 13,
+        str(lv["02"]): 9,
+        str(lv["03"]): 8,
+        str(lv["04"]): 10,
+        str(lv["05"]): 4,
+    }
+    assert sum(1 for u in landed if u.get("reference")) == 31
     assert s["device_drafts"] == 208
     assert s["drafts_by_level"] == {"(none)": 4, "01": 60, "02": 54, "03": 45, "04": 30, "05": 15}
     rows = session.scalars(select(DraftDevice).where(DraftDevice.project_id == project_id)).all()
@@ -2203,6 +2878,209 @@ def test_grid_layout_rules():
         by_model["EBDK"].level_id is None and by_model["EBDK"].level_basis == "riser_location_tbd"
     )
     assert riser.stats()["unmatched_levels"] == ["EAST"]
+
+
+def _ring(code: str, x: float, y: float) -> tuple[rx.Tok, list[tuple[float, float, float, float]]]:
+    """A wire bubble at (x, y): its letter and the 32 fragments of its outline (12.5 × 5 pt)."""
+    frags = []
+    for k in range(16):
+        fx = x - 6 + 12 * k / 15
+        frags += [
+            (fx - 0.25, y - 2.5, fx + 0.25, y - 2.0),
+            (fx - 0.25, y + 2.0, fx + 0.25, y + 2.5),
+        ]
+    return rx.Tok(code, x - 1, y - 1.5, x + 1, y + 1.5, 3.0), frags
+
+
+def _rect(x0: float, y0: float, x1: float, y1: float) -> list:
+    return [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+
+
+def _wired_grid() -> tuple[list, list[rx.Tok], list]:
+    """`_small_grid` with outlines and wires: the relay panel's cabinet, an NSPS kit in `SOUTH LVL
+    - AREA 6`, a network box in `NORTH LVL - AREA 3`, the station's plate; a network run from the
+    panel across a cell border to the box with a bubble at each end and a stray tick; a DMX
+    output that ends at a note, its stub drawn twice; the load arrow; and the station's Unison
+    chain, a chip each side, each ending at a printed reference."""
+    segs, words = _small_grid()
+    curves: list = []
+
+    def ring(code: str, x: float, y: float) -> None:
+        tok, frags = _ring(code, x, y)
+        words.append(tok)
+        curves.extend(frags)
+
+    segs += _rect(390, 145, 450, 240) + _rect(425, 455, 465, 480)
+    segs += _rect(750, 205, 790, 260) + _rect(505, 304, 520, 328)
+    words += _words("PARADIGM P-NSPS-DIN W/ENCLOSURE", 420, 450, 3)
+    words += _words("SNB16F 16-PORT SIMPLE NET BOX", 745, 200, 3)
+    ring("N", 460, 180)
+    ring("N", 770, 160)
+    segs += [
+        ((450.0, 180.0), (453.75, 180.0)),
+        ((466.25, 180.0), (500.0, 180.0)),
+        ((500.0, 180.0), (500.0, 130.0)),
+        ((500.0, 130.0), (770.0, 130.0)),  # crosses the border at x 600 and the wire at x 700
+        ((770.0, 130.0), (770.0, 157.5)),
+        ((770.0, 162.5), (770.0, 201.0)),
+        ((770.0, 201.0), (770.0, 205.0)),
+        ((770.0, 201.0), (774.0, 201.0)),  # a stray tick beside the box
+    ]
+    ring("X", 460, 220)
+    segs += [((450.0, 220.0), (453.75, 220.0))] + [((466.25, 220.0), (480.0, 220.0))] * 2
+    words += _words("UP TO 4 DMX OUTPUTS TO LOBBY FIXTURES", 482, 218.5, 3)
+    segs += [((420.0, 145.0), (420.0, 138.0)), ((420.0, 138.0), (445.0, 138.0))]
+    words += _words("TO LOAD CKTS", 422, 133.5, 3)
+    ring("U", 535, 316)
+    ring("U", 490, 316)
+    segs += [
+        ((520.0, 316.0), (528.75, 316.0)),
+        ((541.25, 316.0), (548.0, 316.0)),
+        ((496.25, 316.0), (505.0, 316.0)),
+        ((483.75, 316.0), (478.0, 316.0)),
+    ]
+    for i, row in enumerate(("TO P-NSPS-DIN", "SOUTH LVL -", "AREA 6")):
+        words += _words(row, 550, 310 + 7.5 * i, 6)
+    for i, row in enumerate(("TO DIN 28", "SOUTH LVL -", "AREA 4")):
+        words += _words(row, 440, 310 + 7.5 * i, 6)
+    return segs, words, curves
+
+
+def test_grid_wires_by_hand():
+    """The grid's wires without the fixture (T221): a bubble's ring from its own fragments, a run
+    traced across a cell border to the outlines it reaches and folded with the bubble at its
+    other end, a stray tick beside a device ignored, a stroke drawn twice read once, a note at an
+    open end, a line with no bubble, and a Unison chain landed by its printed reference — the
+    one whose cell holds no such device reported, not guessed."""
+    segs, words, curves = _wired_grid()
+    grid = rg.grid_of(1, words, segs, 1000.0, None)
+    devices = rg.read_devices(grid, words)
+    sheet = rx.Sheet(
+        page=1, drawing="001", width=1000.0, height=800.0, has_text=True, bands=grid.bands,
+        devices=devices, bubbles=[], unison_links=0, columns=grid.columns, grid=grid,
+    )  # fmt: skip
+    riser = rx.Riser([sheet])
+    gw.read_wires(sheet, grid, words, segs, curves)
+    gw.link(riser)
+    by = {d.model_raw: d for d in devices}
+    assert set(by) == {"ERP-FT-241P", "PI1002", "EBDK", "P-NSPS-DIN", "SNB16F"}
+    assert [by[m].outline for m in ("ERP-FT-241P", "P-NSPS-DIN", "SNB16F", "PI1002", "EBDK")] == [
+        (390.0, 145.0, 450.0, 240.0),
+        (425.0, 455.0, 465.0, 480.0),
+        (750.0, 205.0, 790.0, 260.0),
+        (505.0, 304.0, 520.0, 328.0),
+        None,
+    ]
+    w = grid.wires
+    assert w.unit == 3 and [(r.code, r.fragments, r.bbox) for r in w.rings] == [
+        ("N", 32, [763.8, 157.5, 12.5, 5.0]),
+        ("N", 32, [453.8, 177.5, 12.5, 5.0]),
+        ("X", 32, [453.8, 217.5, 12.5, 5.0]),
+        ("U", 32, [483.8, 313.5, 12.5, 5.0]),
+        ("U", 32, [528.8, 313.5, 12.5, 5.0]),
+    ]
+    b1, b2, b3 = sheet.bubbles
+    assert sheet.unison_links == 2
+    # one run, its two bubbles: the first in reading order keeps it, From the device it stands at
+    assert (b1.band.key, b1.from_label, b1.to_ref, b1.endpoint_source, b1.twin) == (
+        "p1r0c2",
+        "SNB16F 16-PORT SIMPLE NET BOX",
+        by["ERP-FT-241P"],
+        "trace",
+        b2,
+    )
+    assert (b2.band.key, b2.from_label, b2.to_ref, b2.merged_into) == (
+        "p1r0c1",
+        "LP-7",
+        by["SNB16F"],
+        "b1",
+    )
+    assert (b3.from_label, b3.output_label, b3.endpoint_source, b3.confidence) == (
+        "LP-7",
+        "UP TO 4 DMX OUTPUTS TO LOBBY FIXTURES",
+        "label",
+        rx.LABEL_CONFIDENCE,
+    )
+    assert gw.cells_to_ask(sheet) == []
+    (line,) = sheet.lines
+    assert (line.from_label, line.label, line.guess, line.guess_reason) == (
+        "LP-7",
+        "TO LOAD CKTS",
+        "120V",
+        "load",
+    )
+    (chain,) = w.chains
+    assert len(chain.chips) == 2 and not chain.hosts and len(chain.refs) == 2
+    (landing,) = sheet.landings
+    assert (landing.band.key, landing.host, landing.chips, landing.reference, landing.bbox) == (
+        "p1r0c1",
+        by["P-NSPS-DIN"],
+        2,
+        "TO P-NSPS-DIN SOUTH LVL - AREA 6",
+        [528.8, 313.5, 12.5, 5.0],
+    )
+    assert [(n["note"], n.get("text"), n.get("found")) for n in grid.notes] == [
+        ("qty_unclaimed", "QTY: 09", None),
+        ("unison_reference_unresolved", "TO DIN 28 SOUTH LVL - AREA 4", 0),
+    ]
+
+    levels = {c: uuid7() for c in ("01", "02")}
+    norm = bx.Target(levels=levels, level_alias={"North L2": "02", "South": "01"})
+    res = rx.build(riser, rx.Target(levels=levels, bom_target=norm, file="grid.pdf"))
+    out, load, run = res.cables  # cell by cell: the panel's two, then the box's run
+    assert (run.code, run.from_label, run.to_label, run.level_id, run.to_level_id) == (
+        "N",
+        "SNB16F 16-PORT SIMPLE NET BOX",
+        "LP-7",
+        levels["02"],
+        levels["02"],
+    )
+    assert run.source_ref["twin"] == {
+        "bubble": "b2",
+        "band": "p1r0c1",
+        "bbox": [453.8, 177.5, 12.5, 5.0],
+    }
+    assert (run.source_ref["cell"], run.source_ref["traced"]) == ("NORTH LVL - AREA 3", True)
+    assert (out.code, out.from_label, out.to_label, out.confidence, out.conflicts) == (
+        "X",
+        "LP-7",
+        "Lobby Fixtures",
+        0.9,
+        [],
+    )
+    assert [(p.label, p.kind) for p in res.placeholders] == [
+        ("Lobby Fixtures", "fixture_run"),
+        ("Fixtures", "fixtures"),
+    ]
+    assert (load.code, load.conflicts, load.source_ref["label"]) == (
+        None,
+        ["code:unknown", "endpoint:low_confidence"],
+        "TO LOAD CKTS",
+    )
+    host = next(d for d in res.drafts if d.model_raw == "P-NSPS-DIN")
+    (entry,) = host.source_ref["unison"]
+    assert (entry["level_code"], entry["level_id"], entry["chips"], entry["traced"]) == (
+        "02",
+        str(levels["02"]),
+        2,
+        False,
+    )
+    assert entry["reference"] == "TO P-NSPS-DIN SOUTH LVL - AREA 6" and "cell" not in entry
+    assert host.level_id == levels["01"]  # the chain's level is not its host's
+
+    # the references, as printed
+    def ref(text: str) -> gw.Reference | None:
+        return gw.reference_of(gw.Block(text, (0.0, 0.0, 1.0, 1.0), 6.0))
+
+    assert (ref("TO MAIN EQUIIPMENT RACK").kind, ref("TO MAIN EQUIIPMENT RACK").what) == (
+        "run",
+        "RACK",
+    )
+    snb = ref("TO CONCOURSE LVL AREA 63 SNB16F")
+    assert (snb.kind, snb.what, snb.name, snb.area) == ("run", "SNB16F", "CONCOURSE", "63")
+    din = ref("TO DIN 14 CHECKPOINT LVL - AREA 43")
+    assert (din.kind, din.what, din.name, din.area) == ("unison", "DIN14", "CHECKPOINT", "43")
+    assert ref("TO NEAREST ETC NETWORK CONNECTION") is None and gw.reference_of(None) is None
 
 
 def test_no_grid_without_dashed_rules():

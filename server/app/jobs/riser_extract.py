@@ -202,10 +202,17 @@ RACK_NAME = "Equipment Rack 18U"
 RACK_OUTPUT_LABELS: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"^SPARE DMX OUT$"), "Spare DMX out", "spare"),
     (re.compile(r"^TO WALTER TOWER ETC P-CCS$"), "Walter Tower ETC P-CCS", "external"),
+    (
+        re.compile(r"^TO NEAREST ETC NETWORK CONNECTION$"),
+        "Nearest ETC network connection",
+        "external",
+    ),
 ]
 """Rack output labels with a fixed placeholder (PLAN §7.5 seed list)."""
 
 FIXTURE_RUN_RE = re.compile(r"^DMX(?:/KINET)?\s+TO\s+(?P<name>.+)$")
+FIXTURE_OUTPUTS_RE = re.compile(r"^(?:UP TO [\d ]+)?DMX OUTPUTS? TO\s+(?P<name>.+)$")
+"""A rack output that names a count of runs: `UP TO 48 DMX OUTPUTS TO F59 FIXTURES` (T221)."""
 TO_LEVEL_RE = re.compile(
     r"^TO\s+(?P<what>EQUIP(?:MENT)? RACK|ERN4|RELAY PANEL|UNISON STATIONS|P-NSPS-DIN|NSPS)"
     r"\s+LEVEL\s+(?P<level>[A-Z]?\d{1,2}M?)$"
@@ -348,6 +355,9 @@ class Device:
     room: str | None = None
     ref: dict[str, Any] = field(default_factory=dict)
     location: str | None = None  # `LOCATION TBD`: the drawing gives it no floor (D317 (3))
+    # the outline drawn round a grid sheet's symbol, (x0, top, x1, bottom): where a wire
+    # reaches it (`riser_grid_wires`, T221); None when it is drawn with no outline
+    outline: tuple[float, float, float, float] | None = None
 
     @property
     def cx(self) -> float:
@@ -425,6 +435,9 @@ class Landing:
     host: Device
     chips: int = 1  # chips of the band whose trace reaches this host
     lines: list[str] = field(default_factory=list)  # lines with no bubble that are its ink
+    # a grid's chain that ends at a printed reference instead of running to its host (T221):
+    # `TO P-NSPS-DIN CONCOURSE LVL - AREA 45`, the host found in the cell it names
+    reference: str | None = None
 
 
 @dataclass
@@ -1164,9 +1177,12 @@ def _on_edge(p: tuple[float, float], b: Box, tol: float = LINE_TOUCH_PT) -> bool
     )
 
 
-def symbol_boxes(segs: list[Seg], max_w: float, max_h: float) -> list[Box]:
+def symbol_boxes(
+    segs: list[Seg], max_w: float, max_h: float, min_pt: float = SYMBOL_MIN_PT
+) -> list[Box]:
     """Closed axis-aligned rectangles (symbol outlines) from horizontal and vertical pieces,
-    collinear pieces joined first (a panel's outline is drawn in parts)."""
+    collinear pieces joined first (a panel's outline is drawn in parts). `min_pt` is the
+    smallest side: a grid sheet draws its symbols at half the size (`riser_grid_wires`)."""
     hs: dict[float, list[tuple[float, float]]] = defaultdict(list)
     vs: dict[float, list[tuple[float, float]]] = defaultdict(list)
     for a, b in segs:
@@ -1187,7 +1203,7 @@ def symbol_boxes(segs: list[Seg], max_w: float, max_h: float) -> list[Box]:
                     out.append((k, lo, hi))
                     lo, hi = s0, s1
             out.append((k, lo, hi))
-        return [s for s in out if s[2] - s[1] >= SYMBOL_MIN_PT / 2]
+        return [s for s in out if s[2] - s[1] >= min_pt / 2]
 
     horizontal, vertical = join(hs), join(vs)
     boxes: set[Box] = set()
@@ -1196,12 +1212,12 @@ def symbol_boxes(segs: list[Seg], max_w: float, max_h: float) -> list[Box]:
         for vl in downs:
             for vr in downs:
                 w = vr[0] - vl[0]
-                if w < SYMBOL_MIN_PT or w > max_w:
+                if w < min_pt or w > max_w:
                     continue
                 reach = min(vl[2], vr[2])
                 for y2, bx0, bx1 in horizontal:
                     if (
-                        SYMBOL_MIN_PT <= y2 - y <= max_h
+                        min_pt <= y2 - y <= max_h
                         and y2 <= reach + 1
                         and bx0 <= vl[0] + 1
                         and bx1 >= vr[0] - 1
@@ -1780,7 +1796,7 @@ def analyse(pdf_bytes: bytes) -> Riser:
     lines with no bubble and, on a text sheet, the runs' endpoints by tracing (T107). A sheet
     drawn as a grid of dashed cells is read as cells (`riser_grid`, T220); the band layout is
     tried only where no grid is found."""
-    from app.jobs import riser_grid  # it reads this module's types
+    from app.jobs import riser_grid, riser_grid_wires  # they read this module's types
 
     sheets: list[Sheet] = []
     for i in range(page_count(pdf_bytes)):
@@ -1810,6 +1826,8 @@ def analyse(pdf_bytes: bytes) -> Riser:
             for b in bands:
                 band_devices = grid.devices[b.key] if grid is not None else devices_of(b, words)
                 devices.extend(band_devices)
+                if grid is not None:
+                    continue  # a grid's wires are read over the whole sheet (`read_wires`)
                 bb, lk = bubbles_of(b, words, curves, n)
                 n += len(bb)
                 links += lk
@@ -1830,10 +1848,14 @@ def analyse(pdf_bytes: bytes) -> Riser:
             lines=lines,
             grid=grid,
         )
-        if has_text:
+        if has_text and grid is None:
             trace_runs(sheet, words, segs, curves)
+        elif has_text:
+            riser_grid_wires.read_wires(sheet, grid, words, segs, curves)
         sheets.append(sheet)
-    return Riser(sheets)
+    riser = Riser(sheets)
+    riser_grid_wires.link(riser)  # references between cells and sheets, the Unison landings
+    return riser
 
 
 # ------------------------------------------------------------------- crops
@@ -2831,7 +2853,9 @@ class _Build:
                     "level_code": code,
                     "level_id": str(level_id) if level_id is not None else None,
                     "chips": ld.chips,
-                    "traced": True,
+                    # a grid's chain that ends at a printed reference names its host (T221)
+                    "traced": ld.reference is None,
+                    **({"reference": ld.reference} if ld.reference else {}),
                     **({"lines": ld.lines} if ld.lines else {}),
                 }
                 self.landings.append(
@@ -2890,17 +2914,26 @@ class _Build:
         trace: dict[str, Any] = {}
         if isinstance(b, Bubble) and b.endpoint_source == "trace":
             trace["traced"] = True
-            if b.twin is not None:
-                trace["twin"] = {"bubble": b.twin.id, "band": b.twin.band.key, "bbox": b.twin.bbox}
+        if isinstance(b, Bubble) and b.twin is not None:
+            # the bubble at the run's other end: traced through, or — on a grid — the two
+            # printed references that name each other's device (T221)
+            trace["twin"] = {"bubble": b.twin.id, "band": b.twin.band.key, "bbox": b.twin.bbox}
         if b.output_label:
             # the rack's output stack: from the rack, to the printed label
             rack = next((d for d in devs.values() if d.role == bx.ROLE_RACK), None)
-            frm = frm or rack
+            if band.kind == "band":  # a grid's label stands at any device's run (T221)
+                frm = frm or rack
             to_label, to_level_code, far = self.resolve_label(b.output_label)
             if far:
                 candidates.append({"side": "to", **far, "confidence": LABEL_CONFIDENCE})
-            confidence = max(confidence, LABEL_CONFIDENCE)
-            extraction = "text" if sheet.has_text else "model"
+            if band.kind == "band" or b.endpoint_source == "label":
+                # the printed label is the truth; on a grid only where the geometry found
+                # the device it starts at too (the model's reading keeps its own, T221)
+                confidence = max(confidence, LABEL_CONFIDENCE)
+                extraction = "text" if sheet.has_text else "model"
+        if frm is not None and frm.location:
+            # the drawing gives the device no floor (D317 (3)): nor its run
+            level_id, code = None, None
         if frm is not None:
             from_label = frm.name or frm.label
             candidates.append(
@@ -2915,7 +2948,7 @@ class _Build:
         far_ref = b.to_ref if isinstance(b, Bubble) else None
         if to is not None:
             to_label = to.name or to.label
-            to_level_code = code
+            to_level_code = None if to.location else code
             candidates.append(
                 {
                     "side": "to",
@@ -2928,7 +2961,7 @@ class _Build:
         elif far_ref is not None and far_ref.draft_id is not None:
             # a device on another band, reached by the trace or named by the model (T107)
             to_label = far_ref.name or far_ref.label
-            to_level_code = far_ref.band.level_code
+            to_level_code = None if far_ref.location else far_ref.band.level_code
             candidates.append(
                 {
                     "side": "to",
@@ -3051,7 +3084,7 @@ class _Build:
                         "label": label,
                     },
                 )
-        if m := FIXTURE_RUN_RE.match(t):
+        if m := FIXTURE_RUN_RE.match(t) or FIXTURE_OUTPUTS_RE.match(t):
             label = fixture_label(m.group("name"))
             return (
                 label,

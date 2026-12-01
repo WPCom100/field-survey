@@ -1106,6 +1106,32 @@ Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`. They che
 
 Decision D319 (3), (4): answered 2026-12-01, **Approved** (D320) — a Foundry panel's fixture tag is not its name (it stays in the draft's source), and a `DIN8 WALL-MOUNTED` holding only a gateway is a device of its own with the gateway as its accessory. Nothing to answer here.
 
+## T221 — The IAH riser's wires: runs, references and Unison landings  ·  Needs: no new build (server only; it ships with M6f's one deploy, T222, and is checked on T222's re-import of the IAH riser)
+
+Do these in the IAH project after T222 has re-imported `IAH_riser.pdf`, in Review drafts → Cables, level by level. They check that the riser's cables are the drawing's and on the right floor.
+
+- [ ] **Every level has its cables, and they go where the drawing says.** Per level, the coded cable drafts (the table below); a tap on one opens its riser crop with the bubble outlined. A run to another floor lists under both (`→ 02` on its own level, `from 04` on Concourse), and a run to another area of the same floor is just a cable of that floor: no `Level nn` placeholder anywhere. → saw:
+
+  | Level | Cable drafts from the riser's bubbles |
+  |---|---|
+  | 01 (Ticketing) | 30: N 17 — eight relay panels, the four DIN28 enclosures (two each) and the M-TS8, every one to a Concourse `SNB16F` · X 11 — four Foundry panels to a DIN28, seven on to the next Foundry panel · P 2 — each EBDK to its relay panel |
+  | 02 (Concourse) | 35: F 3 — the rack to the three other `SNB16F` boxes (two of them on the other sheet) · N 18 — eight relay panels, four NSPS kits, three DIN8, the rack, each to an `SNB16F`; the M-TS8 to the rack; the P-TS18 to `Nearest ETC network connection` · X 12 — five Foundry panels to a DIN8, four on to the next, the rack to the two DEBC-6 and to `F59 Fixtures` · P 2 |
+  | 03 (Checkpoint) | 23: N 13 — seven relay panels, two NSPS kits, the two DIN14 (two each) · NG 1 — the P-TS7-E · X 7 — three Foundry panels to a DIN14, four on to the next · P 2 |
+  | 04 (Parking L4) | 14: N 10 — four relay panels, four NSPS kits, two DIN8 · X 4 — each Foundry panel to a DIN8 |
+  | 05 (Parking L5) | 8: N 4 — the two relay panels and the two DIN8 · X 2 · P 2 |
+  | Pool (no level) | 2: P — each `LOCATION TBD` EBDK to its DEBC-6 |
+
+- [ ] **The network boxes.** Every N and NG cable ends at one of Concourse's four `SNB16F` boxes (areas 44, 46, 63, 66) except the M-TS8 → rack and the P-TS18's; no box has more than 16. Open a Parking L5 one: From `HN5A-RP1`, To the `SNB16F`, `→ 02`. → saw:
+- [ ] **The two the model read.** `H1SA-RP1`'s N cable (Ticketing) and the P-TS18's N cable (Concourse) show as read by the model (confidence 0.85, never bulk-accepted): the first to the Concourse AREA 63 `SNB16F` — on the drawing its line stops just short of the box — the second From the P-TS18, To `Nearest ETC network connection`. Both right? → saw:
+- [ ] **The fibre is three cables, not five.** The rack's three F cables go to the `SNB16F` boxes of areas 46, 63 and 66; the two on the other sheet are printed at both ends (`TO CONCOURSE LVL AREA 63 SNB16F` / `TO MAIN EQUIIPMENT RACK`) and are one cable each. → saw:
+- [ ] **Panic starts at the EBDK.** All ten P cables read From an EBDK: eight To the relay panel beside it, the two `LOCATION TBD` ones To their DEBC-6. Is EBDK → DEBC-6 what that wire is? → saw:
+- [ ] **Unison landings, per cell.** Under each level's Cables tab the landings list which NSPS each area's stations and sensors land on — 44 in all, one per area that draws a chain: by the chain's own line where it runs to the NSPS, else by the reference printed at its end (`TO P-NSPS-DIN CONCOURSE LVL - AREA 45`, `TO DIN 28 TICKETING LVL - AREA 46`). Parking L5's four areas land on Parking L4's kits; Ticketing AREA 53 lands on the Checkpoint AREA 43 DIN14, as printed (is that the drawing's slip?). No Unison cable is drafted from the riser. Each level still asks for one host until T223: that is expected. → saw:
+- [ ] **Lines with no bubble.** 184 "What is this cable?" drafts, as on the Tower: per relay panel a load arrow (guess 120V to Fixtures), a 0-10V leader and a feed; per Foundry panel a load arrow and a feed; each EBDK's sense feed (no guess), each NSPS's, network box's and DEBC-6's feed, the rack's. `H2SA-RP2` and `H2SB1-RP1` have no 0-10V one: their leader is drawn off the cabinet. → saw:
+- [ ] **Cost.** The riser's job card: `claude` 2 calls, about $0.11 (it was 12 calls and $1.00 on 2026-12-01). → saw:
+
+Decision D321 (2): which end a cable starts at when its bubble stands midway between two devices — **From the Foundry panel To its gateway enclosure** (as the Tower's rows read From the panel To the rack), a Foundry-to-Foundry link left to right. Proposed. Approve, or say which way round? →
+Decision D321 (9): the sheet shows `UP TO 46 DMX OUTPUTS TO F59 FIXTURES` but its text layer says `48`; the cable's source label reads `48` (its To is `F59 Fixtures` either way). Proposed: leave it. Approve? →
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".
