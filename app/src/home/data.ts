@@ -5,7 +5,7 @@
  * `BetterSqliteDriver`. Everything comes from the local store, so it works offline.
  */
 
-import type { Store } from '@field-survey/core';
+import { goneProjects, type Store } from '@field-survey/core';
 
 export type CacheState = 'cached' | 'downloading' | 'not cached' | 'no sheet';
 
@@ -47,9 +47,10 @@ export type ProjectHome = {
 
 type Row = Record<string, unknown>;
 
-/** Live projects in the local store, oldest first. */
+/** Live projects in the local store, oldest first; never one the server no longer has (`goneProjects`, T226). */
 export async function listProjects(store: Store): Promise<HomeProject[]> {
-  const rows = await store.list<Row>('project', { orderBy: 'created_at' });
+  const gone = new Set(await goneProjects(store));
+  const rows = (await store.list<Row>('project', { orderBy: 'created_at' })).filter((r) => !gone.has(String(r.id)));
   return rows.map((r) => ({ id: String(r.id), name: String(r.name), site: typeof r.site === 'string' ? r.site : null }));
 }
 

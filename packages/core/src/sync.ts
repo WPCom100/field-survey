@@ -215,13 +215,56 @@ export async function knownProjects(store: Store): Promise<string[]> {
   return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [];
 }
 
-/** Add project ids to the known list (idempotent); returns the list. */
+/** Add project ids to the known list (idempotent); returns the list. A project the server lists again is no longer gone (T226). */
 export async function rememberProjects(store: Store, ids: readonly string[]): Promise<string[]> {
   const known = new Set(await knownProjects(store));
   for (const id of ids) known.add(id);
   const list = [...known].sort();
   await store.setState(KNOWN_PROJECTS_KEY, list);
+  const gone = await goneProjects(store);
+  if (ids.some((id) => gone.includes(id))) await store.setState(GONE_PROJECTS_KEY, gone.filter((id) => !ids.includes(id)));
   return list;
+}
+
+/**
+ * Projects the server answered `404 unknown project` for (T226, D330): removed there
+ * (`docs/ops.md` §4.4). The engine no longer syncs them, the screens no longer list them
+ * (`goneProjects`), and their unsent edits are parked in the outbox with the reason — nothing
+ * of the local store is deleted, so a project the server lists again (`rememberProjects`) comes
+ * straight back. Client-only `sync_state`, never synced.
+ */
+export const GONE_PROJECTS_KEY = 'gone_projects';
+
+/** What a parked edit of a gone project says on the Sync screen. */
+export const PROJECT_GONE_ERROR = 'The server no longer has this project: the edit was not sent.';
+
+export async function goneProjects(store: Store): Promise<string[]> {
+  const ids = await store.getState<unknown>(GONE_PROJECTS_KEY);
+  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [];
+}
+
+/** The server said this project does not exist: a pull's or a push's `404 unknown project`. */
+export function isProjectGone(e: unknown): boolean {
+  if (!(e instanceof TransportError) || e.status !== 404) return false;
+  return /unknown project/i.test(refusalText(e));
+}
+
+/**
+ * Forget a project the server no longer has (T226): off the known list, onto the gone list, its
+ * pending edits parked with the reason. Returns how many edits were parked. Idempotent.
+ */
+export async function forgetProject(store: Store, id: string): Promise<number> {
+  await store.setState(KNOWN_PROJECTS_KEY, (await knownProjects(store)).filter((x) => x !== id));
+  const gone = new Set(await goneProjects(store));
+  gone.add(id);
+  await store.setState(GONE_PROJECTS_KEY, [...gone].sort());
+  let parked = 0;
+  for (;;) {
+    const batch = await store.outbox(id, 500);
+    if (batch.length === 0) return parked;
+    await store.quarantine(batch.map((o) => o.op_id), PROJECT_GONE_ERROR);
+    parked += batch.length;
+  }
 }
 
 // --------------------------------------------------------------------- engine
@@ -401,7 +444,11 @@ export class SyncEngine {
     this.set({ state: 'syncing' });
     const t0 = this.opts.now();
     this.timing = { pushMs: 0, pullMs: 0, applyMs: 0 };
-    const projects = await this.opts.projects();
+    // a project the server no longer has is not synced; an edit made on it since is parked (T226)
+    const gone = new Set(await goneProjects(this.store));
+    const listed = await this.opts.projects();
+    for (const id of listed) if (gone.has(id)) await forgetProject(this.store, id);
+    const projects = listed.filter((id) => !gone.has(id));
     let pushed = 0;
     let pulled = 0;
     let failure: TransportError | Error | null = null;
@@ -425,6 +472,10 @@ export class SyncEngine {
         }
         pushed += await this.push(transport, project);
       } catch (e) {
+        if (isProjectGone(e)) {
+          await this.forget(project, e as TransportError);
+          continue;
+        }
         failure = e as Error;
         this.opts.log('warn', 'push_failed', { project, error: String(failure.message) });
         // No connection or no sign-in (T04): the pull would fail the same way. Any other refusal
@@ -434,6 +485,10 @@ export class SyncEngine {
       try {
         pulled += await this.pull(transport, project);
       } catch (e) {
+        if (isProjectGone(e)) {
+          await this.forget(project, e as TransportError);
+          continue;
+        }
         failure = e as Error;
         this.opts.log('warn', 'pull_failed', { project, error: String(failure.message) });
         if (e instanceof TransportError && (e.failure === 'network' || e.failure === 'auth')) break;
@@ -486,6 +541,16 @@ export class SyncEngine {
     return { outcome: 'ran', pushed, pulled, projects };
   }
 
+  /**
+   * The server answered `404 unknown project` (T226): the project was removed there. It is
+   * forgotten, its unsent edits parked, and the cycle goes on — one removed project must not
+   * fail every other project's sync.
+   */
+  private async forget(project: string, e: TransportError): Promise<void> {
+    const parked = await forgetProject(this.store, project);
+    this.opts.log('warn', 'project_gone', { project, parked, error: refusalText(e) });
+  }
+
   // --------------------------------------------------------------------- push
 
   /** Drain the project's outbox; returns the number of ops the server answered for. */
@@ -513,6 +578,7 @@ export class SyncEngine {
       this.timing.pushMs += this.opts.now() - t0;
     } catch (e) {
       this.timing.pushMs += this.opts.now() - t0;
+      if (isProjectGone(e)) throw e; // not one bad op: the whole project is gone (T226)
       if (e instanceof TransportError && e.failure === 'rejected') {
         return this.narrowRejection(transport, project, batch, e);
       }

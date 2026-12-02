@@ -304,10 +304,13 @@ every other project, the device-type library and its chips, users, installs and 
 stay. The dry run prints the project's name and what the library keeps (types, draft types, chips)
 above the table. The id: `docker compose exec -T postgres psql -U survey -c "select id, name from
 project"`. **Every iPad that has listed Projects since the project was made knows it** and keeps
-pulling it: the server answers 404 and every sync cycle fails, so each such iPad is reset afterwards
-exactly as below (Each iPad afterwards: delete the app, install it again) — check first that each
-reads **Synced** with nothing waiting, since an edit still queued on any project is lost with the
-app.
+pulling it. **Since T226 (D330) the app forgets it by itself**: the pull's `404 unknown project`
+drops the project from that iPad's lists, parks any edit it still held for it (Sync screen, with
+"The server no longer has this project") and the cycle reads Synced — no reinstall, once the
+iPad runs the T226 update (launch it twice; updates do not depend on sync). An iPad still on an
+older JS fails every cycle on the 404 until it has the update, or is reset as below. Check before
+the clear that each iPad reads **Synced** with nothing waiting: an edit still queued for the
+project is never sent.
 
 To take back **one import** and keep the project (T227, D326: "clear the bom … so i can just
 reupload"), use `app.jobs.clear` instead — no backup step needed, nothing is hard-deleted:
@@ -328,8 +331,9 @@ commit and nothing changes). To undo: restore `/root/pre-wipe-<time>.dump` (§3.
 deleted from R2 are not in the dump: a restored photo or sheet then has no bytes until an iPad that
 still holds them uploads them again, so treat the wipe as final.
 
-**Each iPad afterwards** (all of them; an iPad that keeps its old store pulls projects the server no
-longer has, and every sync cycle fails on the 404):
+**Each iPad afterwards** (all of them, after a wipe of every project or with `--all`: the library
+and the users went too, and a clean store is the simple way back; after a one-project clear the
+app forgets the project by itself, T226 above):
 
 1. Long-press Field Survey → **Remove App** → **Delete App** (the local database and photos go).
 2. Install it again: TestFlight → Field Survey → **Install** (a development iPad: the dev build's

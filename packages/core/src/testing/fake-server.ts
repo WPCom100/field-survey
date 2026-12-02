@@ -46,6 +46,18 @@ export class FakeServer implements SyncTransport {
   private readonly unknownUsers = new Set<string>();
   private clock = 1_760_000_000_000;
 
+  /** Projects removed on the server (T226): every push and pull of one is `404 unknown project`. */
+  private readonly removed = new Set<string>();
+
+  /** Remove a project as `wipe-projects.sh --project` does: its ops stay in `log` for the test to read. */
+  removeProject(id: string): void {
+    this.removed.add(id);
+  }
+
+  private refuseRemoved(call: string, projectId: string): void {
+    if (this.removed.has(projectId)) throw new TransportError('rejected', `${call} → 404`, 404, { detail: `unknown project ${projectId}` });
+  }
+
   /** Queue failures; each is consumed by the next matching call. */
   fail(...faults: Fault[]): void {
     this.faults.push(...faults);
@@ -96,6 +108,7 @@ export class FakeServer implements SyncTransport {
   async push(body: PushBody): Promise<PushResponse> {
     const fault = this.takeFault('push');
     if (fault && !fault.afterApply) this.throwFault(fault, 'push');
+    this.refuseRemoved('POST /ops', body.project_id);
     if (body.ops.length > 500) throw new TransportError('rejected', 'push → 422', 422);
     const bad = body.ops.findIndex((o) => this.poison.has(o.op_id));
     if (bad >= 0) {
@@ -329,6 +342,7 @@ export class FakeServer implements SyncTransport {
   async pull(projectId: string, since: number, limit: number): Promise<PullResponse> {
     const fault = this.takeFault('pull');
     if (fault) this.throwFault(fault, 'pull');
+    this.refuseRemoved('GET /ops', projectId);
     this.pulls.push({ project: projectId, since, limit });
     const all = this.log.filter((o) => o.project_id === projectId && (o.server_seq ?? 0) > since);
     const page = all.slice(0, limit);

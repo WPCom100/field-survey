@@ -4,7 +4,7 @@ import { uuidv7 } from './ids';
 import { BetterSqliteDriver } from './node';
 import type { Op } from './op';
 import { Store } from './store';
-import { SyncEngine, TransportError, knownProjects, refusalText, rememberProjects, unknownUserOf, type SyncStatus } from './sync';
+import { PROJECT_GONE_ERROR, SyncEngine, TransportError, goneProjects, isProjectGone, knownProjects, refusalText, rememberProjects, unknownUserOf, type SyncStatus } from './sync';
 import { FakeServer } from './testing/fake-server';
 import { LIBRARY_STREAM } from './library-stream';
 
@@ -580,6 +580,71 @@ describe('known projects (T41, D127)', () => {
     expect((await store.get('numbering_group', group))!.label).toBe('06/06M');
     expect((await store.get('level', LEVEL))!.numbering_group_id).toBe(group);
     expect(engine.status().lastServerSeq[PROJECT]).toBe(3);
+  });
+});
+
+describe('a project the server no longer has (T226, D330)', () => {
+  it('a 404 unknown project forgets it: the cycle succeeds, the others sync, its unsent edits are parked', async () => {
+    const other = uuidv7();
+    const logs: [string, Record<string, unknown>][] = [];
+    const a = await client(server, ANN, 'ipad-a', { log: (_l: string, event: string, f: Record<string, unknown>) => logs.push([event, f]) });
+    await rememberProjects(a.store, [PROJECT, other]);
+    const kept = new Editor(a.store, { projectId: other, userId: ANN, now: tsNext });
+    await kept.create('project', { id: other, name: 'Other' }, CTX);
+    await a.engine.sync();
+    expect(a.engine.status().state).toBe('idle');
+
+    // the project is removed on the server while this iPad holds an edit for it
+    const device = await newDevice(a);
+    await kept.setField('project', other, 'name', 'Other 2', CTX);
+    server.removeProject(PROJECT);
+    const report = await a.engine.sync();
+    expect(report).toMatchObject({ outcome: 'ran', projects: [PROJECT, other] });
+    expect(a.engine.status()).toMatchObject({ state: 'idle', lastError: null, failures: 0, quarantinedOps: 1 });
+    expect(server.ops(other).some((o) => o.field === 'name' && o.now === 'Other 2')).toBe(true); // the other project went on
+    expect(await knownProjects(a.store)).toEqual([other]);
+    expect(await goneProjects(a.store)).toEqual([PROJECT]);
+    const parked = await a.store.quarantined(PROJECT);
+    expect(parked.map((o) => [o.op.entity_id, o.error])).toEqual([[device, PROJECT_GONE_ERROR]]);
+    expect(logs.filter(([e]) => e === 'project_gone')).toEqual([['project_gone', { project: PROJECT, parked: 1, error: expect.stringMatching(/404: unknown project/) }]]);
+    // nothing local is deleted: the rows are still there for whoever wants to read them
+    expect((await a.store.get('project', PROJECT))!.name).toBe('Tower');
+    expect(await a.store.get('device', device)).toBeTruthy();
+
+    // from then on it is not asked for again, and an edit made on it later is parked too
+    const pulls = server.pulls.length;
+    await newDevice(a, { display_id: '06M-05' });
+    clock += 60_000;
+    expect(await a.engine.sync()).toMatchObject({ outcome: 'ran', projects: [other] });
+    expect(server.pulls.slice(pulls).map((p) => p.project)).toEqual([other]);
+    expect(await a.store.quarantinedCount(PROJECT)).toBe(2);
+    // Retry on the Sync screen does not bring the 404 back
+    await a.engine.retryQuarantined();
+    clock += 60_000;
+    expect((await a.engine.sync()).outcome).toBe('ran');
+    expect(a.engine.status().state).toBe('idle');
+    expect(await a.store.quarantinedCount(PROJECT)).toBe(2);
+  });
+
+  it('a pull with nothing to push forgets it too; a project the server lists again comes back', async () => {
+    const a = await client(server, ANN, 'ipad-a');
+    server.removeProject(PROJECT);
+    expect((await a.engine.sync()).outcome).toBe('ran');
+    expect(await goneProjects(a.store)).toEqual([PROJECT]);
+    await rememberProjects(a.store, [PROJECT]);
+    expect(await goneProjects(a.store)).toEqual([]);
+    expect(await knownProjects(a.store)).toEqual([PROJECT]);
+  });
+
+  it('only a 404 that says unknown project counts: any other 404 or refusal is an error as before', async () => {
+    expect(isProjectGone(new TransportError('rejected', 'GET /ops → 404', 404, { detail: 'unknown project x' }))).toBe(true);
+    expect(isProjectGone(new TransportError('rejected', 'GET /ops → 404', 404, { detail: 'Not Found' }))).toBe(false);
+    expect(isProjectGone(new TransportError('rejected', 'GET /ops → 404', 404))).toBe(false);
+    expect(isProjectGone(new TransportError('rejected', 'POST /ops → 422', 422, { detail: 'unknown project x' }))).toBe(false);
+    const a = await client(server, ANN, 'ipad-a');
+    server.fail({ on: 'pull', failure: 'rejected', status: 404 });
+    expect((await a.engine.sync()).outcome).toBe('failed');
+    expect(await goneProjects(a.store)).toEqual([]);
   });
 });
 

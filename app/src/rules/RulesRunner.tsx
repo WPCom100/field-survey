@@ -1,3 +1,4 @@
+import { goneProjects } from '@field-survey/core';
 import { useEffect } from 'react';
 
 import { openAppStore } from '../db';
@@ -22,7 +23,11 @@ export function RulesRunner() {
     openAppStore().then(
       (store) => {
         if (!active) return;
-        stop = startRules(store, user.id, async () => (await store.list<{ id: string }>('project')).map((p) => p.id));
+        // never a project the server no longer has (T226): its rules would draft on rows nobody syncs
+        stop = startRules(store, user.id, async () => {
+          const gone = new Set(await goneProjects(store));
+          return (await store.list<{ id: string }>('project')).map((p) => p.id).filter((id) => !gone.has(id));
+        });
       },
       (e: unknown) => logTo('rules', 'error', 'store_failed', { error: String(e) }),
     );

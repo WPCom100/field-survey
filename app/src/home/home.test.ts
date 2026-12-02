@@ -1,4 +1,4 @@
-import { Store, uuidv7, type Op } from '@field-survey/core';
+import { Store, forgetProject, goneProjects, rememberProjects, uuidv7, type Op } from '@field-survey/core';
 import { BetterSqliteDriver } from '@field-survey/core/node';
 import { describe, expect, it } from 'vitest';
 
@@ -95,6 +95,21 @@ describe('loadProjectHome', () => {
     expect(plan.sheet).toBeNull();
     expect(plan.devices.map((d) => d.id)).toEqual([dev]);
     expect(plan.devices[0]!.pin).toBeNull();
+  });
+});
+
+describe('a project the server no longer has (T226)', () => {
+  it('is not listed once forgotten, its rows stay, and it is listed again if the server lists it', async () => {
+    const store = await Store.open(new BetterSqliteDriver(), { installId: 'i', search: 'like' });
+    await ensureDemoLevel(store);
+    const [project] = await listProjects(store);
+    expect(project).toBeTruthy();
+    expect(await forgetProject(store, project!.id)).toBe(0);
+    expect(await listProjects(store)).toEqual([]);
+    expect(await goneProjects(store)).toEqual([project!.id]);
+    expect(await store.get('project', project!.id)).toBeTruthy(); // hidden, not deleted
+    await rememberProjects(store, [project!.id]);
+    expect((await listProjects(store)).map((p) => p.id)).toEqual([project!.id]);
   });
 });
 

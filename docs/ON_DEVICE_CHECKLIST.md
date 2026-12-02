@@ -1183,6 +1183,14 @@ Decision D328 (7) **Open**: the To text of a DIN box's 120V feed (the check abov
 
 Decision D329 **Default** parts: a pick on the card is stored on the device and wins over the riser and the level; the riser's chain is read each time, not stored; a grid riser's landing counts only the device placed from that very host draft. Approve / change: 
 
+## T226 — The app forgets a project the server no longer has  ·  Needs: no new build (the JS update T226 publishes; launch the app twice)
+
+- [ ] **The iPad that read "GET /ops → 404" recovers by itself.** On the iPad that still holds the cleared IAH project: launch the app twice (the update applies on the second launch; Sync → Install names T226), wait one sync. The status bar reads **Synced**, the old "IAH Airport - Terminal B" is no longer in Projects, and no reinstall was needed. → saw:
+- [ ] **Unsent edits say why.** If that iPad still held edits for the cleared project, Sync lists them as not sent with "The server no longer has this project: the edit was not sent."; Retry leaves them there and the status stays Synced for everything else. (They stay counted until the app is reinstalled: tell me if that is a nuisance.) → saw:
+- [ ] **Other projects are untouched.** Any other project on that iPad opens and syncs as before. → saw:
+
+Decision D330 (2) **Default**: a gone project's local data is hidden, not deleted, so a wrong server address or a restore cannot destroy anything; it returns if the server lists it again. Approve / change: 
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

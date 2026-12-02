@@ -119,6 +119,18 @@ numbering groups, levels and copied vocabulary/library/rulings/placeholders as o
 and the first pull materialises them, the `project` row included. Nothing is written locally
 outside the pull; `knownProjects(store)` reads the list.
 
+**A project the server no longer has (T226, D330).** A pull or push answered `404` with
+`unknown project` (`isProjectGone`: that status and that text, nothing else) means the project
+was removed on the server (`docs/ops.md` §4.4). The engine calls `forgetProject(store, id)`: the
+id leaves `known_projects`, joins `sync_state('gone_projects')`, and its pending outbox ops are
+quarantined with `PROJECT_GONE_ERROR`; the log has `[sync] project_gone {project, parked}`. The
+cycle does not fail on it and goes on to the next project. From then on the id is filtered out
+of every cycle's project list, and an edit made on it later (or re-queued by Retry) is parked
+again at the start of the next cycle, so the 404 never comes back. Nothing in the local tables
+is deleted: the app's lists skip gone ids (`goneProjects`: the Projects list, the rules runner),
+and `rememberProjects` takes an id off the gone list, so a project the server lists again — a
+restore, or a server URL changed back — returns with its rows.
+
 ## The app library stream (T61, D184)
 
 `SyncEngine({ library: true })` (the app's engine) also pushes and pulls `LIBRARY_STREAM`, the
