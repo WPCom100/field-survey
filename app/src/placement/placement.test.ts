@@ -14,7 +14,7 @@ import { loadDeviceCard } from '../card/model';
 import { POOL, levelKeyOf, loadDraftReview } from '../drafts/model';
 import { UNPLACE_REASON, flagNotOnSheet, moveDraft, perUnit, placeItem, unplaceDevice } from './actions';
 import { typeOfPrinted, type DeviceType, type DeviceTypes } from '../library/neuron';
-import { itemLine, itemsIn, loadPlacementProgress, loadUnplaced, rolesIn, tagProposals, tagRoles, typeNameOf, type UnplacedDevice, type UnplacedDraft, type UnplacedItem } from './model';
+import { areaDistance, areaFor, areaOfCell, assignToAreas, cellTail, itemForSpot, itemLine, itemsIn, loadPlacementProgress, loadUnplaced, rolesIn, sheetAreas, tagProposals, tagRoles, typeNameOf, type UnplacedDevice, type UnplacedDraft, type UnplacedItem } from './model';
 
 const PROJECT = uuidv7();
 const ME = uuidv7();
@@ -493,5 +493,95 @@ describe('proposals from the sheet text tags (T46)', () => {
       ['r1', 'ERP24-FT241P', 400, false],
       ['r2', 'CT04LCPA', 800, true],
     ]);
+  });
+});
+
+describe('a unit takes the draft of the area it is placed in (T235, D333)', () => {
+  const draft = (key: string, f: Partial<UnplacedDraft>): UnplacedDraft =>
+    ({ kind: 'draft', key, draftId: key, levelId: 'L', pool: false, title: key, model: null, name: null, category: null, role: 'station', panelName: null, typeName: null, qty: 1, placed: 0, covered: 0, remaining: 1, notOnSheet: false, libraryTypeId: null, deviceCategory: null, accessories: [], ...f }) as UnplacedDraft;
+  const inArea = (key: string, model: string, n: string, units = 1, f: Partial<UnplacedDraft> = {}) => draft(key, { model, cell: `TICKETING LVL - AREA ${n}`, area: n, qty: units, remaining: units, ...f });
+  // the source-sheet labels of IAH's Level 01 composite, as the text pass stored them
+  const L1 = [
+    ['BP-EL3.133', 1014.7, 1051.5], ['BP-EL3.134', 2838.0, 1076.9], ['BP-EL3.143', 934.6, 2868.0], ['BP-EL3.144', 2652.6, 2867.5], ['BP-EL3.145', 4292.4, 2773.1],
+    ['BP-EL3.146', 5961.2, 2765.3], ['BP-EL3.147', 7649.3, 2775.5], ['BP-EL3.148', 9302.2, 2784.7], ['BP-EL3.153', 933.6, 4597.4], ['BP-EL3.154', 2650.4, 4588.5],
+    ['BP-EL3.155', 4278.0, 4586.5], ['BP-EL3.156', 5891.3, 4615.2], ['BP-EL3.157', 7510.1, 4585.9], ['BP-EL3.158', 9221.0, 4585.9], ['BP-EL3.163', 899.9, 6259.8],
+    ['BP-EL3.164', 2641.6, 6257.8], ['BP-EL3.165', 4272.7, 6257.3], ['BP-EL3.166', 5894.9, 6283.4], ['BP-EL3.167', 7506.0, 6268.2], ['BP-EL3.168', 9242.1, 6262.8],
+  ].map(([text, x, y]) => ({ text: text as string, x: x as number, y: y as number }));
+
+  it('reads a cell’s number and the sheet’s areas from its source-sheet labels', () => {
+    expect(areaOfCell('TICKETING LVL - AREA 44')).toBe('44');
+    expect(areaOfCell('PARKING L5 LVL - AREA 56')).toBe('56');
+    expect(areaOfCell('LOCATION TBD')).toBeNull();
+    expect(areaOfCell(null)).toBeNull();
+    expect(cellTail('TICKETING LVL - AREA 44')).toBe('AREA 44');
+    const areas = sheetAreas({ boundary_labels: L1 });
+    expect(areas).toHaveLength(20);
+    // six columns and four rows of sheets; an area reaches halfway to the next label
+    const a44 = areaFor(areas, '44')!;
+    expect(a44.label).toBe('BP-EL3.144');
+    expect([a44.x0, a44.x1, a44.y0, a44.y1].map(Math.round)).toEqual([1821, 3488, 1935, 3699]);
+    expect(areaDistance(a44, { x: 2161, y: 3422 })).toBe(0);
+    expect(Math.round(areaDistance(a44, { x: 1800, y: 3800 }))).toBe(103);
+    expect(areaFor(areas, '63')!.x0).toBe(-Infinity);
+    // a cell number no sheet ends with, or one too short to name a sheet, is no area
+    expect(areaFor(areas, '99')).toBeNull();
+    expect(areaFor(areas, '4')).toBeNull();
+    // a sheet of one source, and the Tower's (no labels), have none
+    expect(sheetAreas({ boundary_labels: [L1[0]!] })).toEqual([]);
+    expect(sheetAreas({})).toEqual([]);
+  });
+
+  it('IAH Level 01: the 13 printed UFMP8 go to the riser’s six drafts by area, as the repair by the match lines put them', () => {
+    // where the plan prints each UFMP8 (the pins of 2026-12-02), keyed by the device the repair tied to each area
+    const printed: [string, number, number, string][] = [
+      ['01-04', 5006, 5326, '55'], ['01-05', 5058, 5328, '55'], ['01-06', 4752, 4827, '55'], ['01-07', 4714, 4826, '55'], ['01-09', 4659, 5329, '55'],
+      ['01-11', 4626, 5507, '65'], ['01-15', 5296, 4923, '56'], ['01-17', 5019, 3843, '55'], ['01-18', 5053, 3841, '55'], ['01-20', 4715, 3621, '45'],
+      ['01-22', 1996, 5793, '64'], ['01-23', 2161, 3422, '44'], ['01-24', 4745, 3843, '55'],
+    ];
+    const items = [inArea('a44', 'UFMP8', '44'), inArea('a45', 'UFMP8', '45'), inArea('a55', 'UFMP8', '55', 8), inArea('a56', 'UFMP8', '56'), inArea('a64', 'UFMP8', '64'), inArea('a65', 'UFMP8', '65')];
+    const features = { tags: printed.map(([, x, y]) => ({ text: 'UFMP8', x, y })), boundary_labels: L1 };
+    const got = new Map(tagProposals(features, items, []).map((p) => [`${p.at.x},${p.at.y}`, p.itemKey]));
+    expect(got.size).toBe(13);
+    for (const [device, x, y, area] of printed) expect([device, got.get(`${x},${y}`)]).toEqual([device, `a${area}`]);
+    // without the labels (a sheet with no areas) the first draft takes the first word it meets, as before: Area 44's lands in Area 55
+    const before = tagProposals({ tags: features.tags }, items, []);
+    expect(before.find((p) => p.itemKey === 'a44')!.at).toEqual({ x: 5006, y: 5326 });
+    expect(before.find((p) => p.itemKey === 'a45')!.at).toEqual({ x: 5058, y: 5328 });
+  });
+
+  it('counts decide at a line: a word just across the rough line stays with its own area when the neighbour’s units are spoken for', () => {
+    // 01-22 stands at x 1996; the labels put the line between Areas 63 and 64 at x 1821, the drawing at 1958
+    const areas = sheetAreas({ boundary_labels: L1 });
+    const slots = [areaFor(areas, '44')!, areaFor(areas, '43')!];
+    // two units, one area each: the one 20 pt inside Area 43's rough rectangle is still Area 44's when 43 has its own
+    expect(assignToAreas([{ x: 1801, y: 3000 }, { x: 900, y: 3000 }], slots)).toEqual([0, 1]);
+    // more printed than the riser counts: the farthest is left without a draft
+    expect(assignToAreas([{ x: 2500, y: 3000 }, { x: 900, y: 3000 }, { x: 2600, y: 3000 }], slots)).toEqual([0, 1, -1]);
+    expect(assignToAreas([], slots)).toEqual([]);
+    expect(assignToAreas([{ x: 1, y: 1 }], [])).toEqual([-1]);
+  });
+
+  it('a spot chosen by hand takes the draft of its area; another model, a draft with no cell and a sheet with no areas stay as selected', () => {
+    const s44 = inArea('s44', 'PI1002', '44');
+    const s55 = inArea('s55', 'PI1002', '55', 7);
+    const s56 = inArea('s56', 'PI1002', '56', 3);
+    const spent = inArea('s45', 'PI1002', '45', 1, { remaining: 0 });
+    const other = inArea('u55', 'UFMP8', '55');
+    const loose = draft('pool', { model: 'PI1002', pool: true, levelId: null });
+    const items: UnplacedItem[] = [s44, s55, s56, spent, other, loose];
+    const features = { tags: [], boundary_labels: L1 };
+    expect(itemForSpot(features, items, s44, { x: 5360, y: 4264 }).key).toBe('s56');
+    expect(itemForSpot(features, items, s56, { x: 4700, y: 4800 }).key).toBe('s55');
+    expect(itemForSpot(features, items, s55, { x: 4700, y: 4800 }).key).toBe('s55');
+    // Area 45 has no unit left: the nearest area that has
+    expect(itemForSpot(features, items, s44, { x: 4700, y: 3600 }).key).toBe('s55');
+    expect(itemForSpot(features, items, other, { x: 2161, y: 3422 }).key).toBe('u55');
+    expect(itemForSpot(features, items, loose, { x: 2161, y: 3422 }).key).toBe('pool');
+    expect(itemForSpot({ tags: [] }, items, s44, { x: 5360, y: 4264 }).key).toBe('s44');
+    // on a word the proposals gave to a draft, that draft
+    const given = [{ key: 's55@0', itemKey: 's55', at: { x: 5210, y: 4264 }, tag: 'PI1002', guess: false }];
+    expect(itemForSpot(features, items, s44, { x: 5215, y: 4270 }, given).key).toBe('s55');
+    // the row says the cell
+    expect(itemLine(s55)).toBe('s55 · AREA 55 · ×7');
   });
 });

@@ -1218,6 +1218,20 @@ Decision D331 (7) **Proposed**: the position reads columns first (`Grid P3-P4 / 
 - [ ] **Level 01 after the repair.** Once Claude has moved the ends back (on your word): `01-04` (UFMP8) shows only its own feed, load circuit and DMX; each other Foundry panel and each DIN28 shows its own; the two EBDKs as you left them. → saw:
 - [ ] **The Tower is unchanged.** Open the Tower ▸ Review drafts ▸ 06M: the riser's panel and rack drafts still read as the master's devices (`(in the baseline)`), and nothing new waits. → saw:
 
+## T235 — A unit takes the draft of the area it is placed in  ·  Needs: no new build (the JS update T235 publishes; launch the app twice). Do this **before placing Level 02 and above**
+
+- [ ] **The list says the area.** Setup ▸ Place devices ▸ Level 02: a model the riser draws in several areas is one row per area — `PI1002 · AREA 55 · ×30`, `PI1002 · AREA 45 · ×4`, … Why: you can see which area's units are left. → saw:
+- [ ] **A dashed pin belongs to its own area.** Tap a dashed `PI1002` pin in the middle of the concourse: the row that lights up is the area that pin stands in (AREA 55 there), not the first `PI1002` row. Try one near the edge of the building (AREA 44 or 66). → saw:
+- [ ] **A spot picked by hand moves the row.** Select `P-DOC-C-SR · AREA 44`, then tap the plan somewhere in the middle (Area 55): the selected row changes to `P-DOC-C-SR · AREA 55` before you confirm. Why: a unit placed by hand takes its own area's draft too. → saw:
+- [ ] **Connections land on the right unit.** Place Level 02's four EBDKs and two Foundry panels in different areas: each card ▸ Connections shows its own area's feed, panic run and DMX (the riser's, cell by cell) — nothing piled on the first one placed (T234). → saw:
+- [ ] **Unison hosts.** After the stations of two areas are placed, their proposed Unison runs (card ▸ Connections) go to the host of their own area's chain. → saw:
+- [ ] **Near a match line.** A unit placed right at a match line may take the neighbouring area's draft when its own area's are used up; the list then shows a unit left in an area where the plan prints none. Say where it happened: those are the ones to look at. → saw:
+- [ ] **Two stations side by side.** Two `PI1002` printed within a few feet of each other show one dashed pin; the second is placed by hand at its symbol (it takes the right area by itself). → saw:
+- [ ] **The Tower is unchanged.** Tower ▸ Place devices ▸ any level: rows and dashed pins as before, no "AREA" in any row. → saw:
+
+Decision D333 (3) **Default**: where the plan prints more units of a model than the riser counts in an area, the units nearest a neighbouring area with room take its draft (counting decides, not a line). Approve / change:
+Decision D333 (6) **Default**: T233 (a panel name printed without its number) is not built; areas tell the panels apart. Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

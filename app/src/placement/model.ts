@@ -73,6 +73,9 @@ export type UnplacedDraft = ItemBase & {
   deviceCategory: string | null;
   accessories: DraftAccessory[];
   name: string | null;
+  /** The riser cell it was read in (`TICKETING LVL - AREA 44`, `source_ref.cell`), and the number it ends with (T235). */
+  cell?: string | null;
+  area?: string | null;
 };
 
 export type UnplacedItem = UnplacedDevice | UnplacedDraft;
@@ -196,6 +199,8 @@ type DraftRec = {
   /** Put in the pool by a person (`project_pool`, T143): its level code no longer counts. */
   pooledByHand: boolean;
   accessories: DraftAccessory[];
+  /** The riser cell it was read in (`source_ref.cell`, D317 (2)). */
+  cell: string | null;
 };
 
 type Computed = {
@@ -262,6 +267,7 @@ async function compute(store: Store, projectId: string): Promise<Computed> {
       notOnSheet: truthy(r.not_on_sheet),
       pooledByHand: str(r.level_basis) === POOL_BASIS,
       accessories: accessoriesOf(r.accessories),
+      cell: str(ref?.cell),
     };
     // a floor the project lacks (`code:09`) is nowhere to place it
     if (!rec.levelId && rec.levelCode && !rec.pooledByHand) continue;
@@ -378,6 +384,8 @@ export async function loadUnplaced(store: Store, projectId: string, levelId: str
     libraryTypeId: d.typeId,
     deviceCategory: d.deviceCategory,
     accessories: d.accessories,
+    cell: d.cell,
+    area: areaOfCell(d.cell),
   });
   const order = (a: UnplacedDraft, b: UnplacedDraft) => Number(a.pool) - Number(b.pool) || a.title.localeCompare(b.title, 'en', { numeric: true }) || a.draftId.localeCompare(b.draftId);
   const drafts = c.drafts.filter((d) => (d.levelId === levelId || (!d.levelId && inScope(level))) && d.remaining > 0).map(draftItem).sort(order);
@@ -410,11 +418,154 @@ export function rolesIn(u: LevelUnplaced): Role[] {
 /** Units an item stands for in the list: 1 for a device, the units left for a draft. */
 export const unitsOf = (i: UnplacedItem): number => (i.kind === 'device' ? 1 : i.remaining);
 
-/** How a row reads: `06M-04 · CT06LCPA`, `ERP24-FT-241P · Echo Relay Panel 24 · ×1`, `PI1002 · pool ×120` — the type's name after the model (T127). */
+/** How a row reads: `06M-04 · CT06LCPA`, `ERP24-FT-241P · Echo Relay Panel 24 · ×1`, `PI1002 · pool ×120` — the type's name after the model (T127), then the riser cell a draft was read in (`PI1002 · AREA 55 · ×7`, T235). */
 export function itemLine(i: UnplacedItem): string {
   if (i.kind === 'device') return [i.label, i.panelName ?? i.model ?? i.category, i.typeName].filter(Boolean).join(' · ');
   const what = i.name && i.model && i.name !== i.model ? `${i.name} (${i.model})` : i.title;
-  return [what, i.typeName, `${i.pool ? 'pool ' : ''}×${i.remaining}`].filter(Boolean).join(' · ');
+  return [what, i.typeName, cellTail(i.cell), `${i.pool ? 'pool ' : ''}×${i.remaining}`].filter(Boolean).join(' · ');
+}
+
+// ------------------------------------------------------------------ the plan's areas (T235, D333)
+
+/**
+ * One source sheet of a composite plan as the riser's cells name it: `key` is the number its
+ * cell ends with (`44` for `TICKETING LVL - AREA 44`, drawn on source sheet `BP-EL3.144`), the
+ * rectangle the part of the sheet nearest its label.
+ */
+export type SheetArea = { key: string; label: string; x0: number; y0: number; x1: number; y1: number };
+
+/** Labels nearer than this (sheet pt) in one direction stand in one row or column of sheets. */
+export const AREA_MIN_GAP_PT = 300;
+
+/** The number a riser cell ends with (`TICKETING LVL - AREA 44` → `44`); null when it ends with none. */
+export function areaOfCell(cell: string | null | undefined): string | null {
+  return /(\d+)\s*$/.exec(cell ?? '')?.[1] ?? null;
+}
+
+/** What a row says of a draft's cell: its last part (`AREA 44`). */
+export function cellTail(cell: string | null | undefined): string | null {
+  const tail = (cell ?? '').split(' - ').pop()?.trim();
+  return tail ? tail : null;
+}
+
+function bands(values: readonly number[]): { centres: number[]; lines: number[] } {
+  const vs = [...values].sort((a, b) => a - b);
+  let widest = 0;
+  for (let i = 1; i < vs.length; i++) widest = Math.max(widest, vs[i]! - vs[i - 1]!);
+  const gap = Math.max(AREA_MIN_GAP_PT, 0.4 * widest);
+  const groups: number[][] = [];
+  for (const v of vs) {
+    const last = groups[groups.length - 1];
+    if (last && v - last[last.length - 1]! < gap) last.push(v);
+    else groups.push([v]);
+  }
+  const centres = groups.map((g) => g.reduce((a, b) => a + b, 0) / g.length);
+  return { centres, lines: centres.slice(1).map((c, i) => (c + centres[i]!) / 2) };
+}
+
+/**
+ * The areas of a composite sheet, from the labels of its source sheets (`features.boundary_labels`,
+ * one per sheet, D100): the labels stand in rows and columns, and an area reaches halfway to the
+ * next row and column. The lines are not the drawing's match lines — a label sits where its sheet
+ * shows most, up to a few hundred points off — so an area is never read alone: `areaOwners` weighs
+ * every printed unit against the units the riser counts per area. Empty for a sheet of one source.
+ */
+export function sheetAreas(features: Partial<Pick<SheetFeatures, 'boundary_labels'>>): SheetArea[] {
+  const labels = (features.boundary_labels ?? []).flatMap((b) => {
+    const digits = /(\d+)\D*$/.exec(b.text)?.[1];
+    return digits ? [{ ...b, digits }] : [];
+  });
+  if (labels.length < 2) return [];
+  const cols = bands(labels.map((b) => b.x));
+  const rows = bands(labels.map((b) => b.y));
+  const nearest = (centres: number[], v: number) => centres.reduce((best, c, i) => (Math.abs(c - v) < Math.abs(centres[best]! - v) ? i : best), 0);
+  const edge = (lines: number[], i: number): [number, number] => [i > 0 ? lines[i - 1]! : -Infinity, i < lines.length ? lines[i]! : Infinity];
+  return labels.map((b) => {
+    const [x0, x1] = edge(cols.lines, nearest(cols.centres, b.x));
+    const [y0, y1] = edge(rows.lines, nearest(rows.centres, b.y));
+    return { key: b.digits, label: b.text, x0, y0, x1, y1 };
+  });
+}
+
+/** The sheet's area a cell number names: the one source sheet whose number ends with it (`44` → `BP-EL3.144`). */
+export function areaFor(areas: readonly SheetArea[], cellNumber: string | null | undefined): SheetArea | null {
+  if (!cellNumber || cellNumber.length < 2) return null;
+  const hits = areas.filter((a) => a.key.endsWith(cellNumber));
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/** How far (sheet pt) a point is from an area; 0 inside. */
+export function areaDistance(a: SheetArea, p: Point): number {
+  return Math.hypot(Math.max(a.x0 - p.x, 0, p.x - a.x1), Math.max(a.y0 - p.y, 0, p.y - a.y1));
+}
+
+/** Rows to columns at the least total cost (rows ≤ columns): the Hungarian algorithm. */
+function assignRows(cost: readonly (readonly number[])[]): number[] {
+  const n = cost.length;
+  const m = cost[0]?.length ?? 0;
+  const u = new Array<number>(n + 1).fill(0);
+  const v = new Array<number>(m + 1).fill(0);
+  const p = new Array<number>(m + 1).fill(0);
+  const way = new Array<number>(m + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array<number>(m + 1).fill(Infinity);
+    const used = new Array<boolean>(m + 1).fill(false);
+    do {
+      used[j0] = true;
+      const i0 = p[j0]!;
+      let delta = Infinity;
+      let j1 = 0;
+      for (let j = 1; j <= m; j++) {
+        if (used[j]) continue;
+        const cur = cost[i0 - 1]![j - 1]! - u[i0]! - v[j]!;
+        if (cur < minv[j]!) {
+          minv[j] = cur;
+          way[j] = j0;
+        }
+        if (minv[j]! < delta) {
+          delta = minv[j]!;
+          j1 = j;
+        }
+      }
+      for (let j = 0; j <= m; j++) {
+        if (used[j]) {
+          u[p[j]!] = u[p[j]!]! + delta;
+          v[j] = v[j]! - delta;
+        } else minv[j] = minv[j]! - delta;
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do {
+      const j1 = way[j0]!;
+      p[j0] = p[j1]!;
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+  const out = new Array<number>(n).fill(-1);
+  for (let j = 1; j <= m; j++) if (p[j]) out[p[j]! - 1] = j - 1;
+  return out;
+}
+
+/**
+ * Which unit goes to which draft, by area (T235, D333): the `points` (the places a model is
+ * printed, or pinned) against the `slots` (one per unit a draft still has, with its area), so
+ * that the distances from each point to its draft's area add up to the least. Counting does the
+ * work the rough area lines cannot: the riser says how many units an area has, so a point just
+ * across a line still lands in its own area when its neighbour's units are spoken for. Returns,
+ * per point, the index of its slot, or -1 where there are more points than slots.
+ */
+export function assignToAreas(points: readonly Point[], slots: readonly SheetArea[]): number[] {
+  if (!points.length || !slots.length) return points.map(() => -1);
+  const cost = (p: Point, a: SheetArea) => areaDistance(a, p);
+  if (points.length <= slots.length) return assignRows(points.map((p) => slots.map((a) => cost(p, a))));
+  const bySlot = assignRows(slots.map((a) => points.map((p) => cost(p, a))));
+  const out = points.map(() => -1);
+  bySlot.forEach((point, slot) => {
+    if (point >= 0) out[point] = slot;
+  });
+  return out;
 }
 
 // ------------------------------------------------------------------ proposals from text tags
@@ -466,8 +617,14 @@ function sameVariant(a: string, b: string, model: string): boolean {
  * An item whose own panel tag is printed takes a model only beside that tag (passes 1, 2, 4). Every
  * word goes to one item, every item gets as many as it has units: a ×n draft one proposal per
  * matching word. Nothing is written until a person confirms one.
+ *
+ * **By area (T235, D333).** On a composite whose source sheets are labelled, drafts of one model
+ * read in different riser cells share the words that print the model by area (`assignToAreas`):
+ * a word goes to the draft whose area it stands in, as many per draft as it has units, and the
+ * passes keep to that. Before, the first draft of a model took the first words in reading order,
+ * whatever their area — and the device took that draft's cables and Unison host with it.
  */
-export function tagProposals(features: Pick<SheetFeatures, 'tags'>, items: readonly UnplacedItem[], pins: readonly Point[], types: DeviceTypes = new Map()): Proposal[] {
+export function tagProposals(features: Pick<SheetFeatures, 'tags'> & Partial<Pick<SheetFeatures, 'boundary_labels'>>, items: readonly UnplacedItem[], pins: readonly Point[], types: DeviceTypes = new Map()): Proposal[] {
   type Tag = { text: string; key: string; at: Point; type: DeviceType | null };
   const tags: Tag[] = [];
   for (const t of features.tags) {
@@ -493,16 +650,40 @@ export function tagProposals(features: Pick<SheetFeatures, 'tags'>, items: reado
     left.set(i.key, (left.get(i.key) ?? 0) - 1);
     out.push({ key: `${i.key}@${n}`, itemKey: i.key, at: t.at, tag: t.text, guess });
   };
+  const isModelOf = (i: UnplacedItem, t: Tag) => !!i.model && looseKey(t.text) === looseKey(i.model);
+  const isTypeOf = (i: UnplacedItem, t: Tag) => !!t.type && t.type.id === i.libraryTypeId && sameVariant(t.key, tagKey(i.model), t.type.model);
+  // the draft of the area a word stands in (T235, D333): the riser's drafts of one model, each read
+  // in its own cell, share the words that print that model out by area — every pass below keeps to it
+  const owner = new Map<number, string>();
+  const areas = sheetAreas(features);
+  if (areas.length) {
+    const groups = new Map<string, { item: UnplacedDraft; area: SheetArea }[]>();
+    for (const i of open) {
+      const area = i.kind === 'draft' ? areaFor(areas, i.area) : null;
+      if (i.kind !== 'draft' || !area || !i.model) continue;
+      const k = `${looseKey(i.model)}|${i.libraryTypeId ?? ''}`;
+      groups.set(k, [...(groups.get(k) ?? []), { item: i, area }]);
+    }
+    for (const group of groups.values()) {
+      const first = group[0]!.item;
+      const words = tags.flatMap((t, n) => (isModelOf(first, t) || isTypeOf(first, t) ? [n] : []));
+      const slots = group.flatMap((g) => Array.from({ length: unitsOf(g.item) }, () => g));
+      assignToAreas(words.map((n) => tags[n]!.at), slots.map((g) => g.area)).forEach((slot, w) => {
+        if (slot >= 0) owner.set(words[w]!, slots[slot]!.item.key);
+      });
+    }
+  }
+  const mine = (i: UnplacedItem, n: number) => (owner.get(n) ?? i.key) === i.key;
   const pass = (among: readonly UnplacedItem[], fits: (i: UnplacedItem, t: Tag) => boolean) => {
     for (const i of among) {
       tags.forEach((t, n) => {
-        if ((left.get(i.key) ?? 0) <= 0 || used.has(n) || !fits(i, t)) return;
+        if ((left.get(i.key) ?? 0) <= 0 || used.has(n) || !mine(i, n) || !fits(i, t)) return;
         give(i, t, n);
       });
     }
   };
-  const isModel = (i: UnplacedItem, t: Tag) => !!i.model && looseKey(t.text) === looseKey(i.model);
-  const isType = (i: UnplacedItem, t: Tag) => !!t.type && t.type.id === i.libraryTypeId && sameVariant(t.key, tagKey(i.model), t.type.model);
+  const isModel = isModelOf;
+  const isType = isTypeOf;
   pass(open, (i, t) => isModel(i, t) && atOwn(i, t));
   pass(open, (i, t) => isType(i, t) && atOwn(i, t));
   pass(open, (i, t) => !!i.panelName && t.key === tagKey(i.panelName));
@@ -523,6 +704,31 @@ export function tagProposals(features: Pick<SheetFeatures, 'tags'>, items: reado
     if (n >= 0) give(i, tags[n]!, n, true);
   }
   return out;
+}
+
+/**
+ * The row a spot on the sheet belongs to (T235, D333), given the row a person selected: where the
+ * sheet has areas and the selected draft was read in one, the draft of the same model whose area
+ * the spot is nearest to — units left only — so a unit placed by hand takes its own area's draft
+ * as a proposal does. A spot on a printed word that the proposals gave to a draft takes that
+ * draft. Any other row, and a sheet with no areas, is returned as it is.
+ */
+export function itemForSpot(features: Pick<SheetFeatures, 'tags'> & Partial<Pick<SheetFeatures, 'boundary_labels'>>, items: readonly UnplacedItem[], selected: UnplacedItem, spot: Point, proposals: readonly Proposal[] = []): UnplacedItem {
+  if (selected.kind !== 'draft' || !selected.model) return selected;
+  const areas = sheetAreas(features);
+  if (!areaFor(areas, selected.area)) return selected;
+  const same = items.flatMap((i) => {
+    const area = i.kind === 'draft' && unitsOf(i) > 0 && i.model && looseKey(i.model) === looseKey(selected.model) && i.libraryTypeId === selected.libraryTypeId ? areaFor(areas, i.area) : null;
+    return area ? [{ item: i, area }] : [];
+  });
+  const at = proposals.find((p) => Math.hypot(p.at.x - spot.x, p.at.y - spot.y) <= TAG_TAKEN_PT && same.some((s) => s.item.key === p.itemKey));
+  if (at) return same.find((s) => s.item.key === at.itemKey)!.item;
+  let best: { item: UnplacedItem; d: number } | null = null;
+  for (const s of same) {
+    const d = areaDistance(s.area, spot);
+    if (!best || d < best.d || (d === best.d && s.item.key === selected.key)) best = { item: s.item, d };
+  }
+  return best?.item ?? selected;
 }
 
 export type { DeviceTypes };

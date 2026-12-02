@@ -91,7 +91,7 @@ import type { ItemKind } from '../items/actions';
 import { ItemEditor } from '../items/ItemEditor';
 import { AddDevicePanel } from '../additions/AddDevicePanel';
 import { PlacePanel } from '../placement/PlacePanel';
-import { loadUnplaced, tagProposals, type LevelUnplaced, type Proposal } from '../placement/model';
+import { itemForSpot, loadUnplaced, tagProposals, type LevelUnplaced, type Proposal } from '../placement/model';
 import { INK_COLORS, PHOTO_MARK_COLOR, photoMarkAt } from '../ink/geometry';
 import { InkCapture, type InkTool } from '../ink/InkCapture';
 import { createInkBus } from '../ink/touches';
@@ -569,6 +569,24 @@ export function PlanScreen(props: PlanScreenProps) {
     const pins = plan.devices.filter((d) => d.pin).map((d) => d.pin!);
     return tagProposals(plan.sheet.features, unplaced.items, pins, unplaced.types);
   }, [placing, unplaced, plan]);
+  /**
+   * A spot chosen by hand (T235): the row becomes the draft of the area the spot is in, where the
+   * sheet has areas and the selected draft was read in one (`itemForSpot`).
+   */
+  const placeAt = useCallback(
+    (at: { x: number; y: number }) => {
+      const selected = unplaced?.items.find((i) => i.key === placeKey);
+      if (selected && unplaced && plan?.sheet) {
+        const item = itemForSpot(plan.sheet.features, unplaced.items, selected, at, proposals);
+        if (item.key !== selected.key) {
+          console.log(`[plan] place: ${selected.key} → ${item.key}, the draft of the spot's area`);
+          setPlaceKey(item.key);
+        }
+      }
+      setPlaceSpot(at);
+    },
+    [unplaced, plan, placeKey, proposals],
+  );
   /** The printed tag behind the chosen spot when it is a guess by role (D234 (3)). */
   const spotGuess = useMemo(() => {
     if (!placeKey || !placeSpot) return null;
@@ -757,7 +775,7 @@ export function PlanScreen(props: PlanScreenProps) {
           return;
         }
         const whole = sheetRect(vp);
-        if (placeKey && at.x >= 0 && at.y >= 0 && at.x <= whole.width && at.y <= whole.height) setPlaceSpot(at);
+        if (placeKey && at.x >= 0 && at.y >= 0 && at.x <= whole.width && at.y <= whole.height) placeAt(at);
         return;
       }
       // Grid panel, idle (T203): a tap on a set's line or bubble selects its row (again: clears);
@@ -837,7 +855,7 @@ export function PlanScreen(props: PlanScreenProps) {
         focusSheetRect(focusRect(points, size, REVEAL_ZOOM), true);
       }
     },
-    [renderPins, size, prefs.layers.pins, prefs.layers.ink, select, focusSheetRect, moving, editor, plan, onEdited, press, adding, ink.others, ink.mine, props.blobs, pinConflict, gridOpen, gridMode, gridPending, deviceById, placing, proposals, placeKey],
+    [placeAt, renderPins, size, prefs.layers.pins, prefs.layers.ink, select, focusSheetRect, moving, editor, plan, onEdited, press, adding, ink.others, ink.mine, props.blobs, pinConflict, gridOpen, gridMode, gridPending, deviceById, placing, proposals, placeKey],
   );
 
   /** Where a long press is, as the menu needs it; null off the sheet. */
@@ -946,8 +964,8 @@ export function PlanScreen(props: PlanScreenProps) {
     if (!inside || !vp || !local) return;
     const at = apply(viewToSheet(vp), local);
     const whole = sheetRect(vp);
-    if (at.x >= 0 && at.y >= 0 && at.x <= whole.width && at.y <= whole.height) setPlaceSpot(at);
-  }, []);
+    if (at.x >= 0 && at.y >= 0 && at.x <= whole.width && at.y <= whole.height) placeAt(at);
+  }, [placeAt]);
 
   // --- TP-6 bench: 100 zoom cycles between fit and ×4 around the sheet centre (dev only)
   const [cycles, setCycles] = useState<number | null>(null);
