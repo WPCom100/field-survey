@@ -1191,6 +1191,25 @@ Decision D329 **Default** parts: a pick on the card is stored on the device and 
 
 Decision D330 (2) **Default**: a gone project's local data is hidden, not deleted, so a wrong server address or a restore cannot destroy anything; it returns if the server lists it again. Approve / change: 
 
+## T230 — A heavy plan sheet: the server stays up, the sheet imports, its grid is read  ·  Needs: no new build (a server deploy only; nothing changes in the app)
+
+- [ ] **Before the upload: the room codes.** IAH's Level 01 prints its rooms as `B.P150.37` and `S.W101`; the Tower's pattern does not match them, and rooms are read at upload only. Vocabulary → Room code patterns → add `[A-Z]\.[A-Z]\d{3}(?:\.\d{2})?` to the IAH project first. (Leave it out and the plan still imports, with no rooms.) → saw:
+- [ ] **The upload no longer stops anything.** Setup ▸ Sources ▸ Floor plans ▸ Level 01 ▸ choose `L1 Ticketing Lighting Plan EL3 - Composite (vector).pdf` again. It reads "running" for about half an hour (T232 is the task for that). Meanwhile the status bar stays **Synced**, an edit in the IAH project syncs within seconds, and a second upload (Level 02) is accepted and waits its turn. Why: on 2026-12-02 this upload took every iPad offline for half an hour. → saw:
+- [ ] **It finishes.** The import ends "done" (not "Failed: the server stopped twice…"), and Level 01 opens its plan. → saw:
+- [ ] **The plan is readable.** The sheet is a picture at 133 dpi (it is 143 × 99 inches; 200 dpi would be past the 250-megapixel cap). Zoom to a device label and a fixture tag: readable? Pan and zoom: smooth? → saw:
+- [ ] **One grid, the building's.** ⌗ Grid lists one set, `P17–P29 / PA1–PA'1`, calibrated (no three-tap needed), and nothing else — before the fix it would have listed 64 wrong ones. → saw:
+- [ ] **Drawing Position is right.** Place or tap a pin between column lines P3 and P4, row lines PA and PB: it reads `Grid P3-P4 / PA-PB`. Then one in the mirrored half (between `P6'` and `P5'`) and one on a half-line (`PF5`): do they read as the plan prints them? → saw:
+- [ ] **Lines printed twice.** The sheets print `PJ'` and `PJ5` at two heights about 17 pt apart (different source sheets), so both stand in the row list. Which is the real line — or are they two lines the drawing mislabels? → saw:
+- [ ] **`P7'`.** It is not among the columns (not printed at two ends). Does the plan show it at all? → saw:
+- [ ] **Level 02.** `Level 02 Concourse - Composite (vector).pdf` (35 MB) imports the same way; its grid set(s) as listed: right? → saw:
+- [ ] **The Tower's Level 03, if it is ever uploaded again.** Its stored sheet is untouched. A new upload would list 3 grid sets (`A–MM / 13.5–1`, `A.–J. / 10.–1.`, `R.–K. / 16.–13.`) where the stored one lists 14: were the other eleven (`D–S` at odd angles, `D–DD / 1–6`) ever real grids on that floor? → saw:
+- [ ] **Tags.** The sheet's device tags were read with the Tower's tag patterns and your library (101 found on Level 01 with no library names). Setup ▸ Place devices on Level 01: are the proposed places real devices? If IAH's panels need a pattern (`H1NA`, `INV-1NA-1` are printed beside circuits), say which. → saw:
+
+Decision D331 (4) **Proposed**: a sheet the server cannot read is refused with a reason, never imported at a lower resolution (a lower resolution would not have helped this one). Approve / change: 
+Decision D331 (5) **Proposed**: a prefixed grid (`P1`, `PA`, `P9'`, `PF5`) is one set with its labels in the order the lines stand, as printed. Approve / change: 
+Decision D331 (6) **Proposed**: not a grid — a label ringed more than 24 times, a set of fewer than 8 labels, a set none of whose bubbles the plan shows. Approve / change: 
+Decision D331 (7) **Proposed**: the position reads columns first (`Grid P3-P4 / PA-PB`), columns being the lines that run up the sheet. Approve / change: 
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

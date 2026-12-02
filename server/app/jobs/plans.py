@@ -30,6 +30,13 @@ T77): one `set` of `features` per sheet whose tags changed, only `tags` replaced
 one gets the raster as its blob and `features.raster`, through ops, so the iPads download the new
 sheet; pins stay put. Everything is one transaction through the ordinary apply loop (`Push`,
 trusted, the requesting user); a failure leaves the project as it was.
+
+An upload is read **before** that transaction, not inside it (T230): the job looks up what the
+reading needs, ends its read transaction, runs the text pass and the raster with no transaction
+open and no lock held (each in a process of its own for a large file, `plan_stage`), and only
+then locks the project and writes the blobs and the ops. The Level 01 composite of IAH (5.84
+million page objects) took half an hour to read; while the job held the project's row lock for
+all of it, every commit of a row that names the project waited.
 """
 
 from __future__ import annotations
@@ -55,7 +62,7 @@ from app import vocab
 from app.auth import system_user, upsert_user
 from app.blobs import object_key
 from app.ids import uuid7
-from app.jobs import plan_analysis, plan_raster, runner
+from app.jobs import plan_analysis, plan_raster, plan_stage, runner
 from app.models import Blob, FieldHead, ImportBatch, Level, LibraryType, Project, Sheet, User, Vocab
 from app.storage import ObjectStore
 from app.sync import SERVER_INSTALL_ID, OpIn, Push, jsonable
@@ -192,15 +199,14 @@ def _head(session: Session, entity_id: uuid.UUID, field: str) -> uuid.UUID | Non
     )
 
 
-def _store_blob(session: Session, store: ObjectStore, data: bytes) -> tuple[str, bool]:
-    sha = hashlib.sha256(data).hexdigest()
+def _blob_row(session: Session, sha: str, size: int) -> bool:
+    """The `blob` row of bytes already in the object store; False when it was there."""
     if session.get(Blob, sha) is not None:
-        return sha, False
-    store.put_file(object_key(sha), io.BytesIO(data), PDF_MIME)
+        return False
     session.add(
         Blob(
             sha256=sha,
-            size=len(data),
+            size=size,
             mime=PDF_MIME,
             width=None,
             height=None,
@@ -209,7 +215,15 @@ def _store_blob(session: Session, store: ObjectStore, data: bytes) -> tuple[str,
         )
     )
     session.flush()
-    return sha, True
+    return True
+
+
+def _store_blob(session: Session, store: ObjectStore, data: bytes) -> tuple[str, bool]:
+    sha = hashlib.sha256(data).hexdigest()
+    if session.get(Blob, sha) is not None:
+        return sha, False
+    store.put_file(object_key(sha), io.BytesIO(data), PDF_MIME)
+    return sha, _blob_row(session, sha, len(data))
 
 
 @dataclass
@@ -232,13 +246,14 @@ def raster_display(display: bytes) -> DisplayRaster:
     (T141, D242). A PDF pdfium cannot count or render keeps its vector sheet (the text pass
     already read it); the stats say why."""
     try:
-        objects = plan_raster.page_objects(display)
+        parts = plan_raster.PageParts(display)  # the page one placed sheet at a time (T230)
+        objects = parts.measure()
     except (pdfium.PdfiumError, OSError, ValueError) as e:
         return DisplayRaster(None, {"objects": None, "raster": None, "raster_error": str(e)})
     if objects <= plan_raster.RASTER_MIN_OBJECTS:
         return DisplayRaster(None, {"objects": objects, "raster": None}, objects=objects)
     try:
-        r = plan_raster.rasterise(display)
+        r = plan_raster.rasterise(display, parts=parts)
     except (pdfium.PdfiumError, OSError, ValueError) as e:
         log.warning(json.dumps({"event": "plans_raster_failed", "error": str(e)}))
         return DisplayRaster(
@@ -252,9 +267,65 @@ def raster_display(display: bytes) -> DisplayRaster:
             "tiles": r.tiles,
             "bytes": len(r.pdf),
             "vector_bytes": len(display),
+            "parts": len(parts.pages),
         },
     }
     return DisplayRaster(r.pdf, stats, r.dpi, objects)
+
+
+@dataclass
+class _Read:
+    """One page of an upload as read before anything is written: the text pass and, for a
+    display sheet, the PDF the iPad shows with its raster."""
+
+    analysis: plan_analysis.SheetAnalysis
+    display: bytes | None = None
+    raster: DisplayRaster | None = None
+
+
+def _stage[T](what: str, fn: Callable[..., T], data: bytes, *args: Any, **kwargs: Any) -> T:
+    """A heavy stage (`plan_stage.run`); the child dying is the batch's failure, with a reason
+    the iPad shows, never the worker's."""
+    try:
+        return plan_stage.run(fn, data, *args, **kwargs)
+    except plan_stage.StageDied as e:
+        log.error(json.dumps({"event": "plans_stage_died", "stage": what, "bytes": len(data)}))
+        raise runner.ImportError_(
+            f"the server ran out of memory on this sheet ({what}); "
+            "upload it as a smaller or flattened PDF"
+        ) from e
+
+
+def read_sheets(
+    data: bytes,
+    sheet_kind: str,
+    patterns: plan_analysis.Patterns,
+    names: frozenset[str],
+) -> list[_Read]:
+    """The heavy part of an upload, over the PDF's bytes alone — no database, no object store,
+    so the job runs it with no transaction open (T230)."""
+    pages = range(1) if sheet_kind == "display" else range(plan_analysis.page_count(data))
+    out: list[_Read] = []
+    for i in pages:
+        try:
+            a = _stage(
+                "text pass",
+                plan_analysis.analyse_sheet,
+                data,
+                i,
+                boundaries=sheet_kind == "display",
+                patterns=patterns,
+                names=names,
+            )
+        except plan_analysis.SheetTooLarge as e:
+            raise runner.ImportError_(str(e)) from e
+        if sheet_kind != "display":
+            out.append(_Read(a))
+            continue
+        display = a.display_pdf or data
+        a.display_pdf = None  # held once, as `display`
+        out.append(_Read(a, display, _stage("raster", raster_display, display)))
+    return out
 
 
 PATTERN_LISTS = ("room_code_pattern", "tag_pattern")
@@ -302,28 +373,29 @@ def library_names(session: Session) -> frozenset[str]:
 
 
 def import_sheets(session: Session, store: ObjectStore, batch: ImportBatch) -> dict[str, Any]:
-    """Apply one queued plans batch inside the caller's transaction; returns its stats."""
+    """Apply one queued plans batch; returns its stats. Three steps (T230): what the reading
+    needs is looked up and that read transaction ended; the sheet is read with nothing held
+    (`read_sheets`); then the project is locked and everything is written in the caller's
+    transaction, which the caller commits."""
     if batch.kind != PLANS_KIND:
         raise runner.ImportError_(f"not a plans batch: {batch.kind}")
     files = batch.files or []
     if not files:
         raise runner.ImportError_("batch has no file")
     entry = files[0]
-    project = session.scalars(
-        select(Project).where(Project.id == batch.project_id).with_for_update()
-    ).first()
-    if project is None:
-        raise runner.ImportError_(f"unknown project {batch.project_id}")
+    batch_id, project_id = batch.id, batch.project_id
+    if session.get(Project, project_id) is None:
+        raise runner.ImportError_(f"unknown project {project_id}")
     level_id = uuid.UUID(str(entry.get("level_id")))
     sheet_kind = str(entry.get("sheet_kind") or "display")
     level = session.get(Level, level_id)
-    if level is None or level.project_id != project.id:
+    if level is None or level.project_id != project_id:
         raise runner.ImportError_(f"unknown level {level_id}")
 
     earlier = session.scalars(
         select(ImportBatch).where(
-            ImportBatch.project_id == project.id,
-            ImportBatch.id != batch.id,
+            ImportBatch.project_id == project_id,
+            ImportBatch.id != batch_id,
             ImportBatch.kind == PLANS_KIND,
             ImportBatch.job_state == "done",
         )
@@ -344,41 +416,63 @@ def import_sheets(session: Session, store: ObjectStore, batch: ImportBatch) -> d
 
     requester = session.get(User, batch.created_by_id) if batch.created_by_id else None
     user_id = (requester or system_user(session, "import")).id
-    ops = _Ops(project.id, user_id)
-    patterns, pattern_source, bad_patterns = project_patterns(session, project.id)
+    patterns, pattern_source, bad_patterns = project_patterns(session, project_id)
     names = library_names(session)
     title = Path(str(entry.get("name") or "sheet.pdf")).stem
-    pages = range(1) if sheet_kind == "display" else range(plan_analysis.page_count(data))
+    # Nothing is written yet (a new system user aside, which is kept): the read transaction ends
+    # here, so no lock and no transaction is held while the sheet is read.
+    session.commit()
+
+    read = read_sheets(data, sheet_kind, patterns, names)
+
+    # The bytes go to the object store before the lock as well (tens of megabytes to R2):
+    # content-addressed, so a second put of the same bytes changes nothing.
+    sizes: dict[str, int] = {}
+
+    def put(pdf: bytes) -> str:
+        sha = hashlib.sha256(pdf).hexdigest()
+        if sha not in sizes:
+            store.put_file(object_key(sha), io.BytesIO(pdf), PDF_MIME)
+            sizes[sha] = len(pdf)
+        return sha
+
+    source_sha = put(data) if sheet_kind != "display" else None
+    placed: list[tuple[str, str | None]] = []  # per display page: its PDF, its raster
+    for r in read:
+        if sheet_kind == "display":
+            assert r.display is not None and r.raster is not None
+            placed.append((put(r.display), put(r.raster.pdf) if r.raster.pdf else None))
+
+    # From here on one transaction, under the project's lock (the one `Push` takes): the level
+    # as it is now, the blob rows and the ops.
+    project = session.scalars(
+        select(Project).where(Project.id == project_id).with_for_update()
+    ).first()
+    if project is None:
+        raise runner.ImportError_(f"unknown project {project_id}")
+    level = session.get(Level, level_id)
+    if level is None or level.project_id != project.id:
+        raise runner.ImportError_(f"unknown level {level_id}")
+    ops = _Ops(project.id, user_id)
     sheets: list[dict[str, Any]] = []
     blobs_stored = 0
-    source_sha: str | None = None
-    for i in pages:
-        try:
-            a = plan_analysis.analyse_sheet(
-                data, i, boundaries=sheet_kind == "display", patterns=patterns, names=names
-            )
-        except plan_analysis.SheetTooLarge as e:
-            raise runner.ImportError_(str(e)) from e
+    for k, r in enumerate(read):
+        a = r.analysis
         features = a.features
         raster_stats: dict[str, Any] = {}
         if sheet_kind == "display":
-            display = a.display_pdf or data
-            raster = raster_display(display)
-            raster_stats = raster.stats
-            if raster.pdf is not None:
-                vector_sha, stored = _store_blob(session, store, display)
-                blobs_stored += int(stored)
-                sha, stored = _store_blob(session, store, raster.pdf)
-                features = {**features, "raster": raster.feature(vector_sha)}
-            else:
-                sha, stored = _store_blob(session, store, display)
+            assert r.raster is not None
+            raster_stats = r.raster.stats
+            sha, raster_sha = placed[k]
+            blobs_stored += int(_blob_row(session, sha, sizes[sha]))
+            if raster_sha is not None:  # the raster is the sheet's blob, the vector beside it
+                features = {**features, "raster": r.raster.feature(sha)}
+                sha = raster_sha
+                blobs_stored += int(_blob_row(session, sha, sizes[sha]))
         else:
-            if source_sha is None:
-                source_sha, stored = _store_blob(session, store, data)
-            else:
-                stored = False
+            assert source_sha is not None
             sha = source_sha
-        blobs_stored += int(stored)
+            blobs_stored += int(_blob_row(session, sha, sizes[sha]))
         sheet_id = ops.create(
             "sheet",
             {
@@ -386,7 +480,7 @@ def import_sheets(session: Session, store: ObjectStore, batch: ImportBatch) -> d
                 "kind": sheet_kind,
                 "blob": sha,
                 "page": a.page,
-                "title": title if len(pages) == 1 else f"{title} p.{a.page}",
+                "title": title if len(read) == 1 else f"{title} p.{a.page}",
                 "width_pt": round(a.width_pt, 2),
                 "height_pt": round(a.height_pt, 2),
                 "grid_sets": a.grid_sets,
@@ -446,7 +540,7 @@ def import_sheets(session: Session, store: ObjectStore, batch: ImportBatch) -> d
     }
     _event(
         "plans_applied",
-        batch=str(batch.id),
+        batch=str(batch_id),
         project=str(project.id),
         level=level.level,
         kind=sheet_kind,

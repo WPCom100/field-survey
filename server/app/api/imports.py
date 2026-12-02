@@ -27,7 +27,7 @@ StoreDep = Annotated[ObjectStore, Depends(get_object_store)]
 
 
 @router.post("", status_code=202)
-async def create_import(
+def create_import(
     session: SessionDep,
     store: StoreDep,
     user: Annotated[User, Depends(current_user)],
@@ -46,8 +46,11 @@ async def create_import(
     and cable drafts with Claude-read endpoints (T43) — or, with `kind=davinci`, DaVinci's
     `library.json` (plus the category mapping workbook as `categories`, else the last one
     uploaded; `retire_hand_made` soft-deletes the hand-made app-library types first, D199) for
-    app-library device-type drafts (T111). 202 with the batch; poll it by id."""
-    data = await file.read()
+    app-library device-type drafts (T111). 202 with the batch; poll it by id.
+
+    A plain `def`, like every route that touches the database (T230): its commit runs in the
+    thread pool, so a commit that waits on a lock never stops the event loop."""
+    data = file.file.read()
     if len(data) > settings.blob_max_bytes:
         raise HTTPException(413, {"error": "too_large", "max": settings.blob_max_bytes})
     if kind == davinci_library.DAVINCI_KIND:
@@ -55,7 +58,7 @@ async def create_import(
         if categories is not None:
             mapping_file = (
                 categories.filename or "DaVinci_categories.xlsx",
-                await categories.read(),
+                categories.file.read(),
             )
         try:
             batch = davinci_library.create_davinci_batch(
@@ -136,13 +139,13 @@ async def create_import(
 
 
 @router.post("/preview")
-async def preview_import(
+def preview_import(
     file: Annotated[UploadFile, File()],
     mapping: Annotated[str | None, Form()] = None,
 ) -> dict[str, Any]:
     """The column-mapping UI's first look (T28): headers, default matches and checks of the
     workbook under an optional `mapping`. Reads only; nothing is stored or queued."""
-    data = await file.read()
+    data = file.file.read()
     if len(data) > settings.blob_max_bytes:
         raise HTTPException(413, {"error": "too_large", "max": settings.blob_max_bytes})
     overrides = None

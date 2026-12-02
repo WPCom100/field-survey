@@ -12,7 +12,11 @@ iPad: Setup ▸ 3 Sources ▸ Floor plans ▸ Choose… (a PDF from Files)
   → POST /imports  multipart: project_id, kind=plans, level_id, sheet_kind=display|source, file
   → import_batch(kind="plans", job_state="queued"); the PDF is kept at imports/<batch>/<name>
 worker: plans.run_queued() → runner.run_batch(job=plans.import_sheets)
-  → plan_analysis.analyse_sheet() per page
+  → what the reading needs is looked up (level, patterns, library names), then that read
+       transaction ends: nothing is locked while the sheet is read (T230)
+  → plans.read_sheets(): plan_analysis.analyse_sheet() per page, then the raster — each in a
+       child process for a PDF of 1 MB or more (`plan_stage.run`)
+  → the project's row is locked (as every push locks it) and, in one transaction:
   → blob: the display PDF rewritten with the boundary OCG off (D100), or the source PDF as is;
        a display sheet over 400,000 page objects: its raster, the vector PDF kept beside it (T141)
   → ops through Push (trusted, the requesting user, change type Master edit, reason "Plan sheet upload"):
@@ -26,9 +30,29 @@ iPad: the next pull materialises the sheet; the blob queue prefetches display sh
 One batch is one PDF. **Display**: the first page only; the previous display sheet is soft-deleted
 (pins placed on it keep its id and show as "elsewhere" until moved — a follow-up carries them over).
 **Source**: one `sheet` per page, all on the same blob, text pass only. The same file (SHA-256) for
-the same level and kind is `skipped`. Everything is one transaction; a failure records the error
-on the batch and leaves the project untouched. CLI: `python -m app.jobs.plans <project> <level>
-<pdf> [--kind display|source] [--user NAME]`.
+the same level and kind is `skipped`. Everything written is one transaction; a failure records
+the error on the batch and leaves the project untouched. CLI: `python -m app.jobs.plans <project>
+<level> <pdf> [--kind display|source] [--user NAME]`.
+
+**Read first, lock last (T230, D331).** The job used to lock the project's row, then read the
+sheet. On 2026-12-02 the Level 01 composite of IAH Terminal B (33 MB, one page of 10,301 ×
+7,141 pt, 5.84 million page objects) took half an hour to read on the Droplet: the next upload's
+commit waited on that lock, and because `POST /imports` was `async def` its wait stopped the API's
+event loop — `/health` timed out and every iPad read offline. Now `import_sheets` looks up what
+the reading needs, commits (ending its read transaction), calls `read_sheets` over the PDF's
+bytes alone, and only then takes the project's lock and writes; the level is read again under
+the lock. A push or a second upload for the same project answers at once while a sheet is read
+(`test_the_sheet_is_read_with_no_lock_and_no_transaction`). Every route is a plain `def`
+(`test_no_route_runs_on_the_event_loop`), so a commit that does wait holds one thread of the
+pool, never the loop.
+
+**Stages in child processes (`plan_stage`, T230).** The text pass and the raster of a PDF of
+`ISOLATE_MIN_BYTES` = 1 MB or more each run in a spawned child process: the memory of a stage
+goes back to the system when it ends (Python kept 1.5 GB of the text pass while the raster ran),
+and a stage that still runs out of memory takes the child with it, not the worker — the batch
+fails with "the server ran out of memory on this sheet (text pass | raster); upload it as a
+smaller or flattened PDF" and the worker goes on to the next job (`plans_stage_died` in its
+log). A smaller PDF is read in the worker itself.
 
 **Re-reading the tags** (T140): `python -m app.jobs.plans retag <project> [--user NAME]` runs the
 tag pass again over every live sheet of the project from its stored PDF, with the project's
@@ -71,6 +95,20 @@ draws it at fit in 0.5 s against 7.4 s for the vector page).
   threshold is listed as `kept` with its count. On the Droplet: `docker compose exec -T worker
   python -m app.jobs.plans rasterise <project_id>`.
 
+**One placed sheet at a time (`plan_raster.PageParts`, T230).** A composite places its source
+sheets as form XObjects, each in a top-level `q <clip> W n … /fzFrmN Do Q` group of the page's
+content. pdfium keeps every object of a page it loads (≈ 300 bytes each): the IAH Level 01 page
+whole is 1.8 GB before a pixel is drawn, 2.06 GB at the raster's peak — over the worker's 2 GB
+by itself. `content_groups` splits the content into those groups (only when the stream is
+nothing else: anything drawn or set outside a group, an unbalanced `Q` or an inline image leaves
+the page whole), `split_page` appends one page per group to the PDF (same boxes and resources, at
+most `MAX_PARTS` = 256 runs of groups), and `PageParts` counts (`measure`), notes each part's
+height on the page, and `rasterise` draws the parts in order onto each band, loading a part only
+for the bands it reaches. The picture is the same (four pixels of 34 million differ by 1/255 on
+06M) and the count is the same. Peak memory, PC: IAH Level 01 2.06 GB → 0.69 GB (worker and
+child together 0.92 GB over the whole read, 10.4 min); Level 03 1.03 GB → 0.51 GB (and 28 s
+instead of 21 s for the raster).
+
 ## The text pass (`plan_analysis.analyse_sheet`)
 
 Vector sheets only (A11): pdfplumber words with font size and position, pdfplumber curves /
@@ -82,10 +120,18 @@ then dropped (`_PathSink`), keeping only a circle's box or a short segment's mid
 pdfplumber kept a dict per curve, line and rect: the 14 MB `Level 02 Concourse - Composite
 (vector).pdf` (143,000 characters, 1.33 million lines) took 4.9 GB on the PC and ran the Droplet's
 worker out of memory on 2026-10-19. Now it peaks at 600 MB (06M: 600 → 94 MB) with byte-identical
-output; most of what is left is the characters. A page drawing more than `MAX_CHARS` = 500,000
-characters fails the batch with "the sheet draws more than … characters" (`SheetTooLarge`), and the
-worker container has a 2 GB cap (`docker-compose.prod.yml`), so a sheet that still outgrows it
-kills the worker alone; the batch then fails on its second try (`imports.md`). Coordinates are
+output; most of what is left is the characters. **Since T230 the characters do not stay
+either**: pdfplumber kept each as a layout object and then as a dict (≈ 3 KB: 1.5 GB for the
+478,556 characters of the IAH Level 01 composite). When a placed sheet (a top-level form XObject)
+ends, `_PathSink` makes its characters into words with pdfplumber's own `extract_words` and lets
+them go; what the page draws outside every placed sheet is taken at the end. The words are
+the same on 06M and Level 03 (and with them the rooms and tags), and the pass peaks at 0.5 GB
+on IAH Level 01 (was 1.6 GB), 260 MB on Level 03 (was 380 MB). It still takes
+9 minutes there on the PC and about half an hour on the Droplet: three quarters of it is
+pdfminer's tokenizer over 5.7 million paths. A page drawing more than `MAX_CHARS` = 3,000,000
+characters fails the batch with "the sheet draws more than … characters" (`SheetTooLarge`), and
+the worker container has a 2 GB cap (`docker-compose.prod.yml`); a stage that outgrows it now
+ends its own child process and fails the batch with a reason (above). Coordinates are
 **sheet** coordinates (CropBox top-left origin, y down, PDF points — `app/src/plan/viewport.ts`).
 The composite overlays its source sheets, so text is often printed twice a point apart; words are
 deduplicated by (text, position within 1.5 pt).
@@ -107,6 +153,30 @@ stray circled detail number breaks the order and falls out; what is left may hol
 own A…H. An axis needs `MIN_LABELS` = 3 labels and a median spacing ≥ 40 pt (smaller is a key plan).
 Labels printed once (one edge only) are adopted afterwards when they sit on one of the axis's
 edges, in order, and are ringed like the rest.
+
+**A prefixed grid (T230, D331).** IAH Terminal B names every line with a `P` in front: columns
+`P1` … `P29`, rows `PA` … `PK`, a prime for the mirrored half (`P9'`, `PA'`) and a digit for a
+line between two (`PF5`, `PA'1`). `PREFIXED_RE` reads such a label where `LABEL_RE` does not
+match; the prefix is part of the family, and an axis pairs only with one of the **same prefix**
+(`OF`, `ON`, `OR` in a ring have no `O1`, `O2`, `O3` beside them). Such a grid does not run in
+the order of its labels — `P17, P18, P1 … P10, P9' … P1', P19 … P29` — so a prefixed family is
+**one axis in the order its lines stand**, every label as printed (a label two sheets print a
+few points apart stays twice). The stored set is as any other: the iPad reads labels and
+positions, never their order.
+
+**What is not a grid (T230).** On a dense sheet thousands of letters sit "in a ring" of the
+linework around them (17,574 short words on IAH Level 01; 64 sets, all wrong, in 50 s; the
+Tower's Level 03 read 14 sets, eleven of them such). Three rules — 06M keeps its three sets
+byte for byte, Level 03 keeps the same three and loses the eleven: a label ringed more than `MAX_LABEL_REPEATS` = 24
+times in one font is a symbol's letter, not a line (it forms no axis and is not adopted); a set
+needs `MIN_SET_LABELS` = 8 labels over its two axes; and an axis **no bubble of which the page
+shows** is dropped — every word knows whether a clip of the page hides it (`Word.shown`: the
+clip of its placed sheet's group and the form's /BBox, followed by `_PageInterpreter`), which is
+how the zone letters and numbers of each source sheet's border (`A`–`F` / `1`–`5`, cropped away
+on all of them) are told from a grid of the floor. A hidden bubble is still read and still
+calibrates: the cropped margin of an aligned sheet shows the same building (06M's rotated set
+needs two of them). **Columns are the lines that run up the sheet**, whichever axis is lettered
+(IAH letters its rows), so `West of` / `North of` mean what they say.
 
 **Sets** (D47) pair a lettered axis with a numbered one of the same style and size, with normals
 within 60° of perpendicular, each axis spanning at least half the other's bubbles (plus 1.5
@@ -204,6 +274,14 @@ old sheet, a source PDF → one sheet per page), refused uploads, the `/imports`
 the 06M, Level 02 and Level 03 composites with the catalogue's rows for what they print (each
 skipped when its fixture is missing; the 02 and 03 composites are ~15 MB each and read for about
 three minutes together); the job passing the project's and the app library's names; `retag`.
+`tests/test_plan_heavy.py` (T230): the job reads with no lock and no transaction (another
+session locks the project and queues an upload meanwhile), its stages in child processes, a dead
+child failing the batch and not the worker; `content_groups`, a composite counted and drawn part
+by part to the same picture, a page drawn outside its groups read whole; words made sheet by
+sheet equal to pdfplumber's, with `shown`; the prefixed grid in the order of its lines, the three
+"not a grid" rules; no route on the event loop. The IAH Level 01 sheet itself is one test, run
+with `FIELD_SURVEY_HEAVY=1` (ten minutes; `fixtures/IAH_L1_Ticketing_Composite_vector.pdf`).
+
 `tests/test_plan_raster.py` (T141): the raster keeps the CropBox, MediaBox and /Rotate and draws a
 square where the vector page does (rotated or not), images only; no seams between tiles at
 fractional zooms; the pixel cap; page objects inside forms; the job storing a heavy sheet as a

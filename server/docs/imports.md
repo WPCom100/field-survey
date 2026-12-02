@@ -30,6 +30,14 @@ it; if the worker dies (out of memory against its 2 GB cap, a deploy), `runner.r
 at the next worker start queues it again once (`stats.restarts: 1`). Dying a second time fails it
 with "the server stopped twice while reading this file, most likely out of memory; upload a
 smaller or flattened PDF", which the iPad shows as `Failed: …`. Logged as `import_recovered`.
+Since T230 a plan sheet's heavy stages run in child processes (`plans.md`), so a sheet that runs
+out of memory fails its batch at once with its own message and the worker never dies of it; this
+recovery is what remains for a deploy and for the other jobs.
+
+**No route waits on the event loop (T230).** `POST /imports`, `POST /imports/preview` and the
+blob chunk `PUT` were `async def` and ran their database and object-store calls on the loop: one
+commit waiting on a lock stopped every request, `/health` included (2026-12-02). They are plain
+`def` now, like every route (`tests/test_plan_heavy.py::test_no_route_runs_on_the_event_loop`).
 
 The worker picks the batch up within 5 s. From the server shell (the Droplet, before T28 exists):
 

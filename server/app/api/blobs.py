@@ -37,12 +37,21 @@ def status(sha: Sha, session: SessionDep) -> blobs.BlobOut:
         raise _fail(e) from e
 
 
+async def _raw_body(request: Request) -> bytes:
+    """The request's bytes, awaited on the event loop; the route that takes them is a plain
+    `def`, so its database and object-store calls run in the thread pool (T230)."""
+    return await request.body()
+
+
 @router.put("/{sha}/chunks/{n}")
-async def put_chunk(
-    sha: Sha, n: int, request: Request, session: SessionDep, store: StoreDep
+def put_chunk(
+    sha: Sha,
+    n: int,
+    data: Annotated[bytes, Depends(_raw_body)],
+    session: SessionDep,
+    store: StoreDep,
 ) -> blobs.BlobOut:
     """Raw bytes of chunk `n` (2 MB, the last one shorter), in any order."""
-    data = await request.body()
     try:
         return blobs.put_chunk(session, store, sha, n, data)
     except blobs.BlobError as e:

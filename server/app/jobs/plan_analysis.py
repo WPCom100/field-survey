@@ -37,9 +37,11 @@ from typing import Any
 
 import pdfplumber
 from pdfminer.converter import PDFPageAggregator
-from pdfminer.layout import LTLine, LTRect
+from pdfminer.layout import LTChar, LTContainer, LTLine, LTRect
 from pdfminer.pdfinterp import PDFPageInterpreter
+from pdfminer.utils import apply_matrix_pt, mult_matrix
 from pdfplumber.page import PDFPageAggregatorWithMarkedContent
+from pdfplumber.utils import extract_words
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, ContentStream, NameObject
 
@@ -66,8 +68,26 @@ LABEL_RE = re.compile(r"^(?P<core>[A-Z](?:\.\d)?|([A-Z])\2|\d{1,2}(?:\.\d)?)(?P<
 `C.` / `6.`.
 Two different letters (`OF`, `TO`, `IN`) are words in notes, never bubbles."""
 
+PREFIXED_RE = re.compile(r"^(?P<prefix>[A-Z])(?P<core>(?:[A-Z]|\d{1,2})'?\d?)$")
+"""A grid bubble label of a building that names its lines with a letter in front (T230; IAH
+Terminal B: columns `P1` … `P29`, rows `PA` … `PK`), with the marks such a grid adds: a prime
+for the mirrored half (`P9'`, `PA'`) and a digit for a line between two (`PF5`, `PA'1`). Read
+only where `LABEL_RE` does not match, and such a label is a word in a note far more often than
+a bubble (`OF`, `TO`, `F3`), so its family is held to more: see `find_grid_sets`."""
+
 MIN_LABELS = 3
 """An axis needs this many labels printed on two sheet edges before it counts as a grid."""
+
+MIN_SET_LABELS = 8
+"""A set needs this many labels over its two axes (T230): three letters and three numbers line up
+by chance among the thousands of ringed letters of a dense sheet (`RR`, `S`, `P` against `3`,
+`6`, `26` on the Level 01 composite of IAH); the smallest set of the Tower has ten."""
+
+MAX_LABEL_REPEATS = 24
+"""A label ringed more often than this on one sheet, in one font, is no grid label (T230): a
+grid line's bubble is printed at its two ends on each source sheet that shows it — 9 times at
+most on the Level 01 composite of IAH — while the letter of a device symbol or of a note runs
+into the hundreds (`N` 1,337 times there, each "ringed" by the linework around it)."""
 
 DEFAULT_ROOM_CODE_PATTERNS = (r"[A-Z]{2}\d{2}[A-Z]?-[A-Z0-9]{2,6}",)
 """Room codes as the Tower's drawings print them (`XX06M-1E05`). A project's own
@@ -84,9 +104,11 @@ DEFAULT_TAG_PATTERNS = (
 )
 """Device tags as the Tower's drawings print them; `vocab(tag_pattern)` replaces them (D240)."""
 
-MAX_CHARS = 500_000
-"""Characters one page may draw before the job gives up (T124): the 14 MB Level 02 composite
-draws 143,000; each one kept costs pdfplumber about 2 KB."""
+MAX_CHARS = 3_000_000
+"""Characters one page may draw before the job gives up (T124). It was 500,000 while pdfplumber
+kept every one (about 3 KB each: the Level 01 composite of IAH draws 478,556 and held 1.5 GB);
+since T230 a placed sheet's characters are let go once they are words, so this only stops a file
+that is not a drawing."""
 
 BOUNDARY_OCG_WORD = "boundar"
 DEDUPE_PT = 1.5
@@ -143,36 +165,54 @@ class Word:
     y1: float
     size: float
     upright: bool
+    shown: bool = True  # False: a clip of the page hides it (a placed sheet's cropped margin)
+
+
+RawWord = tuple[str, float, float, float, float, float, bool, bool]
+"""A pdfplumber word as the pass keeps it: text, x0, x1, top, bottom, size, upright, shown."""
+
+
+def _raw_words(chars: list[dict[str, Any]], shown: Any = None) -> list[RawWord]:
+    """pdfplumber's words of these characters; `shown(x, y)` (pdfplumber's coordinates) says
+    whether the page shows a word's centre."""
+    return [
+        (
+            w["text"],
+            w["x0"],
+            w["x1"],
+            w["top"],
+            w["bottom"],
+            float(w["size"]),
+            bool(w["upright"]),
+            shown is None or shown((w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2),
+        )
+        for w in extract_words(chars, extra_attrs=["upright", "size"])
+    ]
 
 
 def _page_words(page: pdfplumber.page.Page) -> list[Word]:
-    """pdfplumber words in sheet coordinates, duplicates from overlaid source sheets dropped."""
+    """pdfplumber words in sheet coordinates, duplicates from overlaid source sheets dropped.
+    After `_read_page` these are the words it made as it went (one placed sheet at a time, T230);
+    on a page it has not read, pdfplumber's own."""
+    raw: list[RawWord] | None = getattr(page, "_plan_words", None)
+    if raw is None:
+        raw = _raw_words(page.chars)
     cx, cy = page.cropbox[0], page.cropbox[1]
-    seen: set[tuple[str, int, int]] = set()
+    seen: dict[tuple[str, int, int], Word] = {}
     out: list[Word] = []
-    for w in page.extract_words(extra_attrs=["upright", "size"]):
-        text = w["text"].strip()
+    for text, wx0, wx1, top, bottom, size, upright, shown in raw:
+        text = text.strip()
         if not text:
             continue
-        x0, x1 = w["x0"] - cx, w["x1"] - cx
-        y0, y1 = w["top"] - cy, w["bottom"] - cy
+        x0, x1 = wx0 - cx, wx1 - cx
+        y0, y1 = top - cy, bottom - cy
         key = (text, round((x0 + x1) / 2 / DEDUPE_PT), round((y0 + y1) / 2 / DEDUPE_PT))
         if key in seen:
+            seen[key].shown |= shown  # the same word of two overlaid sheets: shown if either is
             continue
-        seen.add(key)
-        out.append(
-            Word(
-                text,
-                (x0 + x1) / 2,
-                (y0 + y1) / 2,
-                x0,
-                y0,
-                x1,
-                y1,
-                float(w["size"]),
-                bool(w["upright"]),
-            )
-        )
+        word = Word(text, (x0 + x1) / 2, (y0 + y1) / 2, x0, y0, x1, y1, size, upright, shown)
+        seen[key] = word
+        out.append(word)
     return out
 
 
@@ -228,17 +268,129 @@ class SheetTooLarge(ValueError):
     """A page past `MAX_CHARS`; the plans job fails the batch with this message (T124)."""
 
 
+CLIP_CELL = 32.0
+
+
+def _inside(poly: list[Point], x: float, y: float) -> bool:
+    """Even-odd: whether the point is inside the polygon."""
+    inside = False
+    x1, y1 = poly[-1]
+    for x2, y2 in poly:
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+        x1, y1 = x2, y2
+    return inside
+
+
+class _Clip:
+    """One clipping path of the page's own content, in pdfminer's page space: the union of its
+    subpaths, a rectangle as its box and anything else as a polygon, bucketed by height. A
+    composite clips every placed sheet to its part of the floor with thin rectangles (the Level
+    01 composite of IAH: 12,660 over 55 placed sheets)."""
+
+    def __init__(self, polys: list[list[Point]]):
+        self.rows: dict[int, list[tuple[float, float, float, float, list[Point] | None]]] = {}
+        for pts in polys:
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            rect = len(pts) == 4 and all(
+                min(abs(q[0] - x0), abs(q[0] - x1)) < 0.01
+                and min(abs(q[1] - y0), abs(q[1] - y1)) < 0.01
+                for q in pts
+            )
+            entry = (x0, y0, x1, y1, None if rect else pts)
+            for j in range(int(y0 // CLIP_CELL), int(y1 // CLIP_CELL) + 1):
+                self.rows.setdefault(j, []).append(entry)
+
+    @classmethod
+    def of_path(cls, path: Sequence[Sequence[Any]], ctm: Any) -> _Clip | None:
+        """The clip a `W` makes of the current path (`m`, `l`, curves by their end points)."""
+        polys: list[list[Point]] = []
+        for seg in path:
+            if seg[0] == "m":
+                polys.append([])
+            if len(seg) >= 3 and polys:
+                polys[-1].append(apply_matrix_pt(ctm, (float(seg[-2]), float(seg[-1]))))
+        polys = [q for q in polys if len(q) >= 3]
+        return cls(polys) if polys else None
+
+    def contains(self, x: float, y: float) -> bool:
+        for x0, y0, x1, y1, poly in self.rows.get(int(y // CLIP_CELL), ()):
+            if x0 <= x <= x1 and y0 <= y <= y1 and (poly is None or _inside(poly, x, y)):
+                return True
+        return False
+
+
+def _chars_in(items: Iterable[Any]) -> Iterable[LTChar]:
+    for o in items:
+        if isinstance(o, LTChar):
+            yield o
+        elif isinstance(o, LTContainer):
+            yield from _chars_in(o._objs)  # noqa: SLF001
+
+
 class _PathSink(PDFPageAggregatorWithMarkedContent):
     """pdfplumber's layout device, except that a painted path goes to `Rings` and never into the
     layout (T124): pdfplumber kept a dict per curve, line and rect, and the Level 02 composite's
-    1.3 million lines took the worker past 3 GB. Only the characters stay for `_page_words`."""
+    1.3 million lines took the worker past 3 GB.
+
+    Since T230 the characters do not stay either. A composite places its source sheets as form
+    XObjects; pdfplumber kept every character of every sheet as a layout object and then as a
+    dict (about 3 KB each: 1.5 GB on the Level 01 composite of IAH, 478,556 characters over 55
+    placed sheets). So when a placed sheet ends, its characters become words (`words`, made by
+    pdfplumber's own `extract_words`) and the layout lets them go; what the page draws outside
+    every placed sheet is taken at the end (`_read_page`).
+
+    A composite also crops each placed sheet to its part of the floor (a clip of the page, and
+    the form's own /BBox). What the crop hides is still read — the cropped margin of an aligned
+    sheet shows the same building, and its grid bubbles calibrate the grid (the Tower's 06M) —
+    but each word is marked `shown` or not, so that a "grid" no part of which the page shows
+    (the zone letters and numbers of a sheet's own border) is not taken for the floor's."""
 
     def __init__(self, pdf: pdfplumber.PDF, page: pdfplumber.page.Page, rings: Rings):
         super().__init__(pdf.rsrcmgr, pageno=page.page_number, laparams=pdf.laparams)
         self.rings = rings
+        self.page = page
         self.mb_x0, self.mb_top = float(page.mediabox[0]), float(page.mediabox[1])
         self.height = float(page.height)
         self.chars = 0
+        self.words: list[RawWord] = []
+        self.depth = 0
+        self.clips: tuple[_Clip, ...] = ()  # the page's clip, kept current by `_PageInterpreter`
+        self.box: _Clip | None = None  # the placed sheet's own /BBox
+
+    def _shown(self, x: float, top: float) -> bool:
+        """Whether the page shows a point given in pdfplumber's coordinates."""
+        if self.box is None and not self.clips:
+            return True
+        x, y = x - self.mb_x0, self.height + self.mb_top - top  # pdfminer's page space
+        if self.box is not None and not self.box.contains(x, y):
+            return False
+        return all(c.contains(x, y) for c in self.clips)
+
+    def begin_figure(self, name, bbox, matrix):  # type: ignore[no-untyped-def]
+        if self.depth == 0:
+            m = mult_matrix(matrix, self.ctm)
+            x0, y0, x1, y1 = (float(v) for v in bbox)
+            corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            self.box = _Clip([[apply_matrix_pt(m, c) for c in corners]])
+        self.depth += 1
+        super().begin_figure(name, bbox, matrix)
+
+    def end_figure(self, name):  # type: ignore[no-untyped-def]
+        figure = self.cur_item
+        super().end_figure(name)
+        self.depth -= 1
+        if self.depth == 0:  # one placed sheet read: its words, and the layout lets it go
+            self.take(figure._objs)  # noqa: SLF001
+            self.cur_item._objs.pop()  # noqa: SLF001
+            self.box = None
+
+    def take(self, items: Iterable[Any]) -> None:
+        """Characters into words, as pdfplumber makes them."""
+        chars = [self.page.process_object(c) for c in _chars_in(items)]
+        if chars:
+            self.words.extend(_raw_words(chars, self._shown))
 
     def paint_path(self, gstate, stroke, fill, evenodd, path):  # type: ignore[no-untyped-def]
         objs = self.cur_item._objs  # noqa: SLF001 - where pdfminer puts what it builds
@@ -260,13 +412,47 @@ class _PathSink(PDFPageAggregatorWithMarkedContent):
         return super().render_char(*args, **kwargs)
 
 
+class _PageInterpreter(PDFPageInterpreter):
+    """pdfminer's interpreter for the page's own content, following its clips (`W`, saved and
+    restored by `q` / `Q`) for `_PathSink`. A form XObject's content runs in a plain interpreter
+    (`dup`): the clips inside a placed sheet are its own drawing's and are not followed."""
+
+    def __init__(self, rsrcmgr, device: _PathSink):  # type: ignore[no-untyped-def]
+        super().__init__(rsrcmgr, device)
+        self.sink = device
+        self.saved: list[tuple[_Clip, ...]] = []
+
+    def dup(self) -> PDFPageInterpreter:
+        return PDFPageInterpreter(self.rsrcmgr, self.device)
+
+    def do_q(self) -> None:
+        self.saved.append(self.sink.clips)
+        super().do_q()
+
+    def do_Q(self) -> None:
+        if self.saved:
+            self.sink.clips = self.saved.pop()
+        super().do_Q()
+
+    def do_W(self) -> None:
+        clip = _Clip.of_path(self.curpath, self.ctm)
+        if clip is not None:
+            self.sink.clips = (*self.sink.clips, clip)
+
+    do_W_a = do_W
+
+
 def _read_page(pdf: pdfplumber.PDF, page: pdfplumber.page.Page) -> Rings:
-    """One pdfminer pass over the page: characters into pdfplumber's layout, paths into the
-    returned `Rings`."""
+    """One pdfminer pass over the page: characters into words (`_page_words` reads them), paths
+    into the returned `Rings`."""
     rings = Rings(float(page.cropbox[0]), float(page.cropbox[1]))
     device = _PathSink(pdf, page, rings)
-    PDFPageInterpreter(pdf.rsrcmgr, device).process_page(page.page_obj)
-    page._layout = device.get_result()  # noqa: SLF001 - pdfplumber reads its chars from here
+    _PageInterpreter(pdf.rsrcmgr, device).process_page(page.page_obj)
+    layout = device.get_result()
+    device.take(layout._objs)  # noqa: SLF001 - what the page draws outside every placed sheet
+    layout._objs = [o for o in layout._objs if not isinstance(o, LTChar | LTContainer)]  # noqa: SLF001
+    page._layout = layout  # noqa: SLF001 - pdfplumber must not read the page a second time
+    page._plan_words = device.words  # noqa: SLF001 - read by `_page_words`
     return rings
 
 
@@ -282,24 +468,30 @@ class Bubble:
     size: float
     x: float
     y: float
+    prefix: str = ""  # the letter in front of a prefixed label (`P` of `P12`, `PA'`)
+    shown: bool = True  # False: on a placed sheet's cropped margin (`Word.shown`)
+    symbol: bool = False  # ringed too often to be a grid line (`MAX_LABEL_REPEATS`)
 
 
 def _bubbles(words: list[Word]) -> list[Bubble]:
     out = []
     for w in words:
         m = LABEL_RE.match(w.text)
-        if not m:
+        prefixed = None if m else PREFIXED_RE.match(w.text)
+        if not m and not prefixed:
             continue
-        core = m.group("core")
+        core = (m or prefixed).group("core")  # type: ignore[union-attr]
         out.append(
             Bubble(
                 label=w.text,
                 core=core,
                 kind="alpha" if core[0].isalpha() else "num",
-                style="dot" if m.group("dot") else "plain",
+                style="dot" if m and m.group("dot") else "plain",
                 size=round(w.size * 2) / 2,
                 x=w.x,
                 y=w.y,
+                prefix=prefixed.group("prefix") if prefixed else "",
+                shown=w.shown,
             )
         )
     return out
@@ -316,6 +508,7 @@ class Axis:
     direction: Point  # unit direction of the grid lines
     labels: list[tuple[str, float, list[Bubble]]]  # (label, mean pos, bubbles) sorted by pos
     used: bool = False
+    prefix: str = ""
 
     @property
     def positions(self) -> list[float]:
@@ -398,7 +591,14 @@ def _circular_median(angles: list[float]) -> float:
 
 
 def label_key(core: str) -> float:
-    """Where a label sits in its natural order: `A`=1 … `Z`=26, `AA`=27, `G.9`=7.9, `13.5`=13.5."""
+    """Where a label sits in its natural order: `A`=1 … `Z`=26, `AA`=27, `G.9`=7.9, `13.5`=13.5;
+    of a prefixed label's core, `F5` = 6.5 and a prime a little after its line (`F'` = 6.05)."""
+    if "'" in core or (core[0].isalpha() and core[-1].isdigit() and "." not in core):
+        base, _, sub = core.partition("'")
+        prime = 0.05 if "'" in core else 0.0
+        if not sub and base[0].isalpha() and base[-1].isdigit():
+            base, sub = base[:-1], base[-1]
+        return label_key(base) + prime + (int(sub) / 10 if sub else 0.0)
     if core[0].isalpha():
         letters, _, frac = core.partition(".")
         n = 0
@@ -414,7 +614,7 @@ def _monotonic(
     """The longest run of labels whose natural order follows their position (ascending or
     descending) — what a real grid does; a stray label from a note breaks the order and is
     left out."""
-    keys = [label_key(LABEL_RE.match(m[0]).group("core")) for m in members]  # type: ignore[union-attr]
+    keys = [label_key(m[2][0].core) for m in members]
     best: list[int] = []
     for sign in (1, -1):
         n = len(keys)
@@ -464,6 +664,17 @@ def _axes_for_family(bubbles: list[Bubble]) -> list[Axis]:
                 if len(g) >= 2:
                     members.append((label, statistics.fmean(pos[i] for i in g), [bs[i] for i in g]))
         members.sort(key=lambda m: m[1])
+        if first.prefix:
+            # a prefixed grid runs in the order its lines stand, not the order of its labels
+            # (IAH: P17, P18, P1 … P10, P9' … P1', P19 … P29): one axis, as printed
+            if len({m[0] for m in members}) >= MIN_LABELS:
+                axis = Axis(
+                    first.kind, first.style, first.size, normal, direction, members, False,
+                    first.prefix,
+                )  # fmt: skip
+                if axis.spacing() >= MIN_SPACING_PT:
+                    axes.append(axis)
+            continue
         # runs: the longest ordered sequence is one grid; what is left may hold another (two
         # towers with their own A…H), stray circled numbers (detail callouts) fall through
         remaining = members
@@ -472,7 +683,10 @@ def _axes_for_family(bubbles: list[Bubble]) -> list[Axis]:
             if len(ordered) < MIN_LABELS:
                 break
             remaining = [m for m in remaining if m not in ordered]
-            axis = Axis(first.kind, first.style, first.size, normal, direction, ordered)
+            axis = Axis(
+                first.kind, first.style, first.size, normal, direction, ordered, False,
+                first.prefix,
+            )  # fmt: skip
             if axis.spacing() >= MIN_SPACING_PT:
                 axes.append(axis)
     return axes
@@ -519,6 +733,8 @@ def _adopt_singles(
             continue
         if b.kind != axis.kind or b.style != axis.style or b.size != axis.size:
             continue
+        if b.prefix != axis.prefix:
+            continue
         e = axis.edge_of(b)
         if not any(abs(e - edge) <= LINE_TOL_PT for edge in edges):
             continue
@@ -528,7 +744,7 @@ def _adopt_singles(
         if ringed and rings is not None and not rings.around(b.x, b.y):
             continue
         trial = sorted([*axis.labels, (b.label, p, [b])], key=lambda m: m[1])
-        if len(_monotonic(trial)) != len(trial):
+        if not axis.prefix and len(_monotonic(trial)) != len(trial):
             continue
         axis.labels = trial
         have.add(b.label)
@@ -539,22 +755,35 @@ def find_grid_sets(
     bubbles: list[Bubble], rings: Rings | None = None
 ) -> tuple[list[dict[str, Any]], set[int]]:
     """Grid sets from the bubble labels (D47): a lettered axis paired with a numbered one of the
-    same style and font, roughly perpendicular, each spanning the other's bubbles. Returns the
-    sets as stored JSON and the ids of the bubbles they claimed."""
-    families: dict[tuple[str, str, float], list[Bubble]] = defaultdict(list)
+    same style, font and prefix, roughly perpendicular, each spanning the other's bubbles.
+    Returns the sets as stored JSON and the ids of the bubbles they claimed."""
+    families: dict[tuple[str, str, float, str], list[Bubble]] = defaultdict(list)
     for b in bubbles:
         # a grid bubble is always drawn in a ring; a letter from a rotated note never is
         if rings is None or rings.around(b.x, b.y):
-            families[(b.kind, b.style, b.size)].append(b)
+            families[(b.kind, b.style, b.size, b.prefix)].append(b)
     axes: list[Axis] = []
-    for fam in families.values():
+    symbols: set[tuple[str, str, float, str, str]] = set()  # a family's labels ringed too often
+    for key, fam in families.items():
+        repeats: dict[str, int] = defaultdict(int)
+        for b in fam:
+            repeats[b.label] += 1
+        symbols.update((*key, lab) for lab, n in repeats.items() if n > MAX_LABEL_REPEATS)
+        fam = [b for b in fam if repeats[b.label] <= MAX_LABEL_REPEATS]
         if len(fam) >= 2 * MIN_LABELS:
             axes.extend(_axes_for_family(fam))
+    if symbols:
+        for b in bubbles:
+            b.symbol = (b.kind, b.style, b.size, b.prefix, b.label) in symbols
+        bubbles = [b for b in bubbles if not b.symbol]
+    # an axis no bubble of which the page shows is a placed sheet's own border (its zone letters
+    # and numbers, cropped away on every sheet), not a grid of the floor
+    axes = [ax for ax in axes if any(b.shown for _, _, bs in ax.labels for b in bs)]
 
     pairs: list[tuple[float, Axis, Axis]] = []
     for a in (ax for ax in axes if ax.kind == "alpha"):
         for b in (ax for ax in axes if ax.kind == "num"):
-            if a.style != b.style or a.size != b.size:
+            if a.style != b.style or a.size != b.size or a.prefix != b.prefix:
                 continue
             cos = abs(_dot(a.normal, b.normal))
             if cos > 0.5:
@@ -570,7 +799,13 @@ def find_grid_sets(
     for _, col, row in pairs:
         if col.used or row.used:
             continue
+        if len(col.labels) + len(row.labels) < MIN_SET_LABELS:
+            continue
         col.used = row.used = True
+        if abs(col.normal[0]) < abs(row.normal[0]):
+            # columns are the lines that run up the sheet, whichever axis is lettered (IAH
+            # letters its rows): "West of" / "North of" then mean what they say
+            col, row = row, col
         _orient(col, "col")
         _orient(row, "row")
         for bb in (bb for ax in (col, row) for _, _, bs in ax.labels for bb in bs):
@@ -1195,10 +1430,17 @@ def analyse_sheet(
         width, height = float(crop[2] - crop[0]), float(crop[3] - crop[1])
     bubbles = _bubbles(words)
     sets, taken = find_grid_sets(bubbles, rings)
+    # a prefixed label no set claimed is offered for snapping only where its prefix is a grid's
+    # (`PA1` beside IAH's `PA` … `PK`); anywhere else it is a word in a ring (`IN`, `C16`), as is
+    # a symbol's letter (thousands of them on the Level 01 composite of IAH)
+    prefixes = {b.prefix for b in bubbles if id(b) in taken}
     loose = [
         {"text": b.label, "x": round(b.x, 1), "y": round(b.y, 1)}
         for b in bubbles
-        if id(b) not in taken and rings.around(b.x, b.y)
+        if id(b) not in taken
+        and not b.symbol
+        and (not b.prefix or b.prefix in prefixes)
+        and rings.around(b.x, b.y)
     ]
     rooms = find_rooms(words, patterns)
     tags = find_tags(words, patterns, names)
@@ -1213,7 +1455,7 @@ def analyse_sheet(
     }
     stats = {
         "words": len(words),
-        "bubbles": len(bubbles),
+        "bubbles": sum(1 for b in bubbles if not b.prefix or b.prefix in prefixes),
         "grid_sets": len(sets),
         "auto_sets": sum(1 for s in sets if s["mode"] == "auto"),
         "rooms": len(rooms),

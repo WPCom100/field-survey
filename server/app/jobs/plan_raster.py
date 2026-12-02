@@ -14,20 +14,30 @@ XObject outside a tile's clip is skipped, so panning at high zoom decodes only t
 view. Each tile carries one extra pixel row and column of its neighbour, so no hairline seam shows
 where two tiles meet at a fractional device position.
 
+A composite is many source sheets placed on one page, each in its own `q … Q` group of the page's
+content (the Level 01 composite of IAH: 55 placed sheets, 5.84 million page objects). pdfium keeps
+every object of a page it has loaded, about 300 bytes each, so that page whole is 1.8 GB before a
+pixel is drawn. `PageParts` therefore reads the page **one group at a time** (T230): the same PDF
+with one extra page per group (same boxes, same resources), counted, measured and rendered in
+their order onto the same band, so what is in memory is one source sheet, never the composite. A
+page that draws anything outside a top-level group is read whole, as before.
+
 Pure functions over PDF bytes (pypdfium2 renders, Pillow encodes, the PDF is written by hand);
-memory stays at one band of `BAND_PX` rows plus the encoded tiles.
+memory stays at one band of `BAND_PX` rows, the part being drawn and the encoded tiles.
 """
 
 from __future__ import annotations
 
 import io
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, NameObject
 
 RASTER_MIN_OBJECTS = 400_000
 """Page objects (paths, text runs, images, shadings, in form XObjects too) above which a display
@@ -47,6 +57,12 @@ BAND_PX = 2048
 
 JPEG_QUALITY = 75
 
+MAX_PARTS = 256
+"""A page of more top-level groups than this is read in this many runs of consecutive groups."""
+
+PART_MARGIN_PT = 8.0
+"""A part is drawn on every band within this distance of its objects' bounds (stroke widths)."""
+
 
 @dataclass
 class Raster:
@@ -57,13 +73,125 @@ class Raster:
     tiles: int
 
 
+_TOKEN = re.compile(
+    rb"\s+|%[^\r\n]*"  # white space, a comment
+    rb"|\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)"  # a string, one level of nested parentheses
+    rb"|<<|>>|<[0-9A-Fa-f\s]*>|\[|\]"
+    rb"|/[^\s/<>\[\]()%]*|[^\s/<>\[\]()%]+",
+    re.S,
+)
+
+
+def content_groups(raw: bytes) -> list[tuple[int, int]] | None:
+    """The byte ranges of a content stream's top-level `q … Q` groups, when the stream is nothing
+    else: each then starts from the default graphics state and can be drawn by itself. None when
+    anything stands outside a group (a colour or a clip set there would carry into what
+    follows), when the groups do not balance, or on an inline image (its bytes are not tokens)."""
+    out: list[tuple[int, int]] = []
+    depth, start = 0, 0
+    for m in _TOKEN.finditer(raw):
+        t = m.group()
+        if t[:1].isspace() or t[:1] == b"%":
+            continue
+        if t == b"q":
+            if depth == 0:
+                start = m.start()
+            depth += 1
+        elif t == b"Q":
+            depth -= 1
+            if depth < 0:
+                return None
+            if depth == 0:
+                out.append((start, m.end()))
+        elif depth == 0 or t == b"BI":
+            return None
+    return out if depth == 0 else None
+
+
+def split_page(data: bytes, page_index: int = 0) -> tuple[bytes, list[int]] | None:
+    """The PDF with the page's top-level groups as pages of their own, appended after its pages
+    (each the same page with one run of groups as its content), and their indices in drawing
+    order. None when the page does not split (`content_groups`) or is a single group."""
+    reader = PdfReader(io.BytesIO(data))
+    page = reader.pages[page_index]
+    contents = page.get("/Contents")
+    if contents is None:
+        return None
+    contents = contents.get_object()
+    streams = contents if isinstance(contents, list) else [contents]
+    raw = b"\n".join(s.get_object().get_data() for s in streams)
+    groups = content_groups(raw)
+    if groups is None or len(groups) < 2:
+        return None
+    per = math.ceil(len(groups) / MAX_PARTS)
+    runs = [groups[i : i + per] for i in range(0, len(groups), per)]
+    writer = PdfWriter(clone_from=reader)
+    first = len(writer.pages)
+    for run in runs:
+        part = writer.add_page(page)  # a new page each time; its resources are cloned once
+        stream = DecodedStreamObject()
+        stream.set_data(raw[run[0][0] : run[-1][1]])
+        part[NameObject("/Contents")] = writer._add_object(stream)  # noqa: SLF001
+        if "/Annots" in part:
+            del part["/Annots"]
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue(), list(range(first, first + len(runs)))
+
+
+class PageParts:
+    """One page as pdfium is given it: part by part where it splits (`split_page`), else whole.
+    `measure()` counts the page objects and notes where each part draws; `rasterise` then loads a
+    part only for the bands it reaches."""
+
+    def __init__(self, data: bytes, page_index: int = 0):
+        try:
+            split = split_page(data, page_index)
+        except Exception:  # noqa: BLE001 - a page pypdf cannot take apart is read whole
+            split = None
+        self.data, self.pages = split if split else (data, [page_index])
+        self.split = split is not None
+        self.objects: int | None = None
+        self.spans: list[tuple[float, float] | None] = [None] * len(self.pages)
+        """Per part, the lowest and highest y (PDF user space) of its objects; None = unknown."""
+
+    def measure(self) -> int:
+        """Every page object PDFKit would draw on the page, form XObjects' contents included."""
+        if self.objects is None:
+            doc = pdfium.PdfDocument(self.data)
+            try:
+                total = 0
+                for k, index in enumerate(self.pages):
+                    page = doc[index]
+                    lo, hi, n = math.inf, -math.inf, 0
+                    for obj in page.get_objects(max_depth=32):
+                        n += 1
+                        if obj.level == 0:
+                            _, bottom, _, top = obj.get_bounds()
+                            lo, hi = min(lo, bottom), max(hi, top)
+                    page.close()
+                    total += n
+                    if self.split:  # a part that draws nothing is never loaded again
+                        self.spans[k] = (lo, hi)
+                self.objects = total
+            finally:
+                doc.close()
+        return self.objects
+
+    def reaching(self, y_low: float, y_high: float) -> list[int]:
+        """The parts (page indices, drawing order) that may draw between two heights of the page."""
+        out = []
+        for index, span in zip(self.pages, self.spans, strict=True):
+            if span is None or (
+                span[0] - PART_MARGIN_PT <= y_high and span[1] + PART_MARGIN_PT >= y_low
+            ):
+                out.append(index)
+        return out
+
+
 def page_objects(data: bytes, page_index: int = 0) -> int:
     """Every page object PDFKit would draw on the page, form XObjects' contents included."""
-    doc = pdfium.PdfDocument(data)
-    try:
-        return sum(1 for _ in doc[page_index].get_objects(max_depth=32))
-    finally:
-        doc.close()
+    return PageParts(data, page_index).measure()
 
 
 def vector_blob(blob: str | None, features: dict[str, Any] | None) -> str | None:
@@ -94,25 +222,39 @@ def rasterise(
     max_pixels: int = RASTER_MAX_PIXELS,
     tile: int = TILE_PX,
     quality: int = JPEG_QUALITY,
+    parts: PageParts | None = None,
 ) -> Raster:
-    """The page rendered as a one-page PDF of JPEG tiles with the same CropBox and /Rotate."""
+    """The page rendered as a one-page PDF of JPEG tiles with the same CropBox and /Rotate.
+    `parts` is the page already taken apart and measured (`PageParts`), else it is made here."""
     (x0, y0, x1, y1), rotate = _boxes(data, page_index)
     wpt, hpt = x1 - x0, y1 - y0
     dpi = min(dpi, math.sqrt(max_pixels / (wpt * hpt / 72 / 72)))
     width, height = max(1, round(wpt * dpi / 72)), max(1, round(hpt * dpi / 72))
     sx, sy = width / wpt, height / hpt  # px per pt, after rounding to whole pixels
 
-    doc = pdfium.PdfDocument(data)
+    parts = parts or PageParts(data, page_index)
+    if parts.split:
+        parts.measure()  # where each part draws, so a band loads only the parts that reach it
+    doc = pdfium.PdfDocument(parts.data)
     tiles: list[tuple[int, int, int, int, bytes]] = []  # col px, row px, w, h, jpeg
     try:
-        page = doc[page_index]
-        page.set_rotation(0)  # render the CropBox upright; the new page keeps the /Rotate
+        whole = None
+        if not parts.split:
+            whole = doc[parts.pages[0]]
+            whole.set_rotation(0)  # render the CropBox upright; the new page keeps the /Rotate
         band = max(tile, BAND_PX - BAND_PX % tile)
         for top in range(0, height, band):
             rows = min(band + 1, height - top)
             bitmap = pdfium.PdfBitmap.new_native(width, rows, pdfium_c.FPDFBitmap_BGR)
             bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, rows)
-            pdfium_c.FPDF_RenderPageBitmap(bitmap, page, 0, -top, width, height, 0, 0)
+            if whole is not None:
+                pdfium_c.FPDF_RenderPageBitmap(bitmap, whole, 0, -top, width, height, 0, 0)
+            else:  # one part at a time, in drawing order, onto the same band
+                for index in parts.reaching(y1 - (top + rows) / sy, y1 - top / sy):
+                    page = doc[index]
+                    page.set_rotation(0)
+                    pdfium_c.FPDF_RenderPageBitmap(bitmap, page, 0, -top, width, height, 0, 0)
+                    page.close()
             image = bitmap.to_pil()
             for r in range(0, min(band, height - top), tile):
                 for c in range(0, width, tile):
@@ -131,6 +273,30 @@ def rasterise(
     ).encode()
     pdf = _write_pdf((x0, y0, x1, y1), rotate, content, tiles)
     return Raster(pdf, dpi, width, height, len(tiles))
+
+
+def render_parts(data: bytes, scale: float, page_index: int = 0) -> Any:
+    """The page as pdfium's `page.render(scale=…)` draws it (a PIL image, /Rotate applied), one
+    part at a time: for a reader that needs the vector page of a heavy composite as a picture
+    (the floor PDF's plan snapshot) without holding all of it."""
+    parts = PageParts(data, page_index)
+    doc = pdfium.PdfDocument(parts.data)
+    try:
+        first = doc[parts.pages[0]]
+        wpt, hpt = first.get_size()
+        first.close()
+        width, height = math.ceil(wpt * scale), math.ceil(hpt * scale)
+        bitmap = pdfium.PdfBitmap.new_native(width, height, pdfium_c.FPDFBitmap_BGR)
+        bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, height)
+        for index in parts.pages:
+            page = doc[index]
+            pdfium_c.FPDF_RenderPageBitmap(
+                bitmap, page, 0, 0, width, height, 0, pdfium_c.FPDF_ANNOT
+            )
+            page.close()
+        return bitmap.to_pil().copy()  # its own pixels: the bitmap goes with this call
+    finally:
+        doc.close()
 
 
 def _write_pdf(

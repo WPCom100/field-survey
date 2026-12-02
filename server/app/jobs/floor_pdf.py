@@ -126,6 +126,7 @@ class FloorData:
     devices: list[FloorDevice]
     counts: dict[str, int]
     sheet_pdf: bytes | None = None
+    sheet_heavy: bool = False  # a rasterised sheet's vector original: drawn part by part (T230)
     sheet_size: tuple[float, float] | None = None
     ink: list[bytes] = field(default_factory=list)
     connections: list[list[Any]] = field(default_factory=list)
@@ -300,6 +301,7 @@ def load(
         progress("Plan snapshot")
         # the vector original of a rasterised sheet (T141): sharper crops than the raster
         data.sheet_pdf = _read(store, plan_raster.vector_blob(sheet.blob, sheet.features))
+        data.sheet_heavy = bool((sheet.features or {}).get("raster"))
         if data.sheet_pdf is None:
             data.checks.append("display sheet not in storage: no plan snapshot")
         data.sheet_size = (float(sheet.width_pt or 0), float(sheet.height_pt or 0))
@@ -457,11 +459,16 @@ def sheet_raster(data: FloorData, scale: float) -> Image.Image | None:
         return None
     import pypdfium2 as pdfium
 
-    doc = pdfium.PdfDocument(data.sheet_pdf)
-    try:
-        img = doc[0].render(scale=scale).to_pil().convert("RGBA")
-    finally:
-        doc.close()
+    if data.sheet_heavy:
+        # a composite heavy enough to have been rasterised never goes into pdfium whole: the
+        # Level 01 composite of IAH is 1.8 GB that way (T230)
+        img = plan_raster.render_parts(data.sheet_pdf, scale).convert("RGBA")
+    else:
+        doc = pdfium.PdfDocument(data.sheet_pdf)
+        try:
+            img = doc[0].render(scale=scale).to_pil().convert("RGBA")
+        finally:
+            doc.close()
     if data.ink:
         layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
         for blob in data.ink:
