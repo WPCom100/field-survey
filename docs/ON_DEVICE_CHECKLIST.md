@@ -1238,6 +1238,7 @@ Decision D333 (6) **Default**: T233 (a panel name printed without its number) is
 - [ ] **A floor placed with the update.** Place Level 03 or 04. While you place, the Floor check box under the progress line stays empty or shows only counts. → saw:
 - [ ] **A several-unit symbol.** After placing the units of a riser symbol that counts several Foundry panels, Floor check lists "One riser symbol for several units" with the DMX order it proposes; Fix gives each unit a feed, a load row and its DMX. The new DMX runs show unchecked in the riser tab (the order is a guess). → saw:
 - [ ] **It never undoes you.** Move one connection to another device by hand on a device card, then open Place devices on that level: Floor check does not list it. → saw:
+- [ ] **Two of a kind in one area.** On Level 03, place the EBDKs (or two Foundry panels) of one area and their relay panels. If an EBDK stands beside the panel the *other* one's panic run goes to, Floor check lists it ("it stands beside …, where the riser draws the EBDK now tied to …") and Fix swaps them; each card then shows the panic run to the panel beside it. Level 05, corrected by hand, lists nothing. → saw:
 - [ ] **The Tower.** Place devices on any Tower level: no Floor check box. → saw:
 
 Decision D334 (4) **Default**: a several-unit Foundry symbol gets a feed and load per unit and its DMX chained by position, left unconfirmed. Approve / change:

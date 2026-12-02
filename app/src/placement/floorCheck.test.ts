@@ -163,3 +163,46 @@ describe('floor check (T236, D334)', () => {
     expect(checkFloor({ ...input, areas: [], tags: [] }).findings).toEqual([]);
   });
 });
+
+describe('floor check: units of one model in one area (T236)', () => {
+  it('ties each EBDK to the riser symbol drawn at the relay panel it stands beside, and its panic run follows', async () => {
+    const s = await setup();
+    const { store, editor, level, sheet } = s;
+    // IAH Level 05: two EBDKs in one area, each drawn at its own relay panel; placed the other way round
+    const eA = await s.draft('EBDK', '45', { role: 'ebdk' });
+    const eB = await s.draft('EBDK', '45', { role: 'ebdk' });
+    const pA = await s.draft('ERP48-FT-481P', '45', { role: 'relay_panel', name: 'HN5A-RP1' });
+    const pB = await s.draft('ERP48-FT-481P', '45', { role: 'relay_panel', name: 'HN5B-RP1' });
+    const north = await s.device('EBDK', 'Emergency Equipment', [4357, 2153], eA, '05-05');
+    const south = await s.device('EBDK', 'Emergency Equipment', [4350, 3645], eB, '05-03');
+    const panelA = await s.device('ERP48-FT-481P', 'Power Distribution', [4379, 3655], pA, '05-08', { panel_name: 'HN5A-RP1' });
+    const panelB = await s.device('ERP48-FT-481P', 'Power Distribution', [4384, 2164], pB, '05-07', { panel_name: 'HN5B-RP1' });
+    const panic = async (ebdkDraft: string, panelDraft: string, ebdk: string, panel: string, name: string) => {
+      const dc = await s.make('draft_cable', {
+        project_id: PROJECT, level_id: level, code: 'P', qty: 1, origin: 'riser', state: 'accepted', placed: true, level_basis: 'riser_band', from_label: 'EBDK', to_label: name,
+        candidates: [{ side: 'from', kind: 'draft_device', id: ebdkDraft, label: 'EBDK', chosen: true }, { side: 'to', kind: 'draft_device', id: panelDraft, label: name, chosen: true }],
+      });
+      const [a, b] = [uuidv7(), uuidv7()];
+      const cable = await s.make('cable', { project_id: PROJECT, cable: 'P', qty: 1, origin: 'riser', single_row: true, endpoint_confirmed: false, riser_ref: { file: 'riser.pdf', page: 1, bbox: [1, 2, 3, 4], draft: dc }, end_a_id: a, end_b_id: b }, LINKED);
+      await s.make('cable_end', { id: a, cable_id: cable, side: 'A', endpoint_kind: 'device', device_id: ebdk, level_id: level, from_text: 'EBDK', to_text: `Panic to ${name}` }, LINKED);
+      await s.make('cable_end', { id: b, cable_id: cable, side: 'B', endpoint_kind: 'device', device_id: panel, level_id: level, from_text: name, to_text: 'Panic to EBDK' }, LINKED);
+      return a;
+    };
+    const runA = await panic(eA, pA, north, panelA, 'HN5A-RP1');
+    const runB = await panic(eB, pB, south, panelB, 'HN5B-RP1');
+
+    const check = checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7));
+    expect(check.findings.filter((f) => f.fixes).map((f) => [f.id, f.lines.length])).toEqual([['pairs', 2], ['ends', 2]]);
+    expect(check.findings[0]!.lines).toContain('05-03 EBDK: it stands beside HN5A-RP1 05-08, where the riser draws the EBDK now tied to 05-05');
+
+    await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7);
+    expect((await store.get<Record<string, unknown>>('device', south))!.baseline_ref_id).toBe(eA);
+    expect((await store.get<Record<string, unknown>>('device', north))!.baseline_ref_id).toBe(eB);
+    // each panic run now starts at the EBDK beside its panel; the named panels are untouched
+    expect((await store.get<Record<string, unknown>>('cable_end', runA))!.device_id).toBe(south);
+    expect((await store.get<Record<string, unknown>>('cable_end', runB))!.device_id).toBe(north);
+    expect((await store.get<Record<string, unknown>>('device', panelA))!.baseline_ref_id).toBe(pA);
+    expect(checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7)).findings.filter((f) => f.fixes)).toEqual([]);
+    expect(await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7)).toBe(0);
+  });
+});

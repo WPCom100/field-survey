@@ -6,6 +6,9 @@
  * - **area** — a unit stands in another plan area than the riser draft it was placed from (T235's
  *   areas and counts, over the pins): it takes its own area's draft (`baseline_ref_id`; a named
  *   panel takes that draft's name with it).
+ * - **pairs** — units of one model in one area, which the areas cannot tell apart, are tied to
+ *   the riser symbol whose lines run to the devices each stands beside (an EBDK to the symbol
+ *   drawn at the relay panel next to it); unnamed symbols only.
  * - **ends** — a cable end the app linked by itself sits on another device than the one placed
  *   from the draft device it names (its own `draft_device_id`, or its cable draft's From / To):
  *   moved, with the texts the app wrote from the wrong device's name. An end a person moved is
@@ -18,8 +21,8 @@
  * And one that only says: **counts** — the plan prints another number of a model than the riser.
  *
  * `checkFloor` is pure (plain data in, findings and writes out); `loadFloorInput` reads the store;
- * `applyFloorFixes` applies area, then ends, then symbols, re-reading between (each needs the one
- * before). No React or Expo imports: tested in Node.
+ * `applyFloorFixes` applies area, then pairs, then ends, then symbols, re-reading between (each
+ * needs the ones before). No React or Expo imports: tested in Node.
  */
 
 import { parseSheetFeatures, type EditContext, type Editor, type Role, type SheetTag, type Store } from '@field-survey/core';
@@ -28,7 +31,7 @@ import { toText } from '../drafts/actions';
 import { draftRole, loadDraftReview, type Endpoint } from '../drafts/model';
 import { areaDistance, areaFor, areaOfCell, cellTail, sheetAreas, TAG_SAME_WORD_PT, type Point, type SheetArea } from './model';
 
-export type FloorFix = 'area' | 'ends' | 'symbols';
+export type FloorFix = 'area' | 'pairs' | 'ends' | 'symbols';
 export type FloorFinding = { id: FloorFix | 'counts'; title: string; lines: string[]; fixes: number };
 
 export type FloorWrite =
@@ -78,6 +81,8 @@ export type FloorInput = {
   /** Devices of other levels a cable here reaches: their text and level. */
   others: ReadonlyMap<string, { text: string; levelId: string }>;
   cables: FloorCable[];
+  /** The riser's lines between two draft devices (accepted cable drafts), by draft id. */
+  links: { a: string; b: string }[];
   newId: () => string;
 };
 
@@ -160,6 +165,68 @@ function areaPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[]; r
       refs.set(u.id, to.id);
       writes.push({ kind: 'set', entity: 'device', id: u.id, fields });
       lines.push(`${u.label} ${u.model}: placed from ${cellTail(was?.cell) ?? 'another draft'}, stands in ${cellTail(to.cell) ?? '?'}${renamed ? ` — it is ${to.name}` : ''}`);
+    });
+  }
+  return { lines, writes, refs };
+}
+
+// ------------------------------------------------------------------ pairs
+
+/** A re-tie of one area's units must shorten their riser lines by this much (sheet pt) to be offered. */
+export const PAIR_MIN_GAIN_PT = 50;
+const MAX_PAIR_GROUP = 6;
+
+/**
+ * Units of one model in one area — the areas cannot tell them apart — tied to the riser symbol
+ * whose lines run to the devices each stands beside: IAH Level 05's two EBDKs, each drawn at its
+ * own relay panel with the panic run to it, were placed the other way round (2026-12-02). The
+ * unnamed symbols only: a named panel is the device a person placed as that name.
+ */
+function pairsPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[]; refs: Map<string, string | null> } {
+  const lines: string[] = [];
+  const writes: FloorWrite[] = [];
+  const refs = new Map(input.units.map((u) => [u.id, u.draftId]));
+  const placedAs = new Map<string, FloorUnit[]>();
+  for (const u of input.units) if (u.draftId) placedAs.set(u.draftId, [...(placedAs.get(u.draftId) ?? []), u]);
+  const only = (draftId: string): FloorUnit | null => ((placedAs.get(draftId) ?? []).length === 1 ? placedAs.get(draftId)![0]! : null);
+  const linked = new Map<string, string[]>();
+  for (const l of input.links) {
+    linked.set(l.a, [...(linked.get(l.a) ?? []), l.b]);
+    linked.set(l.b, [...(linked.get(l.b) ?? []), l.a]);
+  }
+  const groups = new Map<string, FloorDraft[]>();
+  for (const d of input.drafts) {
+    const area = areaOfCell(d.cell);
+    if (d.qty !== 1 || d.name || !area || !only(d.id)) continue;
+    const k = `${loose(d.model)}|${area}`;
+    groups.set(k, [...(groups.get(k) ?? []), d]);
+  }
+  const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (const drafts of [...groups.values()].map((g) => g.sort((a, b) => a.id.localeCompare(b.id)))) {
+    if (drafts.length < 2 || drafts.length > MAX_PAIR_GROUP) continue;
+    const mine = new Set(drafts.map((d) => d.id));
+    const units = drafts.map((d) => only(d.id)!);
+    const far = (d: FloorDraft) => (linked.get(d.id) ?? []).filter((o) => !mine.has(o)).flatMap((o) => only(o) ?? []);
+    const cost = (order: FloorUnit[]) => drafts.reduce((n, d, i) => n + far(d).reduce((m, f) => m + dist(order[i]!, f), 0), 0);
+    let best = units;
+    let bestCost = cost(units);
+    const walk = (done: FloorUnit[], left: FloorUnit[]) => {
+      if (!left.length) {
+        const n = cost(done);
+        if (n < bestCost - 1e-6) [best, bestCost] = [done, n];
+        return;
+      }
+      left.forEach((u, i) => walk([...done, u], [...left.slice(0, i), ...left.slice(i + 1)]));
+    };
+    walk([], units);
+    if (cost(units) - bestCost < PAIR_MIN_GAIN_PT) continue;
+    drafts.forEach((d, i) => {
+      const u = best[i]!;
+      if (u.id === units[i]!.id) return;
+      refs.set(u.id, d.id);
+      writes.push({ kind: 'set', entity: 'device', id: u.id, fields: { baseline_ref_id: d.id } });
+      const beside = [...new Set(far(d).map((f) => `${f.panelName ?? f.model} ${f.label}`))].join(', ');
+      lines.push(`${u.label} ${u.model}: it stands beside ${beside}, where the riser draws the ${d.model} now tied to ${units[i]!.label}`);
     });
   }
   return { lines, writes, refs };
@@ -387,16 +454,19 @@ function countLines(input: FloorInput): string[] {
 export function checkFloor(input: FloorInput): FloorCheck {
   const area = areaPlan(input);
   // the ends and the symbols are read as they will be once the units are tied to their areas
-  const after: FloorInput = { ...input, units: input.units.map((u) => ({ ...u, draftId: area.refs.get(u.id) ?? null })) };
+  const byArea: FloorInput = { ...input, units: input.units.map((u) => ({ ...u, draftId: area.refs.get(u.id) ?? null })) };
+  const pairs = pairsPlan(byArea);
+  const after: FloorInput = { ...byArea, units: byArea.units.map((u) => ({ ...u, draftId: pairs.refs.get(u.id) ?? null })) };
   const ends = endsPlan(after);
-  const symbols = area.writes.length || ends.writes.length ? { lines: [], writes: [] } : symbolsPlan(after);
+  const symbols = area.writes.length || pairs.writes.length || ends.writes.length ? { lines: [], writes: [] } : symbolsPlan(after);
   const counts = countLines(input);
   const findings: FloorFinding[] = [];
   if (area.lines.length) findings.push({ id: 'area', title: `${area.lines.length} unit${area.lines.length === 1 ? '' : 's'} placed from another area's draft`, lines: area.lines, fixes: area.writes.length });
+  if (pairs.lines.length) findings.push({ id: 'pairs', title: `${pairs.lines.length} unit${pairs.lines.length === 1 ? '' : 's'} tied to the riser symbol of the one beside it`, lines: pairs.lines, fixes: pairs.writes.length });
   if (ends.lines.length) findings.push({ id: 'ends', title: `${ends.lines.length} connection${ends.lines.length === 1 ? '' : 's'} on another device than the riser names`, lines: ends.lines, fixes: ends.writes.length });
   if (symbols.lines.length) findings.push({ id: 'symbols', title: 'One riser symbol for several units: cables for each', lines: symbols.lines, fixes: symbols.writes.length });
   if (counts.length) findings.push({ id: 'counts', title: 'The plan and the riser count differently', lines: counts, fixes: 0 });
-  return { findings, writes: { area: area.writes, ends: ends.writes, symbols: symbols.writes } };
+  return { findings, writes: { area: area.writes, pairs: pairs.writes, ends: ends.writes, symbols: symbols.writes } };
 }
 
 // ------------------------------------------------------------------ the store
@@ -506,12 +576,18 @@ export async function loadFloorInput(store: Store, projectId: string, levelId: s
     placeholders: new Map(data.placeholders.map((p) => [p.id, p.label])),
     others,
     cables,
+    links: data.cables.flatMap((c) => {
+      const { from, to } = c.ends;
+      const live = c.state === 'accepted' || c.state === 'edited';
+      return live && from?.kind === 'draft_device' && to?.kind === 'draft_device' && (draftIds.has(from.id) || draftIds.has(to.id)) ? [{ a: from.id, b: to.id }] : [];
+    }),
     newId,
   };
 }
 
 const TITLES: Record<FloorFix, string> = {
   area: 'units to the draft of their area',
+  pairs: 'units to the riser symbol drawn beside what they stand by',
   ends: 'connections to the device the riser names',
   symbols: 'cables for each unit of a riser symbol',
 };
@@ -523,7 +599,7 @@ const TITLES: Record<FloorFix, string> = {
  */
 export async function applyFloorFixes(editor: Editor, store: Store, projectId: string, levelId: string, sheetId: string, newId: () => string): Promise<number> {
   let ops = 0;
-  for (const fix of ['area', 'ends', 'symbols'] as const) {
+  for (const fix of ['area', 'pairs', 'ends', 'symbols'] as const) {
     const check = checkFloor(await loadFloorInput(store, projectId, levelId, sheetId, newId));
     const writes = check.writes[fix];
     if (!writes.length) continue;
