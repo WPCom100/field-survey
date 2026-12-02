@@ -10,9 +10,12 @@
  * just placed stays at the top with ↶ Undo until the panel closes (T139).
  * The logic is in `model.ts` / `actions.ts`; this is the view. A draft placed as a device of a
  * draft type (or carrying a draft accessory) asks that type's cables once (T200).
+ * **Floor check** (T236): under the progress line, what `floorCheck.ts` finds wrong on the level as
+ * it is placed — units tied to another area's draft, connections on the wrong device, a riser
+ * symbol of several units with one set of cables — with one Fix that writes them in order.
  */
 
-import { OpError, ROLE_LABEL, type Editor, type Role, type Store } from '@field-survey/core';
+import { OpError, ROLE_LABEL, uuidv7, type Editor, type Role, type Store } from '@field-survey/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, PanResponder, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -20,6 +23,7 @@ import { askTypeSetup, questionsForDevices } from '../library/typeSetup';
 import { chipStyles } from '../plan/chips';
 import { Btn as UiBtn, Chip as UiChip, FormActions, PanelHeader, color, fieldStyles, font, radius, space, tabular } from '../ui';
 import { flagNotOnSheet, moveDraft, placeItem, unplaceDevice, type PlaceResult } from './actions';
+import { applyFloorFixes, checkFloor, loadFloorInput, type FloorCheck } from './floorCheck';
 import { TAGGED_ROLES, itemLine, itemsIn, rolesIn, type LevelUnplaced, type PlaceScope, type UnplacedItem } from './model';
 
 export type PlacePanelProps = {
@@ -86,6 +90,27 @@ export function PlacePanel(props: PlacePanelProps) {
     }
   };
 
+  // Floor check (T236): read again whenever the level's list is (after every placement and edit)
+  const [check, setCheck] = useState<FloorCheck | null>(null);
+  const projectId = editor?.projectId ?? null;
+  useEffect(() => {
+    let off = false;
+    if (!projectId) {
+      setCheck(null);
+      return;
+    }
+    loadFloorInput(props.store, projectId, props.levelId, props.sheetId, uuidv7).then(
+      (input) => {
+        if (!off) setCheck(checkFloor(input));
+      },
+      (e: unknown) => console.warn(`[plan] floor check: ${String(e)}`),
+    );
+    return () => {
+      off = true;
+    };
+  }, [data, projectId, props.store, props.levelId, props.sheetId]);
+  const fixes = check ? check.findings.reduce((n, f) => n + (f.fixes > 0 ? f.lines.length : 0), 0) : 0;
+
   const p = data?.progress;
   return (
     <View style={styles.root}>
@@ -120,6 +145,39 @@ export function PlacePanel(props: PlacePanelProps) {
         ) : null}
         {spot && props.spotGuess ? <Text style={styles.warn}>Guess: the sheet prints {props.spotGuess} here, not this model.</Text> : null}
         {!editor ? <Text style={styles.warn}>Pick who you are to place devices.</Text> : null}
+        {check?.findings.length ? (
+          <View style={styles.check} testID="place.check">
+            <Text style={styles.label}>Floor check</Text>
+            {check.findings.map((f) => (
+              <View key={f.id} style={styles.checkItem}>
+                <Text style={f.fixes ? styles.warn : styles.muted}>{f.title}</Text>
+                {f.lines.slice(0, CHECK_LINES).map((line) => (
+                  <Text key={line} style={styles.rowSub} numberOfLines={2}>
+                    {line}
+                  </Text>
+                ))}
+                {f.lines.length > CHECK_LINES ? <Text style={styles.rowSub}>… and {f.lines.length - CHECK_LINES} more</Text> : null}
+              </View>
+            ))}
+            {fixes > 0 ? (
+              <Btn
+                label={`Fix ${fixes}`}
+                primary
+                testID="place.check.fix"
+                disabled={busy || !editor}
+                onPress={() =>
+                  void run(async () => {
+                    if (!editor) return null;
+                    const ops = await applyFloorFixes(editor, props.store, editor.projectId, props.levelId, props.sheetId, uuidv7);
+                    console.log(`[plan] floor check: ${ops} op(s) on ${props.levelCode}`);
+                    props.onEdited();
+                    return `Floor check: ${ops} edit${ops === 1 ? '' : 's'} on ${props.levelCode}. New DMX runs between panels are a guess: confirm them on site.`;
+                  })
+                }
+              />
+            ) : null}
+          </View>
+        ) : null}
         {note ? <Text style={styles.note} testID="place.note">{note}</Text> : null}
         {last ? (
           <View style={[styles.row, styles.lastRow]}>
@@ -219,6 +277,9 @@ export function PlacePanel(props: PlacePanelProps) {
     </View>
   );
 }
+
+/** Lines of a floor-check finding shown before "… and n more". */
+const CHECK_LINES = 4;
 
 type Form = { drawingPosition: string | null; room: string | null; panelName?: string | null };
 
@@ -367,4 +428,6 @@ const styles = StyleSheet.create({
   lastRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, backgroundColor: color.successTint, borderColor: color.success },
   rowText: { ...font.calloutBold, color: color.text },
   rowSub: { ...font.caption, color: color.text3 },
+  check: { gap: 6, padding: space.sm, borderRadius: radius.control, borderWidth: 1, borderColor: color.hairline },
+  checkItem: { gap: 2 },
 });

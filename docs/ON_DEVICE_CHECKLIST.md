@@ -1232,6 +1232,17 @@ Decision D331 (7) **Proposed**: the position reads columns first (`Grid P3-P4 / 
 Decision D333 (3) **Default**: where the plan prints more units of a model than the riser counts in an area, the units nearest a neighbouring area with room take its draft (counting decides, not a line). Approve / change:
 Decision D333 (6) **Default**: T233 (a panel name printed without its number) is not built; areas tell the panels apart. Approve / change:
 
+## T236 — Floor check in Place devices  ·  Needs: no new build (the JS update T236 publishes; launch the app twice)
+
+- [ ] **Levels already put right say nothing to fix.** Place devices ▸ Level 01, then Level 02 and Level 05: no "Fix" button. A grey line "The plan and the riser count differently" may list models (Level 01: `P-DOC-C-LR` 18 / 17, `P-DOC-C-SR` 47 / 48) — information only. **If Level 01 or 02 does offer a Fix, do not tap it: tell Claude what it lists.** Why: those floors were corrected by hand, and the check must agree with that. → saw:
+- [ ] **A floor placed with the update.** Place Level 03 or 04. While you place, the Floor check box under the progress line stays empty or shows only counts. → saw:
+- [ ] **A several-unit symbol.** After placing the units of a riser symbol that counts several Foundry panels, Floor check lists "One riser symbol for several units" with the DMX order it proposes; Fix gives each unit a feed, a load row and its DMX. The new DMX runs show unchecked in the riser tab (the order is a guess). → saw:
+- [ ] **It never undoes you.** Move one connection to another device by hand on a device card, then open Place devices on that level: Floor check does not list it. → saw:
+- [ ] **The Tower.** Place devices on any Tower level: no Floor check box. → saw:
+
+Decision D334 (4) **Default**: a several-unit Foundry symbol gets a feed and load per unit and its DMX chained by position, left unconfirmed. Approve / change:
+Decision D334 (3) **Default**: a connection a person moved is never moved back by the check. Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".
