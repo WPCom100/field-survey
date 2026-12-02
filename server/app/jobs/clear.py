@@ -78,7 +78,10 @@ def clear(session: Session, batch_id: uuid.UUID, *, apply: bool, why: str = REAS
     }
     if not apply:
         return out
-    ops = _Ops(batch.project_id, system_user(session, "import").id, why)
+    # as the uploader: their own later edits on a draft (an Accept undone) are no conflict with
+    # its delete (D37); a draft someone else changed still goes to review, and nothing is cleared
+    user_id = batch.created_by_id or system_user(session, "import").id
+    ops = _Ops(batch.project_id, user_id, why)
     for kind, rows in (("draft_device", devices), ("draft_cable", cables)):
         for d in rows:
             ops.delete(kind, d.id, _head(session, d.id, "deleted_at"), why)

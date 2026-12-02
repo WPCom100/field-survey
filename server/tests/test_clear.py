@@ -31,6 +31,7 @@ def _batch(session, project_id, n: int, kind: str = "bom") -> ImportBatch:
         files=[{"name": "IAH.pdf", "sha256": "e" * 64}],
         job_state="done",
         stats={"drafts": n},
+        created_by_id=me.id,
     )
     session.add(batch)
     session.flush()
@@ -69,6 +70,42 @@ def test_clear_a_batch_and_import_the_file_again(session):
     project_id, levels = _project(session, ("01", "02"))
     batch = _batch(session, project_id, 3)
     other = _batch(session, project_id, 1, kind="riser")
+    # the uploader accepted one on an iPad and undid it: their own edits are no conflict (D37)
+    me = upsert_user(session, "Landry")
+    first = session.scalars(
+        select(DraftDevice).where(DraftDevice.import_batch_id == batch.id)
+    ).first()
+    head = session.scalars(select(Op).where(Op.entity_id == first.id)).first()
+    ipad, ts = uuid7(), datetime.now(UTC)
+    sets = [
+        OpIn(
+            op_id=uuid7(),
+            project_id=project_id,
+            user_id=me.id,
+            install_id=ipad,
+            client_ts=ts,
+            change_type="Master edit",
+            entity_kind="draft_device",
+            entity_id=first.id,
+            kind="set",
+            field="state",
+            was="proposed",
+            now="edited",
+            base_op_id=head.op_id,
+        )
+    ]
+    sets.append(
+        sets[0].model_copy(
+            update={
+                "op_id": uuid7(),
+                "was": "edited",
+                "now": "proposed",
+                "base_op_id": sets[0].op_id,
+            }
+        )
+    )
+    Push(session, _Body(project_id)).run(sets)
+    session.commit()
     out = clear.clear(session, batch.id, apply=False)
     assert (out["draft_devices"], out["draft_cables"], out["job_state"]) == (3, 0, "done")
     session.rollback()
@@ -85,7 +122,11 @@ def test_clear_a_batch_and_import_the_file_again(session):
     assert b.job_state == "failed" and b.stats["error"] == clear.REASON
     assert b.stats["cleared"]["draft_devices"] == 3
     deletes = session.scalars(select(Op).where(Op.kind == "delete")).all()
-    assert len(deletes) == 3 and {o.entity_kind for o in deletes} == {"draft_device"}
+    assert (
+        len(deletes) == 3
+        and all(o.user_id == me.id for o in deletes)
+        and {o.entity_kind for o in deletes} == {"draft_device"}
+    )
     # the levels stay; only a `done` batch makes the file "already extracted"
     assert len(session.scalars(select(Level).where(Level.project_id == project_id)).all()) == 2
     assert session.get(ImportBatch, other.id).job_state == "done"
