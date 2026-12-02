@@ -847,7 +847,12 @@ def targets_of(riser: rx.Riser, ref: Reference) -> list[rx.Device]:
     kit (`P-NSPS-DIN`), the NSPS of a DIN enclosure of that size (`DIN 28`), the network box. One
     is an answer; none or two are reported, never guessed."""
     if ref.what == "RACK":
-        return [d for s in riser.sheets for d in s.devices if d.role == bx.ROLE_RACK]
+        return [
+            d
+            for s in riser.sheets
+            for d in s.devices
+            if d.role == bx.ROLE_RACK and not rg.is_din(d)
+        ]
     cells = [(s, c, n) for s, c, n, a in _cells(riser) if a == ref.area]
     exact = [x for x in cells if x[2] == ref.name]
     # `PARKING L4 LVL - AREA 66` names the cell labelled `PARKING LVL - AREA 66`
@@ -861,7 +866,8 @@ def targets_of(riser: rx.Riser, ref: Reference) -> list[rx.Device]:
             if ref.what.startswith(("P-NSPS", "NSPS")):
                 hit = d.role == bx.ROLE_NSPS and not enclosure.startswith("DIN")
             elif ref.what.startswith("DIN"):
-                hit = d.role == bx.ROLE_NSPS and re.match(rf"{ref.what}(?!\d)", enclosure)
+                # the box itself (T229, D328), or the NSPS a box of its own stands for
+                hit = d.role in rx.HOST_ROLES and re.match(rf"{ref.what}(?!\d)", enclosure)
             else:
                 hit = d.model.upper() == ref.what
             if hit:

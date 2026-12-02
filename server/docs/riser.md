@@ -103,7 +103,18 @@ confidence of 0.68 (it read `Equipment rack 06` for CT12LCPB → CT11LCPB, and o
 of two for every inter-level run).
 
 **Lines with no bubble (T108, D192, D194).** Every connecting line drawn without a wire bubble
-is asked about, so nothing on the drawing goes unaccounted for. On a text sheet they are found
+is asked about, so nothing on the drawing goes unaccounted for — but for a line whose own text
+**prints its code** (T228, D327; `printed_code`, `mark_printed`, `Line.printed`): `0-10V`, or one
+feed voltage (`120V`, `277V`, `208V`). That line's draft has the code, confidence 0.9
+(`PRINTED_CONFIDENCE`, as a traced run), the library's far end (`Fixtures`; `<n>v Power` as the
+From of a feed) and no `code:unknown`. A range or a pair (`100-277V`, `120-277V`, `100-277VAC`,
+`120/208V`), two different voltages, or none print no code: the line stays a question with its
+guess. A load-circuit arrow prints no voltage (`TO LOAD CKTS`): it takes the one voltage its own
+device's feed note prints (a relay panel's `(24) 20A. 120V. FEED CIRCUITS …`), so the relay
+panels' load arrows are `120V` to `Fixtures` and the Foundry panels' (feed `100-277V`) stay the
+guess of D221. Only text-read lines: sheet 002 (the model's) prints nothing; a printed line whose
+far device the model read keeps the model's confidence. Tower sheet 001: 54 of the 98 drafted
+lines (14 `0-10V`, 25 feeds, 15 load arrows); stats `lines_printed_code`. On a text sheet they are found
 by geometry (`lines_of`): every straight piece of ink (`segments_of`: lines, rectangle edges,
 each step of a curve) joined end to end within 2 pt; a line counts when it touches the outline
 drawn round a device (`symbol_boxes` / `symbol_box`), reaches out of it and carries no bubble
@@ -195,8 +206,8 @@ words (a `LOCATION TBD` printed across the grid's edge stays one label).
 | `FOUNDRY` over `UFMP4` / `UFMP8` | a Foundry panel with its `QTY:`; the fixture tag above it (`A2`, `A4-A11`, `A4.5,A9.5,A12`) is `source_ref.tag`, not the name (D319 (3)) |
 | `EBDK` | one EBDK |
 | `PARADIGM P-NSPS-DIN W/ENCLOSURE` | the NSPS kit: model `P-NSPS-D` as on the order, `model_raw` `P-NSPS-DIN`, `source_ref.enclosure` `W/ENCLOSURE` |
-| `DIN28-H WALL-MOUNTED` / `DIN14-H …` with `1 - P-NSPS-D` | a loose NSPS (`P-NSPS-D`, the line's count) carrying the enclosure (`DIN28` / `DIN14`) and the other lines (`RSN-DMX4-DIN`, `RSN-OPTO-8DIN`, `PS-DIN48`) as accessories; `source_ref.enclosure` is the title |
-| `DIN8 WALL-MOUNTED` with `1 - RSN-DMX4-DIN` alone | the enclosure itself, model `DIN8`, role `other` / `Equipment` unless the library types it, the gateway its accessory (D318 (1): the gateway is always an accessory) |
+| `DIN28-H WALL-MOUNTED` / `DIN14-H …` with `1 - P-NSPS-D` and more | the **box** (T229, D328): model `DIN28` / `DIN14`, role `equipment_rack`, category `Equipment Rack`, named by its size and the cell's area (`DIN28 Area 46`; the size alone outside a labelled cell), carrying every line it lists — the NSPS (`P-NSPS-DIN` read as `P-NSPS-D`), `RSN-DMX4-DIN`, `RSN-OPTO-8DIN`, `PS-DIN48` — as accessories; `source_ref.enclosure` is the title. A box listing an NSPS and its supply alone (no gateway, no opto) is that NSPS carrying the box, as before |
+| `DIN8 WALL-MOUNTED` with `1 - RSN-DMX4-DIN` alone | the box too: model `DIN8`, role `equipment_rack` / `Equipment Rack` (T229; it was `other` / `Equipment`), named `DIN8 Area 56`, the gateway its accessory (D318 (1): the gateway is always an accessory) |
 | `EQUIPMENT RACK - 35U` | the rack, model `35U RACK` (the order's), name `Equipment Rack 35U` from its label, with every item printed in it as a component: a module's first line is the item, by its model word when it prints one (`P-CCS`, `ERn4-RM`, `C1300-28P`, `MSCX-50-VCC`), `n - MODEL` lines by count |
 | `SNB16F 16-PORT SIMPLE NET BOX` | `SNB16F`, role `other`, with the line under it (`MM FIBER KIT`) |
 | `DEBC-6`, `MOSAIC M-TS8`, `PARADIGM P-TS18-V2` (→ `P-TS18`), `P-TS7-E PARADIGM …` | by model, as the order names them |
@@ -226,16 +237,16 @@ reads a column of levels and is never used on a cell: the grid has its own (belo
 
 | Level | Devices |
 |---|---|
-| 01 Ticketing | ERP48 ×6, ERP24-241P ×2, EBDK 2, UFMP8 13, UFMP4 8, loose P-NSPS-D 4 (DIN28), M-TS8 1, PI1002 22, PI1004 1, P-DOC-C-SR 48, P-DOC-C-LR 17, P-DOC-SM2 3, P-LS 13 |
+| 01 Ticketing | ERP48 ×6, ERP24-241P ×2, EBDK 2, UFMP8 13, UFMP4 8, DIN28 4 (each holding an NSPS), M-TS8 1, PI1002 22, PI1004 1, P-DOC-C-SR 48, P-DOC-C-LR 17, P-DOC-SM2 3, P-LS 13 |
 | 02 Concourse | 35U rack, ERP48 ×4, ERP24-241P ×4, EBDK 2, UFMP8 11, UFMP4 4, P-NSPS-D* 4, DIN8 3, SNB16F 4, M-TS8 1, P-TS18 1, PI1002 49, P-DOC-C-SR 60, P-DOC-C-LR 13 |
-| 03 Checkpoint | ERP48 ×5, ERP24-241P ×1, ERP24-121P ×1, EBDK 2, UFMP8 8, UFMP4 3, loose P-NSPS-D 2 (DIN14), P-NSPS-D* 2, P-TS7-E 1, PI1002 20, P-DOC-C-SR 55, P-DOC-C-LR 23, P-DOC-SM2 4 |
+| 03 Checkpoint | ERP48 ×5, ERP24-241P ×1, ERP24-121P ×1, EBDK 2, UFMP8 8, UFMP4 3, DIN14 2 (each holding an NSPS), P-NSPS-D* 2, P-TS7-E 1, PI1002 20, P-DOC-C-SR 55, P-DOC-C-LR 23, P-DOC-SM2 4 |
 | 04 Parking L4 | ERP24-121P ×4, UFMP8 2, UFMP4 2, P-NSPS-D* 4, DIN8 2, PI1002 17, P-DOC-C-SR 6, P-DOC-C-LR 5, P-LS 1 |
 | 05 Parking L5 | ERP48 ×2, EBDK 2, UFMP4 2, DIN8 2, PI1002 4, P-DOC-C-LR 4, P-LS 2 |
 | no level | DEBC-6 11 (5 + 6), EBDK 2 |
 
 Against the order (T219's Material List): equal on every model — relay panels 5 / 7 / 17 with
 their cards (46 `ERP-FT-LVD`, 8 `ERP-RTO`, 13 `ERP-FT-VB`), UFMP4 19, UFMP8 34, EBDK 10, DEBC-6 11,
-both kinds of NSPS (10 + 6), DIN28 4, DIN14 2, DIN8 7, gateways 13, `PS-DIN48` 4, `RSN-OPTO-8DIN`
+the NSPS kits 10, DIN28 4, DIN14 2, DIN8 7, the loose NSPS in them 6, gateways 13, `PS-DIN48` 4, `RSN-OPTO-8DIN`
 4, SNB16F 4, the rack and the four touchscreens, P-LS 16, P-DOC-SM2 7, PI1004 1 — **but three**,
 which are the drawing's own (`IAH_ORDER_DIFFERS`): `P-DOC-C-SR` 169 drawn / 165 ordered,
 `P-DOC-C-LR` 62 / 65, `PI1002` 112 / 110. T222 reconciles the two sources and flags these.
@@ -305,7 +316,7 @@ note never runs on into the 6 pt Unison reference printed beside it. The guess i
 Chips whose lines meet, or that stand at one station, sensor or screen, are one **chain**; it
 lands on the host its own line reaches (an NSPS or the rack, `HOST_ROLES`) or on the one the
 **reference** printed at its open end names: `TO P-NSPS-DIN <cell>` is the NSPS kit of that cell,
-`TO DIN 28 <cell>` / `TO DIN 14 <cell>` the NSPS in that cell's enclosure of that size. The cell
+`TO DIN 28 <cell>` / `TO DIN 14 <cell>` that cell's DIN box of that size (the host, T229). The cell
 is looked up on both sheets by level name and area (`PARKING L4 LVL - AREA 66` names the cell
 labelled `PARKING LVL - AREA 66`). One `Landing` per **(cell, host)**, written on the host's
 draft as on the Tower (`source_ref.unison`), with `cell` (the chain's cell), `traced: false` and
@@ -328,8 +339,7 @@ a chain with two hosts `unison_two_hosts`; a chain with no host and no reference
 | Unison chains / landings | 29 / 29 (22 by reference) | 15 / 15 (9 by reference) |
 
 **112 runs** from 115 bubbles (F 3, N 62, NG 1, P 10, X 36): one network run per relay panel
-(29), per DIN8 (7) and per NSPS supply (22: ten kits, two in each of the six DIN28 / DIN14
-enclosures), each to one of CONCOURSE's four `SNB16F` boxes (15, 16, 13 + 1 NG, 15 runs — no box
+(29), per DIN8 (7), per NSPS kit (10) and two per DIN28 / DIN14 box (12), each to one of CONCOURSE's four `SNB16F` boxes (15, 16, 13 + 1 NG, 15 runs — no box
 over its 16 ports), plus the two `M-TS8`, the `P-TS7-E` (NG), the rack and the plug-in; one panic
 run per EBDK (10: eight to their relay panel, the two `LOCATION TBD` ones to their `DEBC-6`); one
 DMX run per Foundry symbol (33: 18 to a gateway enclosure, 15 on to the next Foundry panel) and
@@ -338,10 +348,15 @@ boxes. By level, with where they go: 01 30 (16 to 02), 02 35, 03 23 (14 to 02), 
 02), 05 8 (4 to 02), no level 2. **184 lines**: per relay panel a load arrow and a feed (29
 each) and a 0-10V leader (27: the leaders of `H2SA-RP2` and `H2SB1-RP1` are drawn off their
 cabinets and touch nothing), per Foundry symbol a load arrow and a feed (33 each), the sense feed
-of each EBDK (10), the feed of each NSPS (16), network box (4), `DEBC-6` (2) and the rack. **44
+of each EBDK (10), the feed of each NSPS kit (10), DIN28 / DIN14 box (6), network box (4),
+`DEBC-6` (2) and the rack. **106 of them print their code** (T228, D327): the 27 `0-10V` leaders,
+the 50 feeds printed `120V` (relay panels 29, kits 10, boxes 6, network boxes 4, the rack) and the
+relay panels' 29 load arrows; 78 stay questions (the Foundry panels' 33 feeds printed `120-277V`
+and their 33 load arrows, the EBDK sense feeds, the `DEBC-6`'s `100-277VAC`). **44
 landings**, one per cell that draws a chain and none on two hosts: 13 by the chain's own line, 31
 by its reference (every reference of the file); PARKING L5's four chains land on PARKING L4's
-kits, TICKETING 53's on CHECKPOINT 43's DIN14 as printed; 15 of the 16 NSPS host at least one.
+kits, TICKETING 53's on CHECKPOINT 43's DIN14 as printed; 15 of the 16 that hold an NSPS host
+at least one (the 10 kits, the four DIN28 and one DIN14 — the box is the host, T229).
 
 **Known limits.** The text layer of sheet 1 prints `48` under the `46` the sheet shows in `UP TO
 46 DMX OUTPUTS TO F59 FIXTURES`: the label is kept as the text layer has it; the placeholder
@@ -367,10 +382,11 @@ is the one function both jobs call, so both upload orders give the same drafts:
   push, and the riser's drafts get `source_ref` / `conflicts` set ops.
 
 Matching: by exact model first (`P-DOC-C-SR` and `P-DOC-C-LR` apart; the kit — the order's
-`P-NSPS-D-KIT`, the riser's `source_ref.enclosure` `W/ENCLOSURE` — apart from the loose NSPS),
+`P-NSPS-D-KIT`, the riser's `source_ref.enclosure` `W/ENCLOSURE`; each DIN box against the
+order's line of its size since T229: `DIN28` 4, `DIN14` 2, `DIN8` 7),
 then by family (`model_key`, and a line's candidates) for what is left on both sides, then a
-riser device whose model is an accessory on a line (the seven `DIN8` drafts against the loose
-NSPS line's `DIN8` ×7, D320). Two lines of one model (`EBDK` 8 + 2, `PI1002` 104 + 6) are one
+riser device whose model is an accessory on a line (D320: where an order keeps a box as its
+NSPS's accessory). Two lines of one model (`EBDK` 8 + 2, `PI1002` 104 + 6) are one
 total, drawn in line order.
 
 | The riser places | The pool line(s) | The per-level drafts |
@@ -392,10 +408,10 @@ and never keeps a line (the count decides, D325). Stats: `pool_drawn`, `pool_rem
 `only_on_bom`, `only_on_riser` (on the riser batch, and on the BOM batch with `pool_deleted`,
 `riser_drafts_met` and the `findings`).
 
-IAH (`IAH_15090576-MATERIALS.pdf` + `IAH_riser.pdf`, either order): 21 of the order's 22 lines
-go; `P-DOC-C-LR` keeps 3 (65 ordered, 62 drawn); the 169 `P-DOC-C-SR` (165 ordered) and 112
+IAH (`IAH_15090576-MATERIALS.pdf` + `IAH_riser.pdf`, either order): 23 of the order's 24 lines
+go (22 and 21 before T229 made the three DIN box lines devices and the loose NSPS their accessory); `P-DOC-C-LR` keeps 3 (65 ordered, 62 drawn); the 169 `P-DOC-C-SR` (165 ordered) and 112
 `PI1002` (110) are flagged; faceplates 118 against 120 devices that take one; option cards
-(46 / 8) and the DIN parts agree; nothing only on one source. All 208 riser drafts carry their
+(46 / 8) and the DIN parts agree (loose NSPS 6, gateways 13, `PS-DIN48` 4, opto 4); nothing only on one source. All 208 riser drafts carry their
 line (`tests/test_riser.py::test_iah_riser_draws_the_order_down`,
 `test_iah_pair_in_either_order`; the rules on synthetic lines in `tests/test_reconcile.py`).
 
@@ -483,7 +499,7 @@ Everything as trusted ops by the uploading user (`Master edit`, reason `Riser ex
 | `draft_device` delete | a pooled BOM line whose riser placements add up (option cards summed per venue): reason `Placed by the riser: n drafts on levels …` |
 | `draft_device` set / delete (Material List) | T222, D325: a pool line the riser places in full or more is deleted (`Placed by the riser: n (levels …; k with no level), ordered m`); one it places only in part keeps the remainder (`qty`, `qty:bom≠riser`, `source_ref.riser = {ordered, placed, remainder, levels}`); one it does not place gets `source:bom_only` |
 | `draft_cable` create | one per run (a run drawn with a bubble at each end once, D206): `code`, `qty 1`, `origin riser`, `from_label` / `to_label` / `to_level_id`, `candidates[]` (`{side: from|to, kind: draft_device|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`; a panic run with an EBDK at one end reads From the EBDK whichever end the trace or the model read first, T206),|to, kind: draft_device\|placeholder, id, label, confidence}` — a traced far end on another band is its `draft_device`), `source_ref = {kind: riser_bubble, file, page, sheet, band, bbox, label, bubble, note, level_code, traced?, twin?: {bubble, band, bbox}}`, `extraction`, `confidence`, `conflicts` |
-| `draft_cable` create (line) | one per line with no bubble (D192) that is not a Unison landing's line (T211): `code` **null**, conflict `code:unknown`, `candidates` with the guess as `{side: code, value, confidence, source: label\|model, reason?: load}` (never the code) and, for a guessed `0-10V` / `120V`, the library's placeholder (`Fixtures` / `120v Power`, D194; `Fixtures` for a load-circuit line, D221) as the To; `source_ref = {kind: riser_line, …, bbox, line, label, note}` |
+| `draft_cable` create (line) | one per line with no bubble (D192) that is not a Unison landing's line (T211); a line whose text prints its code (T228, D327) has that `code`, confidence 0.9, the far-end placeholder and no conflict; every other: `code` **null**, conflict `code:unknown`, `candidates` with the guess as `{side: code, value, confidence, source: label\|model, reason?: load}` (never the code) and, for a guessed `0-10V` / `120V`, the library's placeholder (`Fixtures` / `120v Power`, D194; `Fixtures` for a load-circuit line, D221) as the To; `source_ref = {kind: riser_line, …, bbox, line, label, note}` |
 | `review_item` create | `source_conflict` (D30): the riser's count per (level, model family) against the project's live devices on a surveyed floor, `subject = {entity_kind: draft_device, entity_id, field: qty, level_code, model}`, `candidates = [{side: riser}, {side: bom}, {side: master}]` |
 
 Conflicts the reviewer sees on a draft (D11 — anything flagged or under 0.7 waits in Needs

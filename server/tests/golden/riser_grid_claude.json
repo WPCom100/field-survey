@@ -1,5 +1,5 @@
 {
- "4a52df948262d5715a46118253ed11741887ceffb60e70ce4c20b09da75decb8": {
+ "5e02b3e190b33fd98a071572f056c6e44ca102af240ae7c1ed1534465b545e33": {
   "data": {
    "cables": [
     {
@@ -14,7 +14,7 @@
      "confidence": 0.85,
      "from_device": "d1",
      "from_label": null,
-     "note": "Line from the H1SA-RP1 N bubble runs left to x~660, then straight up out of the top of the cell into CONCOURSE LVL - AREA 63. On the full sheet it joins the bundle of parallel lines that ends at the SNB16F 16-PORT SIMPLE NET BOX, the same as the RP2-RP4 runs (b40-b42).",
+     "note": "The N bubble stands on d1's line at the station-module height. The line runs left to x\u2248660, then straight up out of the top of the cell into CONCOURSE LVL - AREA 63. On the sheet it joins the bundle of parallel lines that enter the SNB16F 16-PORT SIMPLE NET BOX, as the N runs from RP2\u2013RP4 do. The trace stopped just short of the box, but the line plainly heads for it.",
      "to_device": "p2r3c0/d4",
      "to_label": null,
      "to_level_code": "02"
@@ -22,15 +22,15 @@
    ],
    "devices": [],
    "level_code": null,
-   "notes": "Only b39 was open. It follows the same pattern as the resolved b40-b42 relay-panel network runs, which go up to the CONCOURSE LVL - AREA 63 SNB16F.",
+   "notes": "Only b39 was open. It follows the same routing pattern as b40, b41 and b42, which already resolve to the Concourse Area 63 SNB16F.",
    "unlabelled_lines": []
   },
-  "input_tokens": 12526,
+  "input_tokens": 12505,
   "label": "sheet 002 cell p2r4c2 TICKETING LVL - AREA 63",
   "model": "claude-opus-5-5",
-  "output_tokens": 318
+  "output_tokens": 325
  },
- "7afb45bff82fc211017fb0177da48c0707cd2e5c412b23ff0f2eec30edb80e9d": {
+ "e78286b9270c54eabfa06573bbdec3b9237ca9fc0187db81c430388adbad4994": {
   "data": {
    "cables": [
     {
@@ -45,7 +45,7 @@
      "confidence": 0.85,
      "from_device": "d15",
      "from_label": null,
-     "note": "The N bubble leaves the NET/AC PLUG-IN box drawn beside the PARADIGM P-TS18-V2 touchscreen. That box is part of the touchscreen (d15), so d15 is taken as the start. The line ends at the printed note 'TO NEAREST ETC NETWORK CONNECTION' and does not reach any device.",
+     "note": "The N bubble sits on a short line leaving the NET/AC PLUG-IN box beside the PARADIGM P-TS18-V2 touchscreen (the plug-in belongs to d15). The line ends at the printed note 'TO NEAREST ETC NETWORK CONNECTION' and runs to no device.",
      "to_device": null,
      "to_label": "TO NEAREST ETC NETWORK CONNECTION",
      "to_level_code": null
@@ -53,12 +53,12 @@
    ],
    "devices": [],
    "level_code": null,
-   "notes": "Only b52 was open. Its run starts at the touchscreen's network plug-in box and ends at a note rather than a device. Its destination is undetermined: the nearest ETC network connection should be confirmed in the field.",
+   "notes": "Only b52 was open. Its run starts at the P-TS18-V2 touchscreen through its NET/AC plug-in box and ends at the note 'TO NEAREST ETC NETWORK CONNECTION'. The note names no specific device, so to_device is null.",
    "unlabelled_lines": []
   },
-  "input_tokens": 12555,
+  "input_tokens": 12533,
   "label": "sheet 001 cell p1r3c0 CONCOURSE LVL - AREA 44",
   "model": "claude-opus-5-5",
-  "output_tokens": 327
+  "output_tokens": 333
  }
 }

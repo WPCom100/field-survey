@@ -173,6 +173,28 @@ ACCESSORY_PARENT: list[tuple[re.Pattern[str], re.Pattern[str]]] = [
 ]
 """Accessory model → the model its parent line must match (D27)."""
 
+DIN_BOX_RE = re.compile(r"^DIN(?:8|14|28)(?:-[A-Z])?$")
+"""A DIN-rail enclosure, wall mounted (`DIN8`, `DIN14`, `DIN28-H`)."""
+
+DIN_DEVICE_RE = re.compile(r"^RSN-DMX4-DIN|^RSN-OPTO-8DIN")
+"""DIN-rail devices other than the NSPS and its supply: where an order (or a riser's enclosure)
+has one, its DIN boxes are the devices and what they hold their accessories (T229, D328); a box
+ordered for an NSPS alone stays that NSPS's accessory, as the kit's is (the Tower's `DIN14`)."""
+
+DIN_CATEGORY = "Equipment Rack"
+"""A DIN box's category (T229, D328; Landry: "they can hold many din mounted style devices"):
+the library's own for `DIN8` / `DIN14` / `DIN28`, role `equipment_rack` — so a box that holds an
+NSPS hosts its Unison bus and needs no Neuron ID, as a rack does."""
+
+DIN_KIT_RE = re.compile(r"^DIN(?P<size>8|14|28)\W?ACC")
+"""A box's install kit (`DIN28 ACCKIT`, `DIN14#ACCKIT`): on the box line of its size."""
+
+DIN_PART_RE = re.compile(r"^P-NSPS|^RSN-DMX4-DIN|^RSN-OPTO-8DIN|^PS-DIN\d")
+"""What an order's DIN boxes hold, where they are the devices (`DIN_DEVICE_RE`): the loose NSPS
+(never the kit), its supply, the gateways and the opto. An order cannot say which box holds
+which part, so all of them go on its **first** box line — one place, to be counted out once the
+riser places the boxes — never spread over the lines by where each happens to be printed."""
+
 LOOSE_PARENT: list[tuple[re.Pattern[str], re.Pattern[str]]] = [
     (
         re.compile(r"^DIN(?:8|14|28)(?!\d)|^RSN-DMX4-DIN|^RSN-OPTO-8DIN|^PS-DIN\d"),
@@ -958,7 +980,10 @@ class Result:
             by_level[d.level_code or "(pool)"] = by_level.get(d.level_code or "(pool)", 0) + 1
         return {
             "drafts": len(self.drafts),
-            "racks": sum(1 for d in self.drafts if d.role == ROLE_RACK),
+            "racks": sum(
+                1 for d in self.drafts if d.role == ROLE_RACK and not DIN_BOX_RE.match(d.model)
+            ),
+            "din_boxes": sum(1 for d in self.drafts if DIN_BOX_RE.match(d.model)),
             "accessory_lines": self.accessory_lines,
             "component_lines": self.component_lines,
             "excluded": len(self.excluded),
@@ -1012,11 +1037,26 @@ def build(lines: list[Line], target: Target) -> Result:
         # component role) still joins it, anything unknown is excluded.
         material = all(ln.fmt == "material" for ln in items)
         folding = False
+        # DIN boxes are the devices where the order has a DIN-rail device beyond the NSPS and
+        # its supply (T229, D328); else a box stays its NSPS's accessory (D318)
+        names = [m.model.upper() for m in models.values()]
+        first_box = next(
+            (ln for ln in items if DIN_BOX_RE.match(models[id(ln)].model.upper())), None
+        )
+        din_boxes = first_box is not None and any(DIN_DEVICE_RE.match(n) for n in names)
 
         for ln in items:
             model = models[id(ln)]
             if reason := exclusion_reason(ln, model.model):
                 excluded.append(Excluded(ln, model.model, reason))
+                continue
+            if din_boxes and DIN_BOX_RE.match(model.model.upper()):
+                draft = _draft(ln, model, Kind(ROLE_RACK, DIN_CATEGORY), venue, target)
+                drafts.append(draft)
+                parents.append((ln, draft))
+                continue
+            if din_boxes and (tests := _din_box_tests(model, first_box)) is not None:
+                pending.append((ln, model, tests, None))
                 continue
             parent_pat = accessory_parent(model.model)
             if parent_pat is not None:
@@ -1106,6 +1146,20 @@ def _parent_tests(model: str, pat: re.Pattern[str]) -> list[ParentTest]:
         if acc.match(model):
             return [lambda p, d, a=avoid: plain(p, d) and not a.search(d.model_raw), plain]
     return [plain]
+
+
+def _din_box_tests(model: Model, first_box: Line | None) -> list[ParentTest] | None:
+    """The box line that carries this line, or None when it is no part of a DIN box: an install
+    kit goes on the box of its size, the other parts on the order's first box line
+    (`DIN_PART_RE`); an NSPS kit (`P-NSPS-D-KIT`) brings its own box and stays a device."""
+    if model.raw.upper().endswith("-KIT"):
+        return None
+    name = model.model.upper()
+    if m := DIN_KIT_RE.match(name):
+        return [_by_pattern(re.compile(rf"^DIN{m['size']}(?!\d)"))]
+    if DIN_PART_RE.match(name):
+        return [lambda p, _d: p is first_box]
+    return None
 
 
 def _by_library(

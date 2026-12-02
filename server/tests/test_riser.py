@@ -549,7 +549,8 @@ def test_build_without_a_bom_or_endpoints(analysed):
     # cables: one per run; the labelled outputs resolved, the rest traced but two
     runs = [c for c in res.cables if c.source_ref["kind"] == "riser_bubble"]
     assert len(runs) == RUNS_001 and Counter(c.code for c in runs)["X"] == 46 - TWINS_001
-    assert all(c.code is None for c in res.cables if c not in runs)  # the lines (D192)
+    # the lines (D192): a question, but for those whose text prints their code (T228)
+    assert sum(1 for c in res.cables if c not in runs and c.code is None) == UNKNOWN_001
     labelled = [c for c in runs if c.source_ref["label"]]
     assert len(labelled) == 13 and all(c.confidence == rx.LABEL_CONFIDENCE for c in labelled)
     canyon = next(c for c in labelled if c.source_ref["label"] == "DMX TO B3A CANYON")
@@ -606,9 +607,10 @@ def test_build_without_a_bom_or_endpoints(analysed):
     assert stats["cable_drafts"] == RUNS_001 + LINE_DRAFTS_001 and stats["placeholders_added"] == 15
     assert sum(1 for c in runs if "endpoint:unresolved" in c.conflicts) == 2
     assert stats["endpoints_traced"] == RUNS_001 - 13 - 2 and stats["twins_folded"] == TWINS_001
-    assert stats["cables_unknown_code"] == LINE_DRAFTS_001
+    assert stats["cables_unknown_code"] == UNKNOWN_001
+    assert stats["lines_printed_code"] == PRINTED_001
     assert "None" not in stats["cables_by_code"]
-    assert sum(stats["cables_by_code"].values()) == RUNS_001
+    assert sum(stats["cables_by_code"].values()) == RUNS_001 + PRINTED_001
 
 
 LINES_001 = 99
@@ -618,6 +620,14 @@ feed arrows, the EBDK sense feeds, the NSPS / rack feeds and the trunk runs out 
 LINE_DRAFTS_001 = LINES_001 - 1
 """The lines drafted: all but B2's l96, the line B1's Unison chain lands on B2's P-NSPS-DIN by,
 seen from the NSPS — the landing's, not a cable of its own (T211, D301)."""
+
+PRINTED_001 = 54
+"""Lines of sheet 001 whose own text prints their code (T228, D327): 14 `0-10V CONTROL` leaders,
+25 feeds printed `120V` (15 relay panels', 8 NSPS', the racks' 2) and the 15 relay panels'
+`TO LOAD CKTS` arrows, by the one voltage their panel's feed note prints. The Foundry panels'
+feed prints a range (`100-277V`): their 10 feeds and 10 load arrows stay questions."""
+
+UNKNOWN_001 = LINE_DRAFTS_001 - PRINTED_001
 
 
 RUNS_001 = 56
@@ -922,6 +932,26 @@ def test_lines_with_no_bubble(analysed):
     n120 = GUESS_120V + LOADS_001
     assert guesses == {"0-10V": 14, "120V": n120, None: LINES_001 - 14 - n120}
     assert all(ln.guess_confidence == rx.LABEL_GUESS_CONFIDENCE for ln in s1.lines if ln.guess)
+    # the code a line's own text prints (T228, D327): one voltage, never a range
+    assert Counter(ln.printed for ln in s1.lines if ln.printed) == {"0-10V": 14, "120V": 40}
+    assert all(ln.guess == ln.printed for ln in s1.lines if ln.printed)
+    by_role = Counter(
+        (next(d.role for d in s1.devices if d.band is ln.band and d.id == ln.from_device),
+         ln.guess_reason)
+        for ln in s1.lines
+        if ln.printed == "120V"
+    )  # fmt: skip
+    assert by_role == {
+        ("relay_panel", None): 15,
+        ("relay_panel", "load"): 15,
+        ("nsps", None): 8,
+        ("equipment_rack", None): 2,
+    }
+    assert rx.printed_code("1Ø, 2 WIRE + GND 100-277V 50/60 Hz. 20A MAX. (BY OTHERS)") is None
+    assert rx.printed_code("NORMAL/EMERGENCY FEED 100-277VAC 50/60Hz") is None
+    assert rx.printed_code("120/208V 3Ø") is None and rx.printed_code("120V OR 277V") is None
+    assert (rx.printed_code("277V FEED"), rx.printed_code("(1) 20A 208V.")) == ("277V", "208V")
+    assert rx.printed_code("TO LOAD CKTS") is None and rx.printed_code(None) is None
     # a load-circuit line is 120V to Fixtures (D221): the relay panels' TO LOAD CKTS and the
     # Foundry panels' TO LOAD, nothing else
     loads = [ln for ln in s1.lines if ln.guess_reason == "load"]
@@ -938,21 +968,32 @@ def test_lines_with_no_bubble(analysed):
     res = rx.build(analysed, t)
     lines = [c for c in res.cables if c.source_ref["kind"] == "riser_line"]
     assert len(lines) == LINE_DRAFTS_001  # B2's l96 is B1's Unison landing (T211)
-    assert all(c.code is None and "code:unknown" in c.conflicts for c in lines)
+    unknown = [c for c in lines if c.code is None]
+    printed = [c for c in lines if c.code is not None]
+    assert (len(unknown), len(printed)) == (UNKNOWN_001, PRINTED_001)
+    assert all("code:unknown" in c.conflicts for c in unknown)
+    # a printed code is the code (T228): no question, no code candidate, 0.9 like a traced run
+    assert all(
+        not c.conflicts
+        and c.confidence == rx.PRINTED_CONFIDENCE
+        and c.extraction == "text"
+        and not any(x["side"] == "code" for x in c.candidates)
+        and all(x["confidence"] == rx.PRINTED_CONFIDENCE for x in c.candidates)
+        for c in printed
+    )
     ctl = next(
         c for c in lines if c.from_label == "CT03LCPB" and "0-10V" in (c.source_ref["label"] or "")
     )
     row = ctl.row()
     json.dumps(row, default=str)
-    assert row["code"] is None and row["level_id"] == t.levels["03"]
-    assert {"side": "code", "value": "0-10V", "confidence": 0.5, "source": "label"} in row[
-        "candidates"
-    ]
+    assert row["code"] == "0-10V" and row["level_id"] == t.levels["03"]
+    assert not row["conflicts"]
     to = next(c for c in row["candidates"] if c["side"] == "to")
     assert to["kind"] == "placeholder" and to["label"] == "Fixtures"
     fixtures = to
     assert row["source_ref"]["line"] and row["source_ref"]["bbox"][2] > 0
-    # the load lines on 03 carry the guess and the Fixtures placeholder; still a question (D194)
+    # the load lines on 03 go to the Fixtures placeholder: the relay panels' as `120V` (their
+    # feed note prints it, T228), the Foundry panel's still a question with the guess (D194)
     loads03 = [
         c
         for c in lines
@@ -960,30 +1001,35 @@ def test_lines_with_no_bubble(analysed):
     ]
     assert sorted(c.from_label for c in loads03) == ["CT03LCPA", "CT03LCPB", "UFMP4"]
     for load in loads03:
-        assert load.code is None and "code:unknown" in load.conflicts
-        assert {
-            "side": "code",
-            "value": "120V",
-            "confidence": 0.5,
-            "source": "label",
-            "reason": "load",
-        } in load.candidates
+        if load.from_label == "UFMP4":
+            assert load.code is None and "code:unknown" in load.conflicts
+            assert {
+                "side": "code",
+                "value": "120V",
+                "confidence": 0.5,
+                "source": "label",
+                "reason": "load",
+            } in load.candidates
+        else:
+            assert load.code == "120V" and not load.conflicts
         to = [c for c in load.candidates if c["side"] == "to"]
         assert len(to) == 1 and to[0]["kind"] == "placeholder" and to[0]["label"] == "Fixtures"
         assert to[0]["id"] == fixtures["id"]  # the one Fixtures placeholder, as the 0-10V's
         assert "endpoint:unresolved" not in load.conflicts
         assert load.to_label == load.source_ref["label"]  # what the riser reads stays
-    assert res.stats()["code_guesses"]["0-10V"] == 14
-    assert res.stats()["code_guesses"]["120V"] == GUESS_120V + LOADS_001
-    # every feed line reads From its source To the device it leaves (T204, D300 (3))
+    assert "0-10V" not in res.stats()["code_guesses"]  # all 14 are printed
+    assert res.stats()["code_guesses"]["120V"] == GUESS_120V + LOADS_001 - 40
+    # every feed line reads From its source To the device it leaves (T204, D300 (3)), printed
+    # or guessed
     feeds = [
         c
         for c in lines
         if any(
             x["side"] == "code" and x["value"] == "120V" and "reason" not in x for x in c.candidates
         )
+        or (c.code == "120V" and not rx.is_load_label(c.source_ref["label"]))
     ]
-    assert len(feeds) == GUESS_120V
+    assert len(feeds) == GUESS_120V and sum(1 for c in feeds if c.code) == 25
     for c in feeds:
         sides = {x["side"]: x for x in c.candidates if x["side"] in ("from", "to")}
         assert (sides["from"]["kind"], sides["from"]["label"]) == ("placeholder", "120v Power")
@@ -1241,7 +1287,7 @@ def test_riser_job_without_a_claude_key(session, store, factory):
     assert s["claude"].startswith("unavailable") and s["claude_bands"] is None
     assert s["levels"] == SHEET_001_LEVELS and s["device_drafts"] == 93
     assert s["cable_drafts"] == RUNS_001 + LINE_DRAFTS_001
-    assert s["cables_unknown_code"] == LINE_DRAFTS_001
+    assert s["cables_unknown_code"] == UNKNOWN_001 and s["lines_printed_code"] == PRINTED_001
     assert s["placeholders_added"] == 15 and s["sheets"][0]["unlabelled_lines"] == LINES_001
     assert s["endpoints_traced"] == 41 and s["sheets"][0]["twins"] == TWINS_001
     rows = session.scalars(select(DraftDevice).where(DraftDevice.project_id == project_id)).all()
@@ -1264,7 +1310,7 @@ def test_riser_job_without_a_claude_key(session, store, factory):
         c.origin == "riser" and c.state == "proposed" for c in cables
     )
     unknown = [c for c in cables if c.code is None]
-    assert len(unknown) == LINE_DRAFTS_001 and all(
+    assert len(unknown) == UNKNOWN_001 and all(
         c.conflicts and "code:unknown" in c.conflicts for c in unknown
     )
     canyon = next(c for c in cables if c.source_ref.get("label") == "DMX TO B3A CANYON")
@@ -1538,8 +1584,10 @@ def test_claude_cost_and_recording(tmp_path):
     assert json.loads((tmp_path / "rec.json").read_text())[key]["data"] == {"ok": True}
 
 
-TOWER_UNKNOWN_CODE = 220  # 221 lines, B2's l96 folded into B1's Unison landing (T211)
-"""Lines with no bubble on the Tower's riser, both sheets, with the recorded answers (T108)."""
+TOWER_UNKNOWN_CODE = 220 - PRINTED_001
+"""Lines with no bubble on the Tower's riser that stay a question, both sheets, with the
+recorded answers (T108): 221 lines, B2's l96 folded into B1's Unison landing (T211), less
+sheet 001's printed codes (T228; sheet 002 has no text layer, so nothing of it is printed)."""
 
 
 def test_a_symbol_label_that_ends_its_row_at_the_keyword():
@@ -1582,13 +1630,14 @@ IAH_AREAS = {
 
 IAH_TABLE = {
     # level → model → count, both sheets; `P-NSPS-D*` is the kit (`P-NSPS-DIN W/ENCLOSURE`),
-    # `P-NSPS-D` the loose one in a DIN28 / DIN14 enclosure. Checked by eye on the sheets: three
+    # a `DIN28` / `DIN14` / `DIN8` box is the device, what it holds its accessories (T229,
+    # D328: the loose NSPS in a DIN28 / DIN14 too). Checked by eye on the sheets: three
     # cells whole (TICKETING 44 and 55, CONCOURSE 65), the rack, eleven of the relay panels and
     # every room; in the rest every `QTY:` has one symbol it can belong to and none is left over.
     None: {"DEBC-6": 11, "EBDK": 2},  # `LOCATION TBD` (D317 (3))
     "01": {
         "EBDK": 2, "ERP24-FT-241P": 2, "ERP48-FT-481P": 6, "M-TS8": 1, "P-DOC-C-LR": 17,
-        "P-DOC-C-SR": 48, "P-DOC-SM2": 3, "P-LS": 13, "P-NSPS-D": 4, "PI1002": 22, "PI1004": 1,
+        "P-DOC-C-SR": 48, "P-DOC-SM2": 3, "P-LS": 13, "DIN28": 4, "PI1002": 22, "PI1004": 1,
         "UFMP4": 8, "UFMP8": 13,
     },
     "02": {
@@ -1598,7 +1647,7 @@ IAH_TABLE = {
     },
     "03": {
         "EBDK": 2, "ERP24-FT-121P": 1, "ERP24-FT-241P": 1, "ERP48-FT-481P": 5, "P-DOC-C-LR": 23,
-        "P-DOC-C-SR": 55, "P-DOC-SM2": 4, "P-NSPS-D": 2, "P-NSPS-D*": 2, "P-TS7-E": 1,
+        "P-DOC-C-SR": 55, "P-DOC-SM2": 4, "DIN14": 2, "P-NSPS-D*": 2, "P-TS7-E": 1,
         "PI1002": 20, "UFMP4": 3, "UFMP8": 8,
     },
     "04": {
@@ -1801,49 +1850,54 @@ def test_iah_devices_by_level_and_model(iah):
     for by_model in IAH_TABLE.values():
         for kind, qty in by_model.items():
             drawn[kind.rstrip("*")] += qty
-    enclosure_alone = drawn.pop("DIN8")  # on the order a DIN8 is the loose NSPS's accessory
-    assert set(drawn) == set(order)
+    assert set(drawn) == set(order)  # the DIN boxes are devices on both (T229)
     assert {m: (drawn[m], order[m]) for m in order if drawn[m] != order[m]} == IAH_ORDER_DIFFERS
 
-    # the NSPS: 10 kits (`… W/ENCLOSURE`), 6 loose in a DIN28 (4) or DIN14 (2) with what the
-    # enclosure lists; a DIN8 holding a gateway alone is the enclosure itself (D318 (1))
+    # the NSPS: only the 10 kits (`… W/ENCLOSURE`) are NSPS devices. A DIN box is the device
+    # (T229, D328), an `Equipment Rack` named by its size and the cell's area, and what it
+    # lists — the loose NSPS, its supply, the gateway, the opto — its accessories
     nsps = [d for d in devices if d.role == "nsps"]
-    kits = [d for d in nsps if d.ref.get("enclosure") == "W/ENCLOSURE"]
-    loose = [d for d in nsps if d not in kits]
-    assert (len(kits), len(loose)) == (10, 6)
-    assert all(d.model_raw == "P-NSPS-DIN" and d.qty == 1 and not d.accessories for d in kits)
-    assert Counter(d.ref["enclosure"] for d in loose) == {
-        "DIN28-H WALL-MOUNTED": 4,
-        "DIN14-H WALL-MOUNTED": 2,
+    assert len(nsps) == 10 and all(d.ref.get("enclosure") == "W/ENCLOSURE" for d in nsps)
+    assert all(d.model_raw == "P-NSPS-DIN" and d.qty == 1 and not d.accessories for d in nsps)
+    boxes = [d for d in devices if rg.is_din(d)]
+    assert Counter((d.model, d.ref["enclosure"]) for d in boxes) == {
+        ("DIN28", "DIN28-H WALL-MOUNTED"): 4,
+        ("DIN14", "DIN14-H WALL-MOUNTED"): 2,
+        ("DIN8", "DIN8 WALL-MOUNTED"): 7,
     }
-    din28 = next(d for d in loose if d.ref["enclosure"].startswith("DIN28"))
-    assert [(a["model"], a["qty"], a["role"]) for a in din28.accessories] == [
-        ("DIN28", 1, "accessory"),
-        ("RSN-DMX4-DIN", 1, "accessory"),
-        ("RSN-OPTO-8DIN", 1, "accessory"),
-        ("PS-DIN48", 1, "accessory"),
-    ]
-    din8 = [d for d in devices if d.model == "DIN8"]
-    assert len(din8) == enclosure_alone == 7 and all(
-        (d.role, d.category, d.ref["enclosure"]) == ("other", "Equipment", "DIN8 WALL-MOUNTED")
-        and [(a["model"], a["qty"]) for a in d.accessories] == [("RSN-DMX4-DIN", 1)]
-        for d in din8
+    assert all(
+        (d.role, d.category, d.qty) == ("equipment_rack", "Equipment Rack", 1) for d in boxes
     )
+    assert sorted(d.name for d in boxes if d.model != "DIN8") == [
+        "DIN14 Area 43",
+        "DIN14 Area 63",
+        "DIN28 Area 44",
+        "DIN28 Area 46",
+        "DIN28 Area 63",
+        "DIN28 Area 66",
+    ]
+    for d in boxes:
+        assert [(a["model"], a["qty"], a["role"]) for a in d.accessories] == {
+            "DIN28": [
+                ("P-NSPS-D", 1, "accessory"),
+                ("RSN-DMX4-DIN", 1, "accessory"),
+                ("RSN-OPTO-8DIN", 1, "accessory"),
+                ("PS-DIN48", 1, "accessory"),
+            ],
+            # the DIN14 prints `1 - P-NSPS-DIN`: the order's `P-NSPS-D`
+            "DIN14": [("P-NSPS-D", 1, "accessory"), ("RSN-DMX4-DIN", 1, "accessory")],
+            "DIN8": [("RSN-DMX4-DIN", 1, "accessory")],
+        }[d.model]
     parts: Counter = Counter()
-    for d in [*nsps, *din8]:
+    for d in boxes:
         for a in d.accessories:
             parts[a["model"]] += a["qty"]
-    # the order's DIN parts (T219): DIN28 4, DIN14 2, DIN8 7, gateways 13, PS-DIN48 4, OPTO 4
-    assert parts == {
-        "DIN28": 4,
-        "DIN14": 2,
-        "RSN-DMX4-DIN": 13,
-        "PS-DIN48": 4,
-        "RSN-OPTO-8DIN": 4,
-    }
+    # the order's DIN parts (T219): loose NSPS 6, gateways 13, PS-DIN48 4, OPTO 4
+    assert parts == {"P-NSPS-D": 6, "RSN-DMX4-DIN": 13, "PS-DIN48": 4, "RSN-OPTO-8DIN": 4}
 
     # the rack is named from its label, with every item printed in it
-    rack = next(d for d in devices if d.role == "equipment_rack")
+    rack = next(d for d in devices if d.model == "35U RACK")
+    assert rack.role == "equipment_rack" and not rg.is_din(rack)
     assert (rack.name, rack.model, rack.room, rack.label) == (
         "Equipment Rack 35U",
         "35U RACK",
@@ -1981,12 +2035,25 @@ def test_iah_drafts(iah):
     assert all("cell" in d.source_ref for d in res.drafts if d.source_ref["band"] != "p1m")
     tagged = next(d for d in res.drafts if d.source_ref.get("tag") == "A4-A11")
     assert (tagged.model, tagged.qty, tagged.name) == ("UFMP8", 8, None)
-    rack = next(d for d in res.drafts if d.role == "equipment_rack")
-    assert (rack.name, rack.model, rack.category) == (
+    rack = next(d for d in res.drafts if d.model == "35U RACK")
+    assert (rack.name, rack.role, rack.category) == (
         "Equipment Rack 35U",
-        "35U RACK",
+        "equipment_rack",
         "Equipment Panels",
     )
+    # a DIN box is a device of its own (T229, D328): an `Equipment Rack`, named by its area
+    boxes = [d for d in res.drafts if d.model in ("DIN28", "DIN14", "DIN8")]
+    assert len(boxes) == 13 and {(d.role, d.category) for d in boxes} == {
+        ("equipment_rack", "Equipment Rack")
+    }
+    box = next(d for d in boxes if d.name == "DIN28 Area 46")
+    assert box.source_ref["enclosure"] == "DIN28-H WALL-MOUNTED" and box.level_code == "01"
+    assert [a["model"] for a in box.accessories] == [
+        "P-NSPS-D",
+        "RSN-DMX4-DIN",
+        "RSN-OPTO-8DIN",
+        "PS-DIN48",
+    ]
     # nothing is flagged: no SR / LR question on the riser alone (D326), no pairing or network
     # finding on a cell
     assert {c for d in res.drafts for c in d.conflicts} == set()
@@ -2015,13 +2082,13 @@ drawn with a bubble at each, and the two fibre runs printed at both ends on two 
 
 IAH_RUN_KINDS = {
     # code, From role, To role, To model, how the far end is known → runs. One network run per
-    # relay panel (29), per DIN8 (7) and per NSPS supply (10 kits, two each in the six DIN28 /
-    # DIN14 enclosures); one panic run per EBDK (10); one DMX run per Foundry symbol (33).
+    # relay panel (29), per DIN8 (7), per NSPS kit (10) and two per DIN28 / DIN14 box (12) —
+    # the boxes are `equipment_rack` like the rack itself (T229); one panic run per EBDK (10);
+    # one DMX run per Foundry symbol (33).
     ("F", "equipment_rack", "other", "SNB16F", "label"): 2,
     ("F", "equipment_rack", "other", "SNB16F", "trace"): 1,
-    ("N", "equipment_rack", "other", "SNB16F", "trace"): 1,
-    ("N", "nsps", "other", "SNB16F", "trace"): 22,
-    ("N", "other", "other", "SNB16F", "trace"): 7,
+    ("N", "equipment_rack", "other", "SNB16F", "trace"): 20,  # the rack 1, DIN 12 + 7
+    ("N", "nsps", "other", "SNB16F", "trace"): 10,
     ("N", "relay_panel", "other", "SNB16F", "trace"): 28,
     ("N", "relay_panel", None, None, None): 1,  # H1SA-RP1: its line stops short of the box
     ("N", "touchscreen", "equipment_rack", "35U RACK", "trace"): 1,
@@ -2035,8 +2102,9 @@ IAH_RUN_KINDS = {
     ("X", "equipment_rack", None, None, "label"): 1,
     ("X", "foundry_panel", "foundry_panel", "UFMP4", "trace"): 9,
     ("X", "foundry_panel", "foundry_panel", "UFMP8", "trace"): 6,
-    ("X", "foundry_panel", "nsps", "P-NSPS-D", "trace"): 7,
-    ("X", "foundry_panel", "other", "DIN8", "trace"): 11,
+    ("X", "foundry_panel", "equipment_rack", "DIN28", "trace"): 4,
+    ("X", "foundry_panel", "equipment_rack", "DIN14", "trace"): 3,
+    ("X", "foundry_panel", "equipment_rack", "DIN8", "trace"): 11,
 }
 
 IAH_BOX_RUNS = {
@@ -2051,10 +2119,10 @@ IAH_BOX_RUNS = {
 IAH_LINES = {
     # role (model) of the device, the guess, its reason → lines with no bubble
     ("ebdk", None, None): 10,  # the sense feed: no code in its text
-    ("equipment_rack", "120V", None): 1,
+    ("equipment_rack", "120V", None): 7,  # the rack and the six DIN28 / DIN14 boxes (T229)
     ("foundry_panel", "120V", "load"): 33,
     ("foundry_panel", "120V", None): 33,
-    ("nsps", "120V", None): 16,
+    ("nsps", "120V", None): 10,  # the kits
     ("other:DEBC-6", None, None): 2,  # `100-277VAC`: no guess
     ("other:SNB16F", "120V", None): 4,
     ("relay_panel", "0-10V", None): 27,  # two leaders are drawn off their cabinets
@@ -2308,7 +2376,10 @@ def test_iah_unison_references_and_landings(iah):
             host = "P-NSPS-DIN" if enclosure == "W/ENCLOSURE" else enclosure.split("-")[0]
             assert _area(ld.band) not in got  # no cell lands on two hosts
             got[_area(ld.band)] = (host, _area(ld.host.band), ld.chips, ld.reference is None)
-            assert ld.host.role == "nsps"
+            # an NSPS kit, or the DIN box that holds the NSPS (T229, D328)
+            assert ld.host.role == "nsps" or (
+                rg.is_din(ld.host) and any(a["model"] == "P-NSPS-D" for a in ld.host.accessories)
+            )
     assert got == IAH_LANDINGS
     assert [len(s.landings) for s in iah.sheets] == [29, 15]
     refs = Counter(ld.reference for s in iah.sheets for ld in s.landings if ld.reference)
@@ -2335,9 +2406,14 @@ def test_iah_unison_references_and_landings(iah):
         ("05", "04"): 4,  # PARKING L5 has no NSPS of its own
     }
 
-    # on the hosts' drafts: 15 of the 16 NSPS host a chain (CHECKPOINT 63's DIN14 hosts none)
+    # on the hosts' drafts: 15 of the 16 that hold an NSPS host a chain — the 10 kits and 5 of
+    # the 6 DIN28 / DIN14 boxes (CHECKPOINT 63's DIN14 hosts none); never a DIN8 (T229)
     hosts = [d for d in res.drafts if d.source_ref.get("unison")]
-    assert len(hosts) == 15 and {d.role for d in hosts} == {"nsps"}
+    assert len(hosts) == 15 and Counter(d.model for d in hosts) == {
+        "P-NSPS-D": 10,
+        "DIN28": 4,
+        "DIN14": 1,
+    }
     assert sum(len(d.source_ref["unison"]) for d in hosts) == 44 == len(res.landings)
     host = next(
         d
@@ -2381,6 +2457,12 @@ def test_iah_unison_references_and_landings(iah):
     assert {x["level"] for x in res.stats()["unison_landings"]} == {"01", "02", "03", "04", "05"}
 
 
+IAH_PRINTED = 106
+IAH_CODED = {**IAH_RUNS, "0-10V": 27, "120V": 79}
+"""Of the 184 lines with no bubble, those whose text prints their code (T228): 78 stay questions
+(the Foundry panels' 33 feeds and 33 load arrows, the 10 EBDK sense feeds, the 2 DEBC-6 feeds)."""
+
+
 def test_iah_lines_with_no_bubble(iah):
     """The lines drawn with no bubble (D192, D221): the load arrows, the 0-10V leaders, the feed
     arrows and the EBDK sense feeds, each from its device with the note printed beside it."""
@@ -2393,6 +2475,27 @@ def test_iah_lines_with_no_bubble(iah):
             assert ln.label and ln.to_device is None and ln.endpoint_source == "geometry"
     assert dict(got) == IAH_LINES
     assert [len(s.lines) for s in iah.sheets] == [106, 78] and sum(IAH_LINES.values()) == 184
+    # the code a line's own text prints (T228, D327): the 0-10V leaders, every feed printed
+    # `120V` and the relay panels' load arrows (their feed note's one voltage); the Foundry
+    # panels' `120-277V`, the DEBC-6's `100-277VAC` and the EBDK sense feed print none
+    printed: Counter = Counter()
+    for s in iah.sheets:
+        for ln in s.lines:
+            d = next(d for d in s.band_devices(ln.band) if d.id == ln.from_device)
+            if ln.printed:
+                printed[(d.role, ln.printed, ln.guess_reason)] += 1
+    assert (
+        dict(printed)
+        == {
+            ("relay_panel", "0-10V", None): 27,
+            ("relay_panel", "120V", None): 29,
+            ("relay_panel", "120V", "load"): 29,
+            ("nsps", "120V", None): 10,
+            ("equipment_rack", "120V", None): 7,
+            ("other", "120V", None): 4,  # the network boxes
+        }
+        and sum(printed.values()) == IAH_PRINTED
+    )
     labels = {ln.label for s in iah.sheets for ln in s.lines}
     assert "TO LOAD CKTS" in labels and "TO LOAD" in labels
     assert "(2) #16 AWG STRANDED WIRES PER CHANNEL TO 0-10V CONTROL (NOT BY ETC)" in labels
@@ -2424,12 +2527,14 @@ def test_iah_cable_drafts(iah):
     t = iah_target()
     res = rx.build(iah, t)
     code_of = {v: k for k, v in t.levels.items()}
-    runs = [c for c in res.cables if c.code]
-    lines = [c for c in res.cables if c.code is None]
+    runs = [c for c in res.cables if c.source_ref["kind"] == "riser_bubble"]
+    lines = [c for c in res.cables if c.source_ref["kind"] == "riser_line"]
     stats = res.stats()
-    assert stats["cables_by_code"] == IAH_RUNS and len(runs) == 112
-    assert (stats["cable_drafts"], stats["cables_unknown_code"]) == (296, 184)
-    assert stats["code_guesses"] == {"0-10V": 27, "120V": 145, "none": 12}
+    assert all(c.code for c in runs) and len(runs) == 112 and len(lines) == 184
+    assert stats["cables_by_code"] == IAH_CODED
+    assert (stats["cable_drafts"], stats["cables_unknown_code"]) == (296, 184 - IAH_PRINTED)
+    assert stats["lines_printed_code"] == IAH_PRINTED
+    assert stats["code_guesses"] == {"120V": 66, "none": 12}
     assert (stats["endpoints_traced"], stats["twins_folded"], stats["endpoints_unresolved"]) == (
         107,
         3,
@@ -2475,7 +2580,7 @@ def test_iah_cable_drafts(iah):
         for c in runs
         if c.code == "X"
         and c.source_ref["cell"] == "CHECKPOINT LVL - AREA 44"
-        and c.to_label == "DIN14-H WALL-MOUNTED"
+        and c.to_label == "DIN14 Area 43"
     )
     assert same.level_id == same.to_level_id == t.levels["03"]
     assert same.source_ref["traced"] is True and same.source_ref["band"] == "p1r2c1"
@@ -2527,8 +2632,32 @@ def test_iah_cable_drafts(iah):
         ),
         ("H1SA-RP1", None, ["endpoint:low_confidence", "endpoint:unresolved"]),
     ]
-    # lines: code null, the guess a candidate, a feed From its source (T204), load to Fixtures
-    assert all(c.conflicts and "code:unknown" in c.conflicts for c in lines)
+    # lines: the code their text prints (T228), else code null with the guess a candidate; a
+    # feed From its source (T204), a load arrow to Fixtures
+    asked = [c for c in lines if c.code is None]
+    printed = [c for c in lines if c.code is not None]
+    assert (len(asked), len(printed)) == (184 - IAH_PRINTED, IAH_PRINTED)
+    assert all("code:unknown" in c.conflicts for c in asked)
+    assert all(
+        not c.conflicts
+        and c.confidence == rx.PRINTED_CONFIDENCE
+        and not any(x["side"] == "code" for x in c.candidates)
+        for c in printed
+    )
+
+    def far(c):
+        return next(x["label"] for x in c.candidates if x["kind"] == "placeholder")
+
+    assert Counter((c.code, far(c)) for c in printed) == {
+        ("0-10V", "Fixtures"): 27,
+        ("120V", "Fixtures"): 29,  # the relay panels' load arrows
+        ("120V", "120v Power"): 50,  # feeds: From their source To the device
+    }
+    assert all(
+        any(x["side"] == "from" and x["kind"] == "placeholder" for x in c.candidates)
+        for c in printed
+        if far(c) == "120v Power"
+    )
     assert dict(Counter(c.level_code for c in lines)) == {
         "01": 52,
         "02": 51,
@@ -2537,20 +2666,22 @@ def test_iah_cable_drafts(iah):
         "05": 12,
         None: 4,
     }
+
+    def sides(c):
+        return [(x["side"], x.get("kind"), x.get("label") or x.get("value")) for x in c.candidates]
+
     load = next(c for c in lines if c.source_ref["label"] == "TO LOAD CKTS")
-    assert [(x["side"], x.get("kind"), x.get("label") or x.get("value")) for x in load.candidates][
-        1:
-    ] == [
+    assert load.code == "120V" and sides(load)[1:] == [("to", "placeholder", "Fixtures")]
+    assert sides(load)[0][:2] == ("from", "draft_device")
+    feed = next(c for c in lines if (c.source_ref["label"] or "").startswith("(48) 20A 120V."))
+    assert feed.code == "120V" and feed.to_label == feed.candidates[0]["label"]
+    assert sides(feed)[0][:2] == ("to", "draft_device")
+    assert sides(feed)[1:] == [("from", "placeholder", "120v Power")]
+    # a Foundry panel prints a range (`120-277V`): its feed and its load arrow stay questions
+    ufmp = next(c for c in lines if c.source_ref["label"] == "TO LOAD")
+    assert ufmp.code is None and sides(ufmp)[1:] == [
         ("code", None, "120V"),
         ("to", "placeholder", "Fixtures"),
-    ]
-    feed = next(c for c in lines if (c.source_ref["label"] or "").startswith("(48) 20A 120V."))
-    assert feed.to_label == feed.candidates[0]["label"] and feed.from_label.startswith("(48) 20A")
-    assert [(x["side"], x.get("kind"), x.get("label") or x.get("value")) for x in feed.candidates][
-        1:
-    ] == [
-        ("code", None, "120V"),
-        ("from", "placeholder", "120v Power"),
     ]
     assert not res.findings and not res.conflicts
 
@@ -2591,11 +2722,11 @@ def test_iah_open_cells_and_the_recorded_answers(iah):
         ("p2r4c2", "TICKETING LVL - AREA 63", 1, 1),
     ]
     totals = client.totals()
-    assert (totals["calls"], totals["input_tokens"], totals["output_tokens"]) == (2, 25081, 645)
-    assert totals["cost_usd"] == pytest.approx(0.1132, abs=1e-4)
+    assert (totals["calls"], totals["input_tokens"], totals["output_tokens"]) == (2, 25038, 658)
+    assert totals["cost_usd"] == pytest.approx(0.1133, abs=1e-4)
     assert [gw.cells_to_ask(s) for s in r.sheets] == [[], []]  # nothing left to ask
     res = rx.build(r, t)
-    assert res.stats()["endpoints_unresolved"] == 0 and res.stats()["cables_by_code"] == IAH_RUNS
+    assert res.stats()["endpoints_unresolved"] == 0 and res.stats()["cables_by_code"] == IAH_CODED
     model = sorted(
         (c for c in res.cables if c.extraction == "model"), key=lambda c: c.source_ref["page"]
     )
@@ -2686,16 +2817,17 @@ def test_a_grid_with_no_alias_stops_before_any_claude_call(session, store, facto
     assert s["unmatched_levels"] == [] and set(s["levels"]) == {"01", "02", "03", "04", "05"}
     # two calls for 51 cells: the cells with a run the geometry left open
     assert client.calls == 0 and (s["claude"]["calls"], s["claude"]["replayed"]) == (2, 2)
-    assert s["claude"]["cost_usd"] == pytest.approx(0.1132, abs=1e-4)
+    assert s["claude"]["cost_usd"] == pytest.approx(0.1133, abs=1e-4)
     assert [(b["band"], b["cell"], b["asked"]) for b in s["claude_bands"]] == [
         ("p1r3c0", "CONCOURSE LVL - AREA 44", 1),
         ("p2r4c2", "TICKETING LVL - AREA 63", 1),
     ]
     assert (s["cable_drafts"], s["cables_unknown_code"], s["cables_by_code"]) == (
         296,
-        184,
-        IAH_RUNS,
+        184 - IAH_PRINTED,
+        IAH_CODED,
     )
+    assert s["lines_printed_code"] == IAH_PRINTED
     assert (s["endpoints_unresolved"], s["endpoints_traced"], s["twins_folded"]) == (0, 107, 3)
     assert [(sh["bubbles"], sh["unison_links"], sh["unlabelled_lines"]) for sh in s["sheets"]] == [
         (69, 65, 106),
@@ -2715,8 +2847,12 @@ def test_a_grid_with_no_alias_stops_before_any_claude_call(session, store, facto
     short = next(c for c in cables if c.from_label == "H1SA-RP1" and c.code == "N")
     assert (short.extraction, short.confidence, short.conflicts) == ("model", 0.85, None)
     assert (short.level_id, short.to_level_id) == (lv["01"], lv["02"])
+    # what holds an NSPS: the 10 kits and the six DIN28 / DIN14 boxes (T229)
     hosts = session.scalars(
-        select(DraftDevice).where(DraftDevice.project_id == project_id, DraftDevice.role == "nsps")
+        select(DraftDevice).where(
+            DraftDevice.project_id == project_id,
+            (DraftDevice.role == "nsps") | DraftDevice.model.in_(("DIN28", "DIN14")),
+        )
     ).all()
     landed = [u for h in hosts for u in h.source_ref.get("unison") or []]
     assert len(hosts) == 16 and len(landed) == 44
@@ -2770,7 +2906,7 @@ IAH_POOL_TOTALS = [
 
 
 def iah_bom_drafts(levels: dict[str, uuid.UUID]) -> list[rx.BomDraft]:
-    """The IAH Material List's drafts (T219: 22 lines, all in the pool) as the riser job reads
+    """The IAH Material List's drafts (T219, T229: 24 lines, all in the pool) as the riser job reads
     them from the project."""
     lines, _ = bx.parse(IAH_BOM.read_bytes(), None)
     res = bx.build(lines, bx.Target(levels=levels))
@@ -2800,8 +2936,8 @@ def iah_bom_drafts(levels: dict[str, uuid.UUID]) -> list[rx.BomDraft]:
 
 def test_iah_riser_draws_the_order_down(iah):
     """The riser after the Material List (D317 (4), D325): every symbol draws its model's line
-    down — the kit apart from the loose NSPS, the two EBDK and PI1002 lines as one total, the
-    `DIN8` drafts against the loose NSPS's `DIN8` ×7 — and the lines go; `P-DOC-C-LR` keeps the
+    down — the NSPS kits, the two EBDK and PI1002 lines as one total, each DIN box against
+    the order's line of its size (T229) — and the lines go; `P-DOC-C-LR` keeps the
     3 the riser does not place, flagged; the models over the order are flagged on their drafts;
     nothing is only on one source; no model is on a level twice."""
     if not IAH_BOM.exists():
@@ -2842,8 +2978,10 @@ def test_iah_riser_draws_the_order_down(iah):
         kind = d.model + ("*" if d.source_ref.get("enclosure") == "W/ENCLOSURE" else "")
         drew.setdefault(kind, set()).add((lines, ref.get("accessory"), ref["ordered"]))
     assert drew["P-NSPS-D*"] == {((460,), None, 10)}  # the kits
-    assert drew["P-NSPS-D"] == {((560,), None, 6)}  # in a DIN28 / DIN14
-    assert drew["DIN8"] == {((560,), "DIN8", 7)}  # the loose NSPS line's accessory
+    assert "P-NSPS-D" not in drew  # the loose NSPS is a DIN box's accessory on both (T229)
+    assert drew["DIN28"] == {((490,), None, 4)}
+    assert drew["DIN14"] == {((510,), None, 2)}
+    assert drew["DIN8"] == {((522,), None, 7)}
     assert drew["EBDK"] == {((100, 870), None, 10)}  # 8 + 2, two of them `LOCATION TBD`
     assert drew["PI1002"] == {((390, 950), None, 110)}
     assert drew["P-DOC-C-LR"] == {((360,), None, 65)}
@@ -2856,7 +2994,7 @@ def test_iah_riser_draws_the_order_down(iah):
     assert not any("cards:bom≠riser" in d.conflicts for d in res.drafts)  # 46 / 8 cards agree
 
     s = res.stats()
-    assert (s["pooled_split"], s["bom_deleted"], s["merged_into_bom"]) == (208, 21, 0)
+    assert (s["pooled_split"], s["bom_deleted"], s["merged_into_bom"]) == (208, 23, 0)
     assert s["only_on_bom"] == [] and s["only_on_riser"] == []
     assert s["pool_remainders"] == [{"model": "P-DOC-C-LR", "line": IAH_KEPT, "remainder": 3}]
 
@@ -2933,10 +3071,10 @@ def test_iah_pair_in_either_order(session, store, factory):
     # A: the BOM, then the riser
     a, _ = _iah_project(session, "IAH A")
     ba = run_bom(session, store, factory, a, bom_pdf, name=bom_name)
-    assert ba.job_state == "done" and ba.stats["drafts"] == 22
+    assert ba.job_state == "done" and ba.stats["drafts"] == 24
     assert "pool_drawn" not in ba.stats  # no riser yet: nothing to draw down
     alone = session.scalars(select(DraftDevice).where(DraftDevice.project_id == a)).all()
-    assert len(alone) == 22 and all(
+    assert len(alone) == 24 and all(
         r.level_basis == "project_pool"
         and r.level_id is None
         and not {"qty:bom≠riser", "source:bom_only"} & set(r.conflicts or [])
@@ -2946,7 +3084,7 @@ def test_iah_pair_in_either_order(session, store, factory):
     assert ra.job_state == "done", ra.stats
     assert (ra.stats["pooled_split"], ra.stats["bom_deleted"], ra.stats["bom_edits"]) == (
         208,
-        21,
+        23,
         3,
     )
     assert ra.stats["only_on_bom"] == [] and ra.stats["only_on_riser"] == []
@@ -2964,9 +3102,9 @@ def test_iah_pair_in_either_order(session, store, factory):
     assert bb.job_state == "done", bb.stats
     s = bb.stats
     assert (s["drafts"], s["pool_drawn"], s["pool_deleted"], s["riser_drafts_met"]) == (
-        22,
+        24,
         208,
-        21,
+        23,
         208,
     )
     assert s["only_on_bom"] == [] and s["only_on_riser"] == []
@@ -2976,7 +3114,7 @@ def test_iah_pair_in_either_order(session, store, factory):
     view_a, view_b = _drafts_view(session, a), _drafts_view(session, b)
     assert view_a == view_b
     live, gone = view_a
-    assert len(live) == 209 and len(gone) == 21
+    assert len(live) == 209 and len(gone) == 23
     pool = [x for x in live if x[0] == "bom_line"]
     assert [(x[2], x[3], x[4]) for x in pool] == [("P-DOC-C-LR", 3, ("qty:bom≠riser",))]
     # no model on a level from two sources

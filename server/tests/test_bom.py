@@ -598,7 +598,9 @@ IAH_DRAFTS = [
     (450, "P-LS", "sensor", 16),
     (460, "P-NSPS-D", "nsps", 10),
     (470, "P-TS18", "touchscreen", 1),
-    (560, "P-NSPS-D", "nsps", 6),
+    (490, "DIN28", "equipment_rack", 4),  # T229: the DIN boxes are the devices
+    (510, "DIN14", "equipment_rack", 2),
+    (522, "DIN8", "equipment_rack", 7),
     (860, "DEBC-6", "other", 11),
     (870, "EBDK", "ebdk", 2),
     (930, "M-TS8", "touchscreen", 2),
@@ -645,24 +647,26 @@ def _iah_checks(res: bx.Result, rack_extra: set[int]):
     assert [(d.line.line, d.model, d.role, d.qty) for d in res.drafts] == IAH_DRAFTS
     assert all(d.level_id is None and d.level_basis == "project_pool" for d in res.drafts)
     rack = next(d for d in res.drafts if d.role == "equipment_rack")
+    assert rack.model == "35U RACK" and res.stats()["racks"] == 1 and res.stats()["din_boxes"] == 3
     assert {a["source_ref"]["line"] for a in rack.accessories} == IAH_RACK | rack_extra
     assert all(a["role"] == "component" for a in rack.accessories)
     service = {e.line.line for e in res.excluded if e.reason == "service line"}
     assert service == IAH_SERVICE
     by_line = {d.line.line: d for d in res.drafts}
-    # (b) the DIN rail parts on the loose NSPS, not the kit (which brings its own DIN8)
-    assert not by_line[460].accessories
-    assert [(a["model"], a["qty"]) for a in by_line[560].accessories] == [
-        ("DIN28", 4),
+    # (b) the DIN boxes are the devices (T229, D328), `Equipment Rack`: each with its install
+    # kit; the loose NSPS (560), its supply, the gateways and the opto on the order's first box
+    # line, never on the kit (which brings its own DIN8) and no draft of their own
+    assert not by_line[460].accessories and 560 not in by_line
+    assert {by_line[n].category for n in (490, 510, 522)} == {"Equipment Rack"}
+    assert [(a["model"], a["qty"]) for a in by_line[490].accessories] == [
         ("DIN28 ACCKIT", 4),
-        ("DIN14", 2),
-        ("DIN14#ACCKIT", 2),
-        ("DIN8", 7),
-        ("DIN8 ACCKIT", 7),
         ("PS-DIN48", 4),
         ("RSN-DMX4-DIN", 13),
         ("RSN-OPTO-8DIN", 4),
+        ("P-NSPS-D", 6),
     ]
+    assert [(a["model"], a["qty"]) for a in by_line[510].accessories] == [("DIN14#ACCKIT", 2)]
+    assert [(a["model"], a["qty"]) for a in by_line[522].accessories] == [("DIN8 ACCKIT", 7)]
     assert [(a["model"], a["qty"]) for a in by_line[320].accessories] == [("SNBF-SHK", 4)]
     assert [(a["model"], a["qty"]) for a in by_line[390].accessories] == [("1IFP", 104)]
     return by_line

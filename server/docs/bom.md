@@ -118,6 +118,20 @@ kits, `RSN-DMX4-DIN`, `RSN-OPTO-8DIN` and `PS-DIN…` → a `P-NSPS…`, the **l
 `…-KIT`, which brings its own DIN8) first (D318); `SNBF-SHK` → its `SNB…F`; a Material List
 sub-item (`Line 270 delivers for line 260`) → line 260. A gateway carried as an accessory
 brings its library type's cables to the device that carries it (D318 (1)).
+
+**DIN boxes as devices (T229, D328).** Landry, 2026-12-01: "call things by their Din box, with the
+NSPS and DMX Gateways etc as accessories. Similar to the equiptment racks." Where a job and venue
+(a Material List: the whole order) has a DIN-rail device beyond the NSPS and its supply
+(`DIN_DEVICE_RE`: `RSN-DMX4-DIN`, `RSN-OPTO-8DIN`), its DIN enclosure lines (`DIN_BOX_RE`:
+`DIN8`, `DIN14`, `DIN28`, `-H` / `-L`) are **devices**: role `equipment_rack`, category
+`Equipment Rack` (the library's own for them), never folded into the order's rack and never
+ending its fold. Each carries its install kit (`DIN28 ACCKIT`, `DIN14#ACCKIT`); the loose
+`P-NSPS-D` (never the `…-KIT`, which stays an NSPS device with its own box), `PS-DIN…`, the
+gateways and the opto go on the order's **first** box line (`DIN_PART_RE`) — an order cannot say
+which box holds which part, so they sit in one place to be counted out once the riser places the
+boxes. Where the order has no such device (the Tower's `DIN14` beside its `P-NSPS-D`), the box
+stays that NSPS's accessory as above: a box for an NSPS and its supply alone is that NSPS, as
+the kit is. Stats: `din_boxes`; `racks` counts the racks only.
 An accessory with no parent in its venue is excluded (`accessory without a parent line`).
 
 After those patterns, a line whose model (or alias) is an **accessory-only** library type (the
@@ -193,11 +207,12 @@ its header to the scan; it inherits the nearest page's bands.
 
 ## Stats (`fixtures/IAH_15090576-MATERIALS.pdf`, T219)
 
-116 lines over 9 text pages, no null quantity, all in the project pool. With no library: **22
+116 lines over 9 text pages, no null quantity, all in the project pool. With no library: **24
 drafts** (5 / 7 / 17 relay panels, 19 + 34 Foundry panels, 8 + 2 EBDK, the 35U rack, 4 `SNB16F`,
 165 `P-DOC-C-SR`, 65 `P-DOC-C-LR`, 7 `P-DOC-SM2`, 104 + 6 `PI1002`, `PI1004`, `P-TS7-E`, 16
-`P-LS`, 10 `P-NSPS-D` kits, `P-TS18`, 6 loose `P-NSPS-D` carrying the DIN parts and the 13
-gateways, 11 `DEBC-6`, 2 `M-TS8`), the rack with 16 components (lines 120–310), 49 service lines
+`P-LS`, 10 `P-NSPS-D` kits, `P-TS18`, `DIN28` ×4 carrying its install kit, the 6 loose `P-NSPS-D`, 4
+`PS-DIN48`, 13 gateways and 4 opto, `DIN14` ×2 and `DIN8` ×7 with their install kits (T229),
+11 `DEBC-6`, 2 `M-TS8`), the rack with 16 components (lines 120–310), 49 service lines
 excluded (the 21 `VENUE` rows, 20 `S-…` day lines, the warranty, drawings, energisation, engineering,
 data termination and manuals), the hardware kit and 10 lines no table knows. With the catalogue's types the drafts are the same and the rack gains lines 830–920
 (`tests/test_bom.py::test_iah_drafts_with_the_library`).

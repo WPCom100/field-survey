@@ -135,6 +135,14 @@ LABEL_GUESSES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?<![-/\d])208V\b"), "208V"),
 ]
 
+PRINTED_CONFIDENCE = 0.9
+"""A code the line's own text prints (T228, D327): as certain as a traced bubble
+(`TRACE_CONFIDENCE`), so the draft is no question and `Accept all ≥ 0.9` takes it."""
+
+VOLTS_RE = re.compile(r"(?<![\w/.-])(\d+(?:\s?[-/]\s?\d+)*)\s?V(?:AC|DC)?\b")
+"""Every voltage a line's text prints, a range or a pair as one (`120V`, `0-10V`, `120-277V`,
+`100-277VAC`, `120/208V`)."""
+
 GUESS_PLACEHOLDERS: dict[str, tuple[str, str]] = {
     "0-10V": ("Fixtures", "fixtures"),
     **{code: (feed_label(code), "power") for code in FEED_CODES},
@@ -419,6 +427,7 @@ class Line:
     endpoint_source: str | None = None  # geometry | model
     note: str | None = None
     code: str | None = None  # always None; lets `_Build.cable` read a line as a bubble
+    printed: str | None = None  # the code its text prints (`mark_printed`, T228): written
     output_label: str | None = None
     landing: str | None = None  # the Unison landing whose line this is (T211): no draft
 
@@ -1325,6 +1334,41 @@ def label_guess(label: str | None) -> str | None:
     return next((code for pat, code in LABEL_GUESSES if pat.search(t)), None)
 
 
+def printed_code(label: str | None) -> str | None:
+    """The one code a line's text prints (T228, D327): `0-10V`, or a single feed voltage
+    (`120V`, `277V`, `208V`). A range or a pair (`120-277V`, `100-277VAC`, `120/208V`), two
+    different voltages, or no voltage at all print no code: that line stays a question."""
+    found = {re.sub(r"\s", "", m.group(1)) for m in VOLTS_RE.finditer((label or "").upper())}
+    if len(found) != 1:
+        return None
+    code = f"{found.pop()}V"
+    return code if code == "0-10V" or is_feed_code(code) else None
+
+
+def mark_printed(sheet: Sheet) -> None:
+    """Each text-read line's printed code (`Line.printed`): its own text's, and for a
+    load-circuit arrow (`TO LOAD CKTS`, which prints no voltage) the one voltage its own
+    device's feed note prints — a relay panel's `(48) 20A 120V. FEED CIRCUITS` feeds the
+    circuits that arrow carries to the fixtures. A Foundry panel's feed prints a range
+    (`120-277V`), so its load arrow stays a guess (D221)."""
+    lines = [ln for ln in sheet.lines if ln.extraction == "text"]
+    for ln in lines:
+        ln.printed = None if is_load_label(ln.label) else printed_code(ln.label)
+    for ln in lines:
+        if not is_load_label(ln.label) or ln.from_device is None:
+            continue
+        feeds = {
+            o.printed
+            for o in lines
+            if o is not ln
+            and o.band is ln.band
+            and o.from_device == ln.from_device
+            and o.printed is not None
+            and is_feed_code(o.printed)
+        }
+        ln.printed = feeds.pop() if len(feeds) == 1 else None
+
+
 def lines_of(
     band: Band,
     words: list[Tok],
@@ -1853,6 +1897,7 @@ def analyse(pdf_bytes: bytes) -> Riser:
             trace_runs(sheet, words, segs, curves)
         elif has_text:
             riser_grid_wires.read_wires(sheet, grid, words, segs, curves)
+        mark_printed(sheet)
         sheets.append(sheet)
     riser = Riser(sheets)
     riser_grid_wires.link(riser)  # references between cells and sheets, the Unison landings
@@ -2427,6 +2472,11 @@ class Result:
                 sorted(_count(c.code for c in self.cables if c.code is not None).items())
             ),
             "cables_unknown_code": sum(1 for c in self.cables if c.code is None),
+            "lines_printed_code": sum(
+                1
+                for c in self.cables
+                if c.code is not None and c.source_ref.get("kind") == "riser_line"
+            ),
             "code_guesses": dict(
                 sorted(
                     _count(
@@ -3094,24 +3144,42 @@ class _Build:
                         "confidence": round(confidence, 3),
                     }
                 )
+        cable_code = b.code
         if isinstance(b, Line):
-            conflicts.append("code:unknown")
-            if b.guess:
-                candidates.append(
-                    {
-                        "side": "code",
-                        "value": b.guess,
-                        "confidence": round(b.guess_confidence, 3),
-                        "source": b.guess_source,
-                        **({"reason": b.guess_reason} if b.guess_reason else {}),
-                    }
-                )
+            # a code the line's text prints is the code (T228, D327); else a question, with
+            # the guess as a candidate (D192)
+            printed = b.printed if frm is not None else None
+            what = printed or b.guess
+            what_conf = PRINTED_CONFIDENCE if printed else b.guess_confidence
+            if printed:
+                cable_code = printed
+                if to is None or b.endpoint_source == "geometry":
+                    # the device it leaves is the geometry's and its far end the code's own
+                    # (`120v Power`, `Fixtures`): nothing of it is the model's reading
+                    confidence = max(confidence, PRINTED_CONFIDENCE)
+                    extraction = "text"
+                    for c in candidates:
+                        if c["side"] == "from":
+                            c["confidence"] = round(confidence, 3)
+            else:
+                conflicts.append("code:unknown")
+            if what:
+                if not printed:
+                    candidates.append(
+                        {
+                            "side": "code",
+                            "value": b.guess,
+                            "confidence": round(b.guess_confidence, 3),
+                            "source": b.guess_source,
+                            **({"reason": b.guess_reason} if b.guess_reason else {}),
+                        }
+                    )
                 # the library's placeholder for that code (D194): an accepted line meets its
                 # row; a load-circuit line's far end is the fixtures (D221)
                 load = b.guess_reason == "load"
-                far_end = LOAD_PLACEHOLDER if load else GUESS_PLACEHOLDERS.get(b.guess)
+                far_end = LOAD_PLACEHOLDER if load else GUESS_PLACEHOLDERS.get(what)
                 if far_end and frm is not None and not any(c["side"] == "to" for c in candidates):
-                    feed = not load and is_feed_code(b.guess)
+                    feed = not load and is_feed_code(what)
                     if feed:
                         # a feed reads From its source To the device (T204, D300 (3)): the device
                         # the line leaves is the To, the source placeholder the From
@@ -3124,7 +3192,7 @@ class _Build:
                             "kind": "placeholder",
                             "id": str(self.placeholder(*far_end)),
                             "label": far_end[0],
-                            "confidence": round(b.guess_confidence, 3),
+                            "confidence": round(what_conf, 3),
                         }
                     )
                     if feed:
@@ -3158,7 +3226,7 @@ class _Build:
                 id=uuid7(),
                 level_id=level_id,
                 level_code=code,
-                code=b.code,
+                code=cable_code,
                 from_label=from_label,
                 to_label=to_label,
                 to_level_id=to_level_id,

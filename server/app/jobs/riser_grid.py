@@ -137,8 +137,17 @@ CARD_MODELS: dict[str, str] = {"ERP-FT-RTO": "ERP-RTO"}
 once its space is a hyphen)."""
 
 OTHER_CATEGORY = "Equipment"
-"""The category of a symbol of role `other` that no table names (a DIN enclosure holding a
-gateway alone): `Equipment` names no role (D201), as T219's `MODEL_CATEGORY`."""
+"""The category of a symbol of role `other` that no table names: `Equipment` names no role
+(D201), as T219's `MODEL_CATEGORY`."""
+
+
+def is_din(d: rx.Device) -> bool:
+    """A DIN enclosure drafted as the device (`DIN 28 WALL-MOUNTED`, T229), never the
+    equipment rack itself nor an NSPS in a box of its own."""
+    if d.role != bx.ROLE_RACK:
+        return False
+    return re.sub(r"\s+", "", str(d.ref.get("enclosure") or "")).upper().startswith("DIN")
+
 
 BRANDS = ("PARADIGM", "UNISON", "MOSAIC")
 """The words a symbol label puts before or after its model."""
@@ -642,7 +651,12 @@ def cell_devices(band: rx.Band, labels: list[Label]) -> tuple[list[_Sym], list[L
         if tag is not None:
             d.ref["tag"] = tag.text
 
-    # DIN enclosures: an NSPS when a line lists one, else the enclosure with what it holds
+    # DIN enclosures (T229, D328): the box is the device — an `Equipment Rack`, named by its
+    # size and the cell's area — and what its lines list (the NSPS, its PS-DIN48, gateways,
+    # the opto) are its accessories, as the rack's components are
+    # A box that lists nothing but an NSPS and its supply is that NSPS, as the kit is
+    # (`bx.DIN_DEVICE_RE`: the same test the order's lines get).
+    cell = CELL_LABEL_RE.match(band.label or "")
     for lb in labels:
         m = DIN_RE.match(lb.upper)
         if not m or not free(lb):
@@ -651,8 +665,8 @@ def cell_devices(band: rx.Band, labels: list[Label]) -> tuple[list[_Sym], list[L
         comps = _components(lines)
         enclosure = f"DIN{m.group(1)}"
         nsps = next((c for c in comps if c[0].upper().startswith("P-NSPS")), None)
-        rest = [{"model": k, "qty": n, "role": "accessory"} for k, n in comps if (k, n) != nsps]
-        if nsps is not None:
+        if nsps is not None and not any(bx.DIN_DEVICE_RE.match(k.upper()) for k, _ in comps):
+            rest = [{"model": k, "qty": n, "role": "accessory"} for k, n in comps if (k, n) != nsps]
             d = add(
                 lb, [lb, *lines], False, (10, 4),
                 role=bx.ROLE_NSPS,
@@ -664,12 +678,21 @@ def cell_devices(band: rx.Band, labels: list[Label]) -> tuple[list[_Sym], list[L
         else:
             d = add(
                 lb, [lb, *lines], False, (10, 4),
-                role=bx.ROLE_OTHER,
+                role=bx.ROLE_RACK,
                 model_raw=enclosure,
-                name=None,
+                name=f"{enclosure} Area {cell['area'].upper()}" if cell else enclosure,
                 qty=1,
-                accessories=rest,
+                accessories=[
+                    # `P-NSPS-DIN` in a DIN14 is the order's `P-NSPS-D`
+                    {
+                        "model": rx.riser_model(k) if k.upper().startswith("P-NSPS") else k,
+                        "qty": n,
+                        "role": "accessory",
+                    }
+                    for k, n in comps
+                ],
             )  # fmt: skip
+            d.category = bx.DIN_CATEGORY
         d.ref["enclosure"] = lb.text
 
     # the simple network box, with the line under its title (`MM FIBER KIT`)
