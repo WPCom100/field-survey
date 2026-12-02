@@ -574,6 +574,8 @@ export function assignToAreas(points: readonly Point[], slots: readonly SheetAre
 export const TAGGED_ROLES: ReadonlySet<Role> = new Set<Role>(['relay_panel', 'foundry_panel', 'ebdk', 'equipment_rack', 'nsps']);
 /** Two tags of one text this close (pt) are one: the composite overlays its source sheets. */
 export const TAG_SAME_PT = 24;
+/** The same word printed again this close (pt) is the same print: two source sheets overlapping. */
+export const TAG_SAME_WORD_PT = 4;
 /** A tag this close (pt) to a pin already on the sheet is taken. */
 export const TAG_TAKEN_PT = 30;
 /** Words this close (pt) are printed beside one another: `CT03LCPA` over `ERP24-FT241P`, `CT06LCPA` over `UFMP8` (T140). */
@@ -626,13 +628,34 @@ function sameVariant(a: string, b: string, model: string): boolean {
  */
 export function tagProposals(features: Pick<SheetFeatures, 'tags'> & Partial<Pick<SheetFeatures, 'boundary_labels'>>, items: readonly UnplacedItem[], pins: readonly Point[], types: DeviceTypes = new Map()): Proposal[] {
   type Tag = { text: string; key: string; at: Point; type: DeviceType | null };
-  const tags: Tag[] = [];
+  const far = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+  // every word once: the composite prints a word again a point or two off where two sheets overlap
+  const printed: Tag[] = [];
   for (const t of features.tags) {
     const key = tagKey(t.text);
     if (!key) continue;
-    if (tags.some((o) => o.key === key && Math.hypot(o.at.x - t.x, o.at.y - t.y) <= TAG_SAME_PT)) continue;
-    if (pins.some((p) => Math.hypot(p.x - t.x, p.y - t.y) <= TAG_TAKEN_PT)) continue;
-    tags.push({ text: t.text, key, at: { x: t.x, y: t.y }, type: typeOfPrinted(types, t.text) });
+    if (printed.some((o) => o.key === key && far(o.at, t) <= TAG_SAME_WORD_PT)) continue;
+    printed.push({ text: t.text, key, at: { x: t.x, y: t.y }, type: typeOfPrinted(types, t.text) });
+  }
+  // a pin takes the words beside it — of each text one, the nearest: of two stations printed side
+  // by side the second is still to place when the first has its pin (T235)
+  const taken = new Set<Tag>();
+  for (const p of pins) {
+    const nearest = new Map<string, Tag>();
+    for (const t of printed) {
+      if (taken.has(t) || far(t.at, p) > TAG_TAKEN_PT) continue;
+      const best = nearest.get(t.key);
+      if (!best || far(t.at, p) < far(best.at, p)) nearest.set(t.key, t);
+    }
+    for (const t of nearest.values()) taken.add(t);
+  }
+  // words of one text close together are one, as before — and `spare` while the items do not need them
+  const tags: Tag[] = [];
+  const spare: Tag[] = [];
+  for (const t of printed) {
+    if (taken.has(t)) continue;
+    if (tags.some((o) => o.key === t.key && far(o.at, t.at) <= TAG_SAME_PT)) spare.push(t);
+    else tags.push(t);
   }
   const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= TAG_BESIDE_PT;
   const open = items.filter((i) => unitsOf(i) > 0);
@@ -652,6 +675,13 @@ export function tagProposals(features: Pick<SheetFeatures, 'tags'> & Partial<Pic
   };
   const isModelOf = (i: UnplacedItem, t: Tag) => !!i.model && looseKey(t.text) === looseKey(i.model);
   const isTypeOf = (i: UnplacedItem, t: Tag) => !!t.type && t.type.id === i.libraryTypeId && sameVariant(t.key, tagKey(i.model), t.type.model);
+  // printed side by side (T235): a word merged into its neighbour comes back while the items that
+  // print as it have more units than words — two `PI1002` a foot apart are two stations, and the
+  // same word printed twice by two overlapping sheets stays one when one unit is all there is
+  for (const t of spare) {
+    const units = open.reduce((n, i) => n + (isModelOf(i, t) || isTypeOf(i, t) ? unitsOf(i) : 0), 0);
+    if (units > tags.filter((o) => o.key === t.key).length) tags.push(t);
+  }
   // the draft of the area a word stands in (T235, D333): the riser's drafts of one model, each read
   // in its own cell, share the words that print that model out by area — every pass below keeps to it
   const owner = new Map<number, string>();

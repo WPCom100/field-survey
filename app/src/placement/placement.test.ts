@@ -585,3 +585,28 @@ describe('a unit takes the draft of the area it is placed in (T235, D333)', () =
     expect(itemLine(s55)).toBe('s55 · AREA 55 · ×7');
   });
 });
+
+describe('stations printed side by side (T235)', () => {
+  const st = (key: string, units: number): UnplacedItem =>
+    ({ kind: 'draft', key, draftId: key, levelId: 'L', pool: false, title: key, model: 'PI1002', name: null, category: null, role: 'station', panelName: null, typeName: null, qty: units, placed: 0, covered: 0, remaining: units, notOnSheet: false, libraryTypeId: null, deviceCategory: null, accessories: [] }) as UnplacedDraft;
+  const tags = [
+    { text: 'PI1002', x: 100, y: 100 },
+    { text: 'PI1002', x: 115, y: 100 }, // its neighbour, 15 pt off
+    { text: 'PI1002', x: 101, y: 101 }, // the first again, printed by an overlapping sheet
+    { text: 'PI1002', x: 900, y: 100 },
+  ];
+
+  it('each gets its pin while units are left; the same print twice, and a draft of one unit, stay one', () => {
+    expect(tagProposals({ tags }, [st('s', 3)], []).map((p) => p.at.x).sort((a, b) => a - b)).toEqual([100, 115, 900]);
+    // two units: the two merged stay one, as before
+    expect(tagProposals({ tags }, [st('s', 2)], []).map((p) => p.at.x)).toEqual([100, 900]);
+    expect(tagProposals({ tags: tags.slice(0, 3) }, [st('s', 1)], []).map((p) => p.at.x)).toEqual([100]);
+  });
+
+  it('a pin takes one word of a text, the nearest: the neighbour is still proposed', () => {
+    const left = tagProposals({ tags }, [st('s', 2)], [{ x: 100, y: 100 }]);
+    expect(left.map((p) => p.at.x)).toEqual([115, 900]);
+    // both placed: only the far one is left
+    expect(tagProposals({ tags }, [st('s', 1)], [{ x: 100, y: 100 }, { x: 115, y: 100 }]).map((p) => p.at.x)).toEqual([900]);
+  });
+});
