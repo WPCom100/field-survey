@@ -787,6 +787,19 @@ function HostPanel({ h, data, editor, store, run, reveal }: { h: UnisonHostRow; 
   const [picking, setPicking] = useState(false);
   const suggestions = useMemo(() => hostSuggestions(data, h), [data, h]);
   const now = h.host ? `${h.host.label} (${h.basis === 'picked' ? 'picked' : 'from the riser'})` : h.state === 'pending' ? 'Waiting for the riser’s host to be placed' : 'Not set';
+  if (h.state === 'several') {
+    // the riser lands each area's chain on its own host (T223, D329): nothing to pick for the level
+    return (
+      <>
+        <Text style={styles.h2}>Unison hosts</Text>
+        <Line k="Stations and sensors of" v={`${h.levelCode} (${h.devices})`} testID="draft.host.level" />
+        <Line k="Run their Unison to" v="The host of their own area" testID="draft.host.device" />
+        <Text style={styles.dim}>
+          The riser lands each area of {h.levelCode} on its own host (the landings listed under it). Each station and sensor gets its connection to the host of the area it was read in, once that host is placed. One the riser shows no landing for is listed in Lint and picked on its own card (Unison host).
+        </Text>
+      </>
+    );
+  }
   return (
     <>
       <Text style={styles.h2}>Unison host</Text>

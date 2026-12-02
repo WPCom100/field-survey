@@ -19,6 +19,14 @@
  *   is waited for, not asked.
  * - A host (an NSPS, a rack, or the device a level names) gets no station draft, even when its
  *   type lists a `U`: its Unison is the far end of the stations' cables and its own generic row.
+ * - **A level with several hosts** (T223, D329 — the IAH riser lands each area's chain on its own
+ *   NSPS kit or DIN box): where a level's landings name their riser **cell** and more than one
+ *   host, a device's host is the one its **own chain** lands on — the landing of the cell its
+ *   draft was read in (`draftCells`, `UnisonLandingRow.cell`). The level names no host then; a
+ *   device no landing covers is asked by itself (`lint.unison_host` on the device, answered on
+ *   its card), and one whose host draft is not placed yet waits. A person's pick on the device
+ *   (`device.unison_host_id`) comes before everything, on any level. `unisonHostOf` is the one
+ *   reading of a device's host; `unisonHosts` still the one reading of a level's.
  *
  * Nothing here handles a stored bus pair (the master's `Stations & Sensors` ↔ NSPS rows, D302):
  * it keeps its text, counts as its host's generic row, and tells no level's host.
@@ -88,6 +96,12 @@ export function deviceOfDraft<T extends PlacedLike>(devices: readonly T[], d: Dr
   return null;
 }
 
+/** The one live device placed from this draft (`baseline_ref`), no look-alike. */
+function placedFrom<T extends PlacedLike>(devices: readonly T[], draftId: string): T | null {
+  const placed = devices.filter((x) => x.baselineRef === draftId);
+  return placed.length === 1 ? placed[0]! : null;
+}
+
 // ------------------------------------------------------------------ the host of a level
 
 /** How a level's host is known: a person picked it, or the riser lands the chain on it. */
@@ -101,7 +115,16 @@ export interface LevelUnison {
   pending: boolean;
   /** The devices the riser's landings of this level have become (more than one: a person picks). */
   landed: DeviceRow[];
+  /**
+   * The level's landings name their riser cell and more than one host (T223, D329): each device's
+   * host is its own chain's — `cells` — and the level itself names none.
+   */
+  several: boolean;
+  /** By riser cell (upper case): the devices that cell's landings have become, and whether one still waits for its draft. */
+  cells: Map<string, { landed: DeviceRow[]; pending: boolean }>;
 }
+
+const cellKey = (cell: string | null | undefined): string | null => (cell && cell.trim() !== '' ? cell.trim().toUpperCase() : null);
 
 const HOSTS = new WeakMap<object, Map<string, LevelUnison>>();
 
@@ -145,18 +168,75 @@ export function unisonHosts(ctx: RuleContext): Map<string, LevelUnison> {
     const pickedDevice = picked ? (ctx.index.device.get(picked) ?? null) : null;
     const landed = new Map<string, DeviceRow>();
     let pending = false;
+    const cells = new Map<string, { landed: DeviceRow[]; pending: boolean }>();
+    const hostDrafts = new Set<string>();
+    let celled = true;
     for (const l of landings.get(level.id) ?? []) {
-      const dev = deviceOfDraft(devices(), { id: l.draft_id, levelId: l.host.level_id, name: l.host.name, category: l.host.category, qty: l.host.qty, role: l.host.role });
+      const key = cellKey(l.cell);
+      // a chain printed with its cell (a grid riser) lands on the device placed from that very
+      // draft, never on a look-alike: a level has several hosts of one kind there (T223)
+      const dev = key ? placedFrom(devices(), l.draft_id) : deviceOfDraft(devices(), { id: l.draft_id, levelId: l.host.level_id, name: l.host.name, category: l.host.category, qty: l.host.qty, role: l.host.role });
       if (dev) landed.set(dev.id, dev.row);
       else if (l.host.state !== 'rejected') pending = true;
+      if (l.host.state !== 'rejected') hostDrafts.add(l.draft_id);
+      if (!key) {
+        celled = false;
+        continue;
+      }
+      const cell = cells.get(key) ?? { landed: [], pending: false };
+      if (dev && !cell.landed.includes(dev.row)) cell.landed.push(dev.row);
+      else if (!dev && l.host.state !== 'rejected') cell.pending = true;
+      cells.set(key, cell);
     }
     const list = [...landed.values()].sort((a, b) => compareIds(a.display_id ?? '', b.display_id ?? '') || a.id.localeCompare(b.id));
-    if (pickedDevice) out.set(level.id, { host: pickedDevice, basis: 'picked', pending: false, landed: list });
-    else if (list.length === 1) out.set(level.id, { host: list[0]!, basis: 'riser', pending: false, landed: list });
-    else out.set(level.id, { host: null, basis: null, pending: list.length === 0 && pending, landed: list });
+    // several hosts, each chain's printed with its cell: the level names none (T223)
+    const several = celled && hostDrafts.size > 1;
+    const more = { landed: list, several, cells };
+    if (several) out.set(level.id, { host: null, basis: null, pending: false, ...more });
+    else if (pickedDevice) out.set(level.id, { host: pickedDevice, basis: 'picked', pending: false, ...more });
+    else if (list.length === 1) out.set(level.id, { host: list[0]!, basis: 'riser', pending: false, ...more });
+    else out.set(level.id, { host: null, basis: null, pending: list.length === 0 && pending, ...more });
   }
   HOSTS.set(ctx.index, out);
   return out;
+}
+
+// ------------------------------------------------------------------ the host of a device
+
+/** How one device's host is known: picked on its card, its own riser chain's, or its level's. */
+export type DeviceHostBasis = 'device' | 'chain' | HostBasis;
+
+export interface DeviceUnison {
+  host: DeviceRow | null;
+  basis: DeviceHostBasis | null;
+  /** Its host is a riser draft nobody has placed yet: wait for it, do not ask. */
+  pending: boolean;
+  /** No host: who is asked — the device itself (a level with several hosts), or its level, once. */
+  ask: 'device' | 'level' | null;
+  /** The riser cell whose chain the device is on, when its draft names one. */
+  cell: string | null;
+}
+
+/**
+ * The Unison host of one device (T223, D329) — the one reading R2e, the card and Review drafts
+ * share: the device picked on its card while that device is live; on a level with several hosts,
+ * the one its own chain lands on (its draft's riser cell), waited for while that host is still a
+ * draft, asked on the device when no landing covers it or two do; else its level's host
+ * (`unisonHosts`), asked on the level.
+ */
+export function unisonHostOf(ctx: RuleContext, d: Pick<DeviceRow, 'level_id' | 'unison_host_id' | 'baseline_ref_id'>): DeviceUnison {
+  const ref = str(d.baseline_ref_id);
+  const cell = ref ? (ctx.snap.draftCells?.[ref] ?? null) : null;
+  const picked = str(d.unison_host_id);
+  const own = picked ? (ctx.index.device.get(picked) ?? null) : null;
+  if (own) return { host: own, basis: 'device', pending: false, ask: null, cell };
+  const level = unisonHosts(ctx).get(d.level_id);
+  if (!level) return { host: null, basis: null, pending: false, ask: null, cell };
+  if (!level.several) return { host: level.host, basis: level.basis, pending: level.pending, ask: level.host || level.pending ? null : 'level', cell };
+  const chain = level.cells.get(cellKey(cell) ?? '');
+  if (chain?.landed.length === 1 && !chain.pending) return { host: chain.landed[0]!, basis: 'chain', pending: false, ask: null, cell };
+  if (chain && chain.landed.length <= 1 && chain.pending) return { host: null, basis: null, pending: true, ask: null, cell };
+  return { host: null, basis: null, pending: false, ask: 'device', cell };
 }
 
 // ------------------------------------------------------------------ texts
@@ -221,18 +301,30 @@ const levelSubject = (l: LevelRow) => ({ entity_kind: 'level' as const, entity_i
 export const R2e: Rule = {
   id: 'R2e',
   title: 'Unison per station and sensor',
-  text: 'Every station and sensor, and any other device whose required cables hold a `U`, gets one Unison connection of its own: From the device To its level\'s Unison host, one row, at the device (D300 (8), D314). The host is the device a person picked for the level, else the one the riser lands that level\'s chain on; a level with neither is asked once (Setup → Review drafts → Cables → Unison landings). A device that hosts the Unison of one level or more has one generic row To `Stations & Sensors`, whatever floors land on it. Offered as drafts to accept (D173).',
+  text: 'Every station and sensor, and any other device whose required cables hold a `U`, gets one Unison connection of its own: From the device To its Unison host, one row, at the device (D300 (8), D314). The host is the device picked on its card; on a level whose riser lands each area\'s chain on its own host, the one its own chain lands on (D329); else the device a person picked for the level, else the one the riser lands that level\'s chain on. A level with none is asked once (Setup → Review drafts → Cables → Unison landings); on a level with several hosts, a device no landing covers is asked by itself, on its card. A device that hosts Unison has one generic row To `Stations & Sensors`, whatever lands on it. Offered as drafts to accept (D173).',
   lints: ['lint.unison_host'],
   run(ctx) {
     const levels = unisonHosts(ctx);
     const hosted = new Map<string, { host: DeviceRow; levels: LevelRow[] }>();
-    for (const level of [...ctx.index.level.values()].filter((l) => l.in_scope).sort(compareLevels)) {
-      const host = levels.get(level.id)?.host;
-      if (!host) continue;
+    const serve = (host: DeviceRow, level: LevelRow) => {
       const have = hosted.get(host.id);
-      if (have) have.levels.push(level);
-      else hosted.set(host.id, { host, levels: [level] });
+      if (!have) hosted.set(host.id, { host, levels: [level] });
+      else if (!have.levels.includes(level)) have.levels.push(level);
+    };
+    for (const level of [...ctx.index.level.values()].filter((l) => l.in_scope).sort(compareLevels)) {
+      const found = levels.get(level.id);
+      if (found?.host) serve(found.host, level);
+      // a level with several hosts: every device one of its chains lands on (T223)
+      if (found?.several) for (const host of found.landed) serve(host, level);
     }
+    // and every device a station or sensor names as its own host
+    for (const d of ctx.index.device.values()) {
+      const level = ctx.index.level.get(d.level_id);
+      const own = str(d.unison_host_id);
+      const host = own ? ctx.index.device.get(own) : null;
+      if (host && level?.in_scope) serve(host, level);
+    }
+    for (const h of hosted.values()) h.levels.sort(compareLevels);
     const asked = new Set<string>();
 
     // one connection per station and sensor (and per required U of any other device)
@@ -247,12 +339,29 @@ export const R2e: Rule = {
       const ends = unisonEnds(ctx, d);
       if (BUS_ROLES.includes(role)) tagFrom(ctx, d, role, ends);
       if (ends.length >= want) continue;
-      const found = levels.get(level.id);
-      if (!found?.host) {
-        if (!found?.pending) asked.add(level.id);
+      const found = unisonHostOf(ctx, d);
+      if (!found.host) {
+        if (found.ask === 'level') asked.add(level.id);
+        else if (found.ask === 'device') {
+          const area = found.cell ? `the riser shows no Unison landing for ${found.cell}` : 'it is on no Unison chain of the riser';
+          ctx.find({
+            lint_id: 'lint.unison_host',
+            subject: { entity_kind: 'device', entity_id: d.id, level_id: d.level_id },
+            message: `${deviceLabel(ctx, d)}: Level ${level.level} has several Unison hosts and ${area}: pick its host on its card`,
+          });
+        }
         continue;
       }
       const host = found.host;
+      if (host.id === d.id) continue;
+      const where =
+        found.basis === 'device'
+          ? 'where its Unison was set to land'
+          : found.basis === 'chain'
+            ? `where the riser lands the Unison of ${found.cell ?? 'its area'}`
+            : found.basis === 'picked'
+              ? `where Level ${level.level}'s Unison was set to land`
+              : `where the riser lands Level ${level.level}'s Unison`;
       const from = unisonFromText(d, role);
       const to = unisonToText(ctx, host, level.id);
       for (let n = ends.length; n < want; n++) {
@@ -269,7 +378,7 @@ export const R2e: Rule = {
           },
           inputs: { device: d.id, host: host.id },
           params: [['R2e', 'status']],
-          why: `${deviceLabel(ctx, d)} runs its Unison to ${deviceLabel(ctx, host)}, where ${found.basis === 'picked' ? `Level ${level.level}'s Unison was set to land` : `the riser lands Level ${level.level}'s Unison`}.`,
+          why: `${deviceLabel(ctx, d)} runs its Unison to ${deviceLabel(ctx, host)}, ${where}.`,
         });
       }
     }

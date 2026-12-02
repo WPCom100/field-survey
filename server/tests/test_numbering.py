@@ -509,6 +509,19 @@ def test_a_unison_connection_is_one_row_at_the_station_and_one_at_its_host(clien
     assert outcomes(w.push(client, [answer])) == ["applied"]
     w.session.expire_all()
     assert str(w.session.get(Level, w.l06.id).unison_host_id) == host["entity_id"]
+    # one station's own answer (T223, D329): its Unison runs to the device picked on its card
+    own = w.set(
+        w.ann,
+        "device",
+        station["entity_id"],
+        "unison_host_id",
+        host["entity_id"],
+        station["op_id"],
+    )
+    assert outcomes(w.push(client, [own])) == ["applied"]
+    w.session.expire_all()
+    picked = w.session.get(Device, uuid.UUID(station["entity_id"]))
+    assert str(picked.unison_host_id) == host["entity_id"]
     assert w.session.get(NumberingGroup, w.group.id).counter_cable == 1
     assert w.session.get(NumberingGroup, w.group07.id).counter_cable == 1
 

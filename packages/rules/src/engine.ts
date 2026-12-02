@@ -96,18 +96,34 @@ type Row = Record<string, unknown>;
  * `source_ref.unison` (T211, D313), with what `deviceOfDraft` needs of that draft. A draft's
  * `source_ref` reaches here parsed, or as its JSON text from an older row.
  */
+/** A row's `source_ref` as an object, whether the store gives it parsed or as JSON text. */
+function sourceRef(d: Record<string, unknown>): Record<string, unknown> | null {
+  let ref: unknown = d.source_ref;
+  if (typeof ref === 'string') {
+    try {
+      ref = JSON.parse(ref);
+    } catch {
+      ref = null;
+    }
+  }
+  return ref && typeof ref === 'object' ? (ref as Record<string, unknown>) : null;
+}
+
+/** The riser cell of each draft that names one (`source_ref.cell`, a grid riser's — T220), by draft id (T223). */
+export function draftCellRows(drafts: readonly Record<string, unknown>[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const d of drafts) {
+    const cell = sourceRef(d)?.cell;
+    if (typeof cell === 'string' && cell.trim() !== '') out[String(d.id)] = cell.trim();
+  }
+  return out;
+}
+
 export function unisonLandingRows(drafts: readonly Record<string, unknown>[]): UnisonLandingRow[] {
   const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
   const out: UnisonLandingRow[] = [];
   for (const d of drafts) {
-    let ref: unknown = d.source_ref;
-    if (typeof ref === 'string') {
-      try {
-        ref = JSON.parse(ref);
-      } catch {
-        ref = null;
-      }
-    }
+    const ref: unknown = sourceRef(d);
     const list = ref && typeof ref === 'object' ? (ref as Record<string, unknown>).unison : null;
     if (!Array.isArray(list)) continue;
     for (const u of list) {
@@ -117,6 +133,7 @@ export function unisonLandingRows(drafts: readonly Record<string, unknown>[]): U
         draft_id: String(d.id),
         level_id: text(entry.level_id),
         level_code: text(entry.level_code),
+        cell: text(entry.cell),
         host: {
           level_id: text(d.level_id),
           name: text(d.name),
@@ -201,12 +218,18 @@ export class RuleEngine {
     s.ruleParams = await list<NonNullable<Snapshot['ruleParams']>[number]>('rule_param', 'project_id = ?');
     // T36 lints: sheets (pin outside the sheet), unreviewed drafts (locked level), and only the
     // live photos whose device is deleted (deleted link) — not the project's thousands of photos.
-    const [sheets, draftDevices, draftCables, hostDrafts, photos] = await Promise.all([
+    const [sheets, draftDevices, draftCables, hostDrafts, placedDrafts, photos] = await Promise.all([
       list<Row>('sheet', levels),
       this.store.list<Row>('draft_device', { where: `project_id = ? AND state = 'proposed'`, params: [p] }),
       this.store.list<Row>('draft_cable', { where: `project_id = ? AND state = 'proposed'`, params: [p] }),
       // the riser's Unison landings (T211): the few host drafts that carry one, whatever their state (T208)
       this.store.list<Row>('draft_device', { where: `project_id = ? AND source_ref LIKE '%"unison"%'`, params: [p], orderBy: 'id' }),
+      // the grid-riser drafts live devices were placed from: which cell's chain a station is on (T223)
+      this.store.list<Row>('draft_device', {
+        where: `project_id = ? AND source_ref LIKE '%"cell"%' AND id IN (SELECT baseline_ref_id FROM device WHERE baseline_ref_id IS NOT NULL AND deleted_at IS NULL)`,
+        params: [p],
+        orderBy: 'id',
+      }),
       this.store.list<Row>('photo', {
         where: `${levels} AND device_id IN (SELECT id FROM device WHERE deleted_at IS NOT NULL)`,
         params: [p],
@@ -225,6 +248,7 @@ export class RuleEngine {
       ...draftCables.map((r) => ({ id: String(r.id), kind: 'cable' as const, level_id: (r.level_id as string | null) ?? null, to_level_id: (r.to_level_id as string | null) ?? null, state: String(r.state), deleted_at: null })),
     ];
     s.unisonLandings = unisonLandingRows(hostDrafts);
+    s.draftCells = draftCellRows(placedDrafts);
     s.photos = photos.map((r) => ({
       id: String(r.id),
       level_id: String(r.level_id),

@@ -47,6 +47,7 @@ import { setEndPlaceholder, setEndStatus } from '../ends/actions';
 import { loadCableEnds } from '../ends/model';
 import { loadLevelLists } from '../plan/lists';
 import { typeForDraft, type DeviceType } from '../library/neuron';
+import { setDeviceUnisonHost } from '../card/actions';
 import { loadDeviceCard } from '../card/model';
 import { loadLockTable } from '../setup/lock';
 import { loadDashboard } from '../dashboard/model';
@@ -1607,5 +1608,73 @@ describe('a level\'s Unison host (T208, D314)', () => {
     const runsTo = (id: string) => drafts.filter((p) => p.discriminator === 'U' && farOf(p) === id).length;
     expect([runsTo(placed.id), runsTo(k.rack)]).toEqual([2, 1]);
     expect(drafts.filter((p) => p.discriminator === 'bus').map((p) => (p.subject as { entity_id: string }).entity_id).sort()).toEqual([placed.id, k.rack].sort());
+  });
+
+  it('a level with several hosts (T223, D329): each station runs to its own chain\'s host, no level question, the uncovered one picked on its card', async () => {
+    const { store, editor, ids: k } = await setup();
+    const cell = (area: string) => `TICKETING LVL - AREA ${area}`;
+    const landing = (area: string) => ({ kind: 'riser_unison', file: 'IAH_riser.pdf', page: 1, sheet: '001', band: 'p1r4c0', bbox: [10, 10, 12, 5], cell: cell(area), chip: 'u1', level_code: '01', level_id: k.l01, chips: 1, traced: true });
+    const draft = (model: string, category: string, role: string, ref: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+      editor.create('draft_device', { project_id: PROJECT, level_id: k.l01, model, category, role, qty: 1, state: 'accepted', source_ref: { kind: 'riser_symbol', page: 1, ...ref }, ...more }, MASTER);
+    // an NSPS kit takes areas 44 and 45, a DIN28 area 46; three station symbols, one in a cell with no landing
+    const kitDraft = await draft('P-NSPS-D', 'Equipment', 'nsps', { cell: cell('44'), unison: [landing('44'), landing('45')] });
+    const dinDraft = await draft('DIN28', 'Equipment Rack', 'equipment_rack', { cell: cell('46'), unison: [landing('46')] }, { name: 'DIN28 Area 46' });
+    const s44 = await draft('PI1002', 'Station', 'station', { cell: cell('44') });
+    const s46 = await draft('PI1002', 'Station', 'station', { cell: cell('46') });
+    const s99 = await draft('PI1002', 'Station', 'station', { cell: cell('99') });
+    const place = (d: { id: string }, fields: Record<string, unknown>) => editor.create('device', { level_id: k.l01, baseline_ref_id: d.id, origin: 'baseline', ...fields }, MASTER);
+    const kit = await place(kitDraft, { category: 'NSPS', device: 'P-NSPS-D', display_id: '01-01' });
+    const a = await place(s44, { category: 'Station', device: 'PI1002', display_id: '01-S1' });
+    const b = await place(s46, { category: 'Station', device: 'PI1002', display_id: '01-S2' });
+    const c = await place(s99, { category: 'Station', device: 'PI1002', display_id: '01-S3' });
+
+    // Review drafts: nothing to pick for the level; each landing names its area
+    let data = await loadDraftReview(store, PROJECT);
+    const host = hostOn(data, k.l01)!;
+    expect([host.state, host.host, host.devices]).toEqual(['several', null, 3]);
+    expect(hostText(host)).toBe('01’s stations and sensors (3): each runs to its own area’s host — 2 hosts on the riser');
+    expect(data.landings.map(landingText)).toEqual([
+      '01 · TICKETING LVL - AREA 44’s stations and sensors → 01-01 P-NSPS-D (in the baseline)',
+      '01 · TICKETING LVL - AREA 45’s stations and sensors → 01-01 P-NSPS-D (in the baseline)',
+      '01 · TICKETING LVL - AREA 46’s stations and sensors → DIN28 DIN28 Area 46 (draft, 01)',
+    ]);
+    expect(new Set(data.landings.map((l) => l.id)).size).toBe(3);
+
+    // the rules, through the snapshot the engine loads: 44's station runs to the kit, 46's waits
+    // for its DIN28, 99's is asked by itself — never the level
+    const engine = engineFor(store, PROJECT, ME);
+    const runs = async () => {
+      await engine.run();
+      const drafts = await store.list<Record<string, unknown>>('proposal', { where: `project_id = ? AND rule_id = 'R2e' AND state = 'proposed'`, params: [PROJECT] });
+      const farOf = (p: Record<string, unknown>) => (p.payload as { ends: Record<string, unknown>[] }).ends[1]!.device_id;
+      return drafts.filter((p) => p.discriminator === 'U').map((p) => [(p.subject as { entity_id: string }).entity_id, farOf(p)]).sort();
+    };
+    const asked = async () =>
+      (await store.list<Record<string, unknown>>('finding', { where: `project_id = ? AND lint_id = 'lint.unison_host' AND state = 'open'`, params: [PROJECT] })).map((f) => [(f.subject as { entity_kind: string }).entity_kind, (f.subject as { entity_id: string }).entity_id]);
+    expect(await runs()).toEqual([[a.id, kit.id]]);
+    expect(await asked()).toEqual([['device', c.id]]);
+
+    // the card of the one asked: the row says so and offers the project's hosts, this level's first
+    let card = (await loadDeviceCard(store, c.id))!;
+    expect(card.unison).toMatchObject({ picked: null, asked: true });
+    expect(card.unison!.choices.filter((x) => x.sameLevel).map((x) => x.label)).toEqual(['01-01 P-NSPS-D']);
+    expect((await loadDeviceCard(store, kit.id))!.unison).toBeNull(); // a host has no such row
+    await expect(setDeviceUnisonHost(editor, c.id, c.id, 'itself')).rejects.toThrow(/its own/);
+    const op = await setDeviceUnisonHost(editor, c.id, kit.id, '01-01 P-NSPS-D');
+    expect(op).toMatchObject({ entity_kind: 'device', entity_id: c.id, kind: 'set', field: 'unison_host_id', now: kit.id, change_type: 'Master edit', reason: 'Unison host: 01-01 P-NSPS-D' });
+    expect(await runs()).toEqual([[a.id, kit.id], [c.id, kit.id]].sort());
+    expect(await asked()).toEqual([]);
+    card = (await loadDeviceCard(store, c.id))!;
+    expect(card.unison).toMatchObject({ picked: { id: kit.id, label: '01-01 P-NSPS-D' }, asked: false });
+
+    // the DIN28 placed from its draft: area 46's station gets its run with no one asked
+    const din = await place(dinDraft, { category: 'Equipment Rack', device: 'DIN28', panel_name: 'DIN28 Area 46', display_id: '01-02' });
+    expect(await runs()).toEqual([[a.id, kit.id], [b.id, din.id], [c.id, kit.id]].sort());
+    data = await loadDraftReview(store, PROJECT);
+    expect(data.landings.map(landingText)[2]).toBe('01 · TICKETING LVL - AREA 46’s stations and sensors → 01-02 DIN28 Area 46 (in the baseline)');
+    // back to the riser: 99 has no landing, so it is asked again
+    expect(await setDeviceUnisonHost(editor, c.id, null, null)).toMatchObject({ now: null, reason: 'Unison host: back to the riser' });
+    await runs();
+    expect(await asked()).toEqual([['device', c.id]]);
   });
 });

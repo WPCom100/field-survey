@@ -347,8 +347,8 @@ describe('R2e over a store (T208, D314)', () => {
     }, CTX);
     const snap = await engine.loadSnapshot();
     expect(snap.unisonLandings).toEqual([
-      { draft_id: draft, level_id: ids.l06m, level_code: '06M', host: { level_id: ids.l06, name: null, category: 'Equipment Rack', qty: 1, role: 'equipment_rack', state: 'accepted' } },
-      { draft_id: draft, level_id: null, level_code: '14', host: { level_id: ids.l06, name: null, category: 'Equipment Rack', qty: 1, role: 'equipment_rack', state: 'accepted' } },
+      { draft_id: draft, level_id: ids.l06m, level_code: '06M', cell: null, host: { level_id: ids.l06, name: null, category: 'Equipment Rack', qty: 1, role: 'equipment_rack', state: 'accepted' } },
+      { draft_id: draft, level_id: null, level_code: '14', cell: null, host: { level_id: ids.l06, name: null, category: 'Equipment Rack', qty: 1, role: 'equipment_rack', state: 'accepted' } },
     ]);
     // the seeded rack is the only rack on the draft's level: plainly the same device (D30)
     await engine.run();

@@ -81,6 +81,7 @@ import {
   saveDmxAddress,
   saveIpAddress,
   saveNeuronId,
+  setDeviceUnisonHost,
   setFound,
   setNotes,
   setStatus,
@@ -319,6 +320,7 @@ export function DeviceCard(props: DeviceCardProps) {
           {d.needsNeuronId || d.neuronId ? <AddressRow kind="neuron" card={card} store={store} readOnly={readOnly} run={run} /> : null}
           {d.needsIpAddress || d.ipAddress ? <AddressRow kind="ip" card={card} store={store} readOnly={readOnly} run={run} /> : null}
           {d.needsDmxAddress || d.dmxAddress ? <AddressRow kind="dmx" card={card} store={store} readOnly={readOnly} run={run} /> : null}
+          {card.unison ? <UnisonHostRow card={card} readOnly={readOnly} run={run} /> : null}
           <PhotosRow card={card} readOnly={readOnly} resolveBlobUri={props.resolveBlobUri} onPhoto={props.onPhoto} onOpenPhoto={props.onOpenPhoto} />
         </View>
 
@@ -770,6 +772,45 @@ function AddressRow({ kind, card, store, readOnly, run }: { kind: AddressKind; c
               <Btn title="Clear" kind="tertiary" small onPress={() => void clear()} testID={`card.${kind}.clear`} />
             </View>
           ) : null}
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Unison host (T223, D329): which device this station's or sensor's own Unison run goes to. With
+ * no pick the rules read the riser — the landing of its own chain, else its level's host — and
+ * the run shows as a draft under Connections; **Pick** lists the project's NSPS, racks and DIN
+ * boxes (this level's first) and writes the pick, **Use the riser** clears it.
+ */
+function UnisonHostRow({ card, readOnly, run }: { card: Card; readOnly: boolean; run: Run }) {
+  const u = card.unison!;
+  const d = card.device;
+  const [open, setOpen] = useState(false);
+  const pick = (id: string | null, label: string | null) => run((e) => setDeviceUnisonHost(e, d.id, id, label)).then((ok) => ok && setOpen(false));
+  return (
+    <>
+      <Row minHeight={48}>
+        <Text style={styles.rowLabel}>Unison host</Text>
+        <View style={styles.rowValues}>
+          <Text style={[styles.rowValue, !u.picked && styles.rowEmpty, card.inReview.has('unison_host_id') && styles.reviewText]} numberOfLines={2} testID="card.unison.value">
+            {u.picked ? `${u.picked.label} · picked` : u.asked ? 'Not known: pick it' : 'From the riser'}
+          </Text>
+          <Marks card={card} field="unison_host_id" />
+        </View>
+        {readOnly || open ? null : <Btn title={u.picked ? 'Change' : 'Pick'} kind="tertiary" small onPress={() => setOpen(true)} testID="card.unison.pick" />}
+      </Row>
+      {open ? (
+        <View style={styles.rowEditor}>
+          {u.choices.length ? null : <Text style={styles.hint}>No NSPS, rack or DIN box is placed in this project yet.</Text>}
+          {u.choices.map((c) => (
+            <OfferRow key={c.id} label={c.label} sub={c.id === u.picked?.id ? 'picked' : c.sameLevel ? null : 'another level'} disabled={c.id === u.picked?.id} onPress={() => void pick(c.id, c.label)} />
+          ))}
+          <View style={styles.actions}>
+            {u.picked ? <Btn title="Use the riser" kind="tertiary" small onPress={() => void pick(null, null)} testID="card.unison.clear" /> : null}
+            <Btn title="Cancel" small onPress={() => setOpen(false)} testID="card.unison.cancel" />
+          </View>
         </View>
       ) : null}
     </>

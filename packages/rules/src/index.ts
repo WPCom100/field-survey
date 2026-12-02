@@ -55,7 +55,7 @@ export {
 export { evaluate, ownedLintIds, type EvalOutput, type EvalOptions, type EvalProblem } from './evaluate';
 export { reconcileProposals, reconcileFindings, applyChanges, type Change, type Citation, type ReconcileInput, type ReconcileFindingsInput } from './reconcile';
 export { acceptPlan, cablePlan, editableKeys, recordDiffers, DecideError, type RecordPlan } from './decide';
-export { RuleEngine, afterChanges, unisonLandingRows, type RuleEngineOptions, type RuleLog, type RunReport, type Decision, type DecideResult, type ApplyRulingResult } from './engine';
+export { RuleEngine, afterChanges, draftCellRows, unisonLandingRows, type RuleEngineOptions, type RuleLog, type RunReport, type Decision, type DecideResult, type ApplyRulingResult } from './engine';
 export {
   RULES,
   R5_TEXT,

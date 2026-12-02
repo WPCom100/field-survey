@@ -66,6 +66,8 @@ export interface DeviceRow extends Deletable {
   library_type_id: string | null;
   /** The setup draft the device was placed from (T46); absent in hand-built snapshots. */
   baseline_ref_id?: string | null;
+  /** The device this one's own Unison run goes to, as a person picked it on its card; null (or absent) = its riser chain's landing, else its level's host (T223, D329). */
+  unison_host_id?: string | null;
 }
 
 export interface AccessoryRow extends Deletable {
@@ -231,6 +233,8 @@ export interface UnisonLandingRow {
   /** The level whose stations and sensors land there: its id as the import resolved it, and its code. */
   level_id: string | null;
   level_code: string | null;
+  /** The riser cell whose chain it is (a grid riser, T221: `CONCOURSE LVL - AREA 45`); null on a riser read as level bands. */
+  cell?: string | null;
   host: { level_id: string | null; name: string | null; category: string | null; qty: number | null; role: Role | null; state: string };
 }
 
@@ -315,6 +319,8 @@ export interface Snapshot {
   drafts: DraftRow[];
   /** The riser's Unison landings (T211), every state of host draft; absent = none. */
   unisonLandings?: UnisonLandingRow[];
+  /** The riser cell of the draft a live device was placed from (`draft_device.source_ref.cell`), by draft id: which chain a station or sensor is on (T223, D329); absent = none. */
+  draftCells?: Record<string, string>;
   /** Rulings (T37); the standing ones propose on new matches. */
   rulings: RulingRow[];
   /** The project's `rule_param` rows (T102); absent or empty = the built-in defaults. */

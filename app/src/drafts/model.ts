@@ -153,6 +153,8 @@ export type UnisonLanding = {
   levelId: string | null;
   levelCode: string | null;
   key: LevelKey;
+  /** The riser cell whose chain it is (a grid riser: `CONCOURSE LVL - AREA 45`); null on a riser read as level bands. */
+  cell: string | null;
   /** Chips of that level whose line reaches the host, and lines with no bubble folded into it. */
   chips: number;
   lines: string[];
@@ -196,8 +198,10 @@ export type UnisonHostRow = {
   /**
    * `picked` / `riser`: known. `pending`: the riser lands it on a draft nobody has placed yet.
    * `ask`: stations or sensors and no host — a person picks. `idle`: a landing nobody runs to yet.
+   * `several`: the riser lands each area's chain on its own host (T223, D329) — the level names
+   * none and nothing is picked here; a device no landing covers is asked on its card.
    */
-  state: 'picked' | 'riser' | 'pending' | 'ask' | 'idle';
+  state: 'picked' | 'riser' | 'pending' | 'ask' | 'idle' | 'several';
 };
 
 export type DraftReviewData = {
@@ -738,16 +742,21 @@ export function unisonLandings(data: Pick<DraftReviewData, 'devices' | 'devicesL
   for (const d of data.devices) {
     const list = json<unknown[]>(d.sourceRef?.unison);
     if (!Array.isArray(list)) continue;
-    const dev = deviceForDraft(data, d);
-    const host: Endpoint = dev ? { kind: 'device', id: dev.id, label: dev.label, levelId: dev.levelId } : { kind: 'draft_device', id: d.id, label: draftDeviceLabel(d), levelId: d.levelId };
+    const lookAlike = deviceForDraft(data, d);
+    // a chain printed with its cell lands on the device placed from that very draft, as R2e reads it (T223)
+    const placed = data.devicesLive.filter((x) => x.baselineRef === d.id);
+    const exact = placed.length === 1 ? placed[0]! : null;
     for (const v of list) {
       if (!v || typeof v !== 'object') continue;
       const u = v as Record<string, unknown>;
+      const cell = str(u.cell);
+      const dev = cell ? exact : lookAlike;
+      const host: Endpoint = dev ? { kind: 'device', id: dev.id, label: dev.label, levelId: dev.levelId } : { kind: 'draft_device', id: d.id, label: draftDeviceLabel(d), levelId: d.levelId };
       const id = str(u.level_id);
       const levelId = id && known.has(id) ? id : null;
       const levelCode = code(levelId) ?? str(u.level_code);
       out.push({
-        id: `${d.id}:${levelCode ?? '?'}`,
+        id: `${d.id}:${levelCode ?? '?'}${cell ? `:${cell}` : ''}`,
         hostId: d.id,
         host,
         hostKey: levelKeyOf(d.levelId, d.sourceRef, d.levelBasis),
@@ -756,6 +765,7 @@ export function unisonLandings(data: Pick<DraftReviewData, 'devices' | 'devicesL
         levelId,
         levelCode,
         key: levelKeyOf(levelId, { level_code: levelCode }),
+        cell,
         chips: num(u.chips) ?? 1,
         lines: strings(u.lines),
         source: sourceOf(u, d.importBatchId),
@@ -785,6 +795,13 @@ export function unisonHostRows(data: Pick<DraftReviewData, 'levels' | 'devicesLi
     const pending = landed.size === 0 && landings.some((l) => l.hostState !== 'rejected');
     let host: Endpoint | null = null;
     let basis: HostBasis | null = null;
+    // several hosts, each chain printed with its cell: the level names none (T223; `unisonHosts`)
+    const live = landings.filter((l) => l.hostState !== 'rejected');
+    const several = landings.length > 0 && landings.every((l) => !!l.cell) && new Set(live.map((l) => l.hostId)).size > 1;
+    if (several) {
+      out.push({ id: `host:${level.levelId}`, levelId: level.levelId, levelCode: level.code, key: level.key, devices, host: null, basis: null, landings, state: 'several' });
+      continue;
+    }
     if (picked) {
       host = { kind: 'device', id: picked.id, label: picked.label, levelId: picked.levelId };
       basis = 'picked';
@@ -811,6 +828,7 @@ export function unisonHostRows(data: Pick<DraftReviewData, 'levels' | 'devicesLi
 /** A level's host row text (T208): `06M’s stations and sensors (12) → 06M-01 Equipment rack · picked`. */
 export function hostText(h: Pick<UnisonHostRow, 'levelCode' | 'devices' | 'host' | 'state' | 'landings'>): string {
   const who = `${h.levelCode}’s stations and sensors (${h.devices})`;
+  if (h.state === 'several') return `${who}: each runs to its own area’s host — ${new Set(h.landings.map((l) => l.hostId)).size} hosts on the riser`;
   if (h.host) return `${who} → ${h.host.label} · ${h.state === 'picked' ? 'picked' : 'from the riser'}`;
   if (h.state === 'pending') return `${who}: waiting for ${h.landings.map((l) => l.host.label).join(', ')} to be placed`;
   if (h.landings.length > 1) return `${who}: the riser shows ${h.landings.length} landings — pick the host`;
@@ -835,9 +853,11 @@ export function hostOn(data: Pick<DraftReviewData, 'hosts'>, key: LevelKey): Uni
 }
 
 /** A landing's row text (T211): `B1’s stations and sensors → P-NSPS-D (draft, B2)`. */
-export function landingText(l: Pick<UnisonLanding, 'levelCode' | 'host' | 'hostState'>): string {
+export function landingText(l: Pick<UnisonLanding, 'levelCode' | 'host' | 'hostState'> & { cell?: string | null }): string {
   const host = `${l.host.label}${l.host.kind === 'device' ? ' (in the baseline)' : ''}`;
-  return `${l.levelCode ?? '?'}’s stations and sensors → ${host}${l.hostState === 'rejected' ? ' · host draft rejected' : ''}`;
+  // a grid riser's landing is one area's chain (T223): `02 · CONCOURSE LVL - AREA 45’s stations …`
+  const who = l.cell ? `${l.levelCode ?? '?'} · ${l.cell}` : (l.levelCode ?? '?');
+  return `${who}’s stations and sensors → ${host}${l.hostState === 'rejected' ? ' · host draft rejected' : ''}`;
 }
 
 /** The landings listed under a level (T211): its own chain's, and every chain that lands on a host there. */

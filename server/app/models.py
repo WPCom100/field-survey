@@ -195,6 +195,10 @@ class Device(Id, Synced, Base):
     baseline_ref_id: Mapped[uuid.UUID | None] = mapped_column(fk("draft_device.id"))
     panel_name: Mapped[str | None]
     library_type_id: Mapped[uuid.UUID | None] = mapped_column(fk("library_type.id"))
+    # The device this station's or sensor's own Unison run goes to, as a person picked it on
+    # its card (T223, D329); null = its riser chain's landing, else its level's host. No FK, as
+    # `level.unison_host_id`: a deleted or unknown device is no host, never a refused push.
+    unison_host_id: Mapped[uuid.UUID | None]
 
 
 class Accessory(Id, Synced, Base):

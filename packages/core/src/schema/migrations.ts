@@ -27,6 +27,7 @@ import { statements as m0019 } from './migrations/0019_addresses';
 import { statements as m0020 } from './migrations/0020_search_addresses';
 import { statements as m0021 } from './migrations/0021_cable_fed_from';
 import { statements as m0022 } from './migrations/0022_level_unison_host';
+import { statements as m0023 } from './migrations/0023_device_unison_host';
 
 export interface Migration {
   version: number;
@@ -57,6 +58,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 20, name: 'search_addresses', statements: m0020 },
   { version: 21, name: 'cable_fed_from', statements: m0021 },
   { version: 22, name: 'level_unison_host', statements: m0022 },
+  { version: 23, name: 'device_unison_host', statements: m0023 },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

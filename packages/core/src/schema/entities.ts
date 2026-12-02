@@ -224,6 +224,8 @@ export const ENTITIES = {
       baseline_ref_id: t(),
       panel_name: t(),
       library_type_id: t(),
+      // The device this station's or sensor's own Unison run goes to, as a person picked it on its card; null = its riser chain's landing, else its level's host (T223, D329).
+      unison_host_id: t(),
     },
     [['level_id'], ['neuron_id'], ['display_id'], ['ip_address'], ['dmx_address']],
   ),

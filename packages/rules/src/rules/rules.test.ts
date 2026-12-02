@@ -287,6 +287,84 @@ describe('R2e Unison: one connection per station and sensor, one generic row per
     expect(a.deleted_at).toBeNull();
   });
 
+  it('a level with several hosts: each station runs To the host its own riser chain lands on (T223, D329)', () => {
+    const b = new Build();
+    b.placeholder('Stations & Sensors', 'station_bus');
+    const l02 = b.level('02');
+    const l04 = b.level('04');
+    const l05 = b.level('05');
+    // Concourse: an NSPS kit for areas 44 and 45, a DIN28 for area 46; Parking L5's chain lands on L4's kit
+    const kit = b.device(l02, 'NSPS', { display_id: '02-03', device: 'P-NSPS-D', baseline_ref_id: 'draft-kit' });
+    const din = b.device(l02, 'Equipment Rack', { display_id: '02-04', device: 'DIN28', panel_name: 'DIN28 Area 46', baseline_ref_id: 'draft-din' });
+    const kit4 = b.device(l04, 'NSPS', { display_id: '04-01', device: 'P-NSPS-D', baseline_ref_id: 'draft-kit4' });
+    const cell = (area: string) => `CONCOURSE LVL - AREA ${area}`;
+    b.snap.unisonLandings = [
+      { draft_id: 'draft-kit', level_id: l02.id, level_code: '02', cell: cell('44'), host: hostDraft(l02.id) },
+      { draft_id: 'draft-kit', level_id: l02.id, level_code: '02', cell: cell('45'), host: hostDraft(l02.id) },
+      { draft_id: 'draft-din', level_id: l02.id, level_code: '02', cell: cell('46'), host: hostDraft(l02.id, { role: 'equipment_rack', category: 'Equipment Rack', name: 'DIN28 Area 46' }) },
+      // a chain whose host nobody has placed yet
+      { draft_id: 'draft-later', level_id: l02.id, level_code: '02', cell: cell('63'), host: hostDraft(l02.id, { state: 'proposed' }) },
+      { draft_id: 'draft-kit4', level_id: l05.id, level_code: '05', cell: 'PARKING L5 LVL - AREA 46', host: hostDraft(l04.id) },
+      { draft_id: 'draft-kit4b', level_id: l05.id, level_code: '05', cell: 'PARKING L5 LVL - AREA 66', host: hostDraft(l04.id, { state: 'proposed' }) },
+    ];
+    b.snap.draftCells = { 's44': cell('44'), 's46': cell('46'), 's63': cell('63'), 's99': cell('99'), 'p46': 'PARKING L5 LVL - AREA 46' };
+    const s44 = b.device(l02, 'Station', { display_id: '02-S1', device: 'PI1002', baseline_ref_id: 's44' });
+    const s46 = b.device(l02, 'Sensor', { display_id: '02-D1', device: 'P-DOC-C-SR', baseline_ref_id: 's46' });
+    const s63 = b.device(l02, 'Station', { display_id: '02-S2', device: 'PI1002', baseline_ref_id: 's63' }); // its host is still a draft
+    const s99 = b.device(l02, 'Station', { display_id: '02-S3', device: 'PI1002', baseline_ref_id: 's99' }); // a cell with no landing
+    const hand = b.device(l02, 'Station', { display_id: '02-S4', device: 'PI1002' }); // added by hand: on no chain
+    const p46 = b.device(l05, 'Station', { display_id: '05-S1', device: 'PI1002', baseline_ref_id: 'p46' });
+    const out = run(b, [R2e]);
+    expect(out.problems).toEqual([]);
+    const runs = out.proposals.filter((p) => p.discriminator === 'U').map((p) => [p.subject.entity_id, ends(p)[1]!.device_id, ends(p)[0]!.to_text, p.payload.why]);
+    expect(runs).toEqual([
+      [s44.id, kit.id, 'P-NSPS-D', '02-S1 runs its Unison to 02-03, where the riser lands the Unison of CONCOURSE LVL - AREA 44.'],
+      [s46.id, din.id, 'DIN28 Area 46', '02-D1 runs its Unison to 02-04, where the riser lands the Unison of CONCOURSE LVL - AREA 46.'],
+      [p46.id, kit4.id, 'Level 04 P-NSPS-D', '05-S1 runs its Unison to 04-01, where the riser lands the Unison of PARKING L5 LVL - AREA 46.'],
+    ]);
+    // every host one of the chains lands on has its one generic row; a host never runs to a host
+    expect(out.proposals.filter((p) => p.discriminator === 'bus').map((p) => p.subject.entity_id).sort()).toEqual([kit.id, din.id, kit4.id].sort());
+    // no level question: the devices no landing covers are asked by themselves; a pending host is waited for
+    expect(out.findings.map((f) => [f.lint_id, f.subject.entity_kind, f.subject.entity_id, f.message])).toEqual([
+      ['lint.unison_host', 'device', s99.id, '02-S3: Level 02 has several Unison hosts and the riser shows no Unison landing for CONCOURSE LVL - AREA 99: pick its host on its card'],
+      ['lint.unison_host', 'device', hand.id, '02-S4: Level 02 has several Unison hosts and it is on no Unison chain of the riser: pick its host on its card'],
+    ]);
+    expect(out.findings.some((f) => f.subject.entity_id === s63.id)).toBe(false);
+    // the level's own pick does not stand in on such a level: the device is asked, and answered on its card
+    l02.unison_host_id = kit.id;
+    expect(run(b, [R2e]).findings.map((f) => f.subject.entity_id)).toEqual([s99.id, hand.id]);
+    hand.unison_host_id = din.id;
+    s44.unison_host_id = din.id; // a correction of the riser's landing
+    const after = run(b, [R2e]);
+    expect(after.findings.map((f) => f.subject.entity_id)).toEqual([s99.id]);
+    const picked = after.proposals.filter((p) => p.discriminator === 'U' && [hand.id, s44.id].includes(p.subject.entity_id));
+    expect(picked.map((p) => [ends(p)[1]!.device_id, p.payload.why])).toEqual([
+      [din.id, '02-S1 runs its Unison to 02-04, where its Unison was set to land.'],
+      [din.id, '02-S4 runs its Unison to 02-04, where its Unison was set to land.'],
+    ]);
+    // the host placed: its chain's station gets its run with no one asked
+    b.device(l02, 'NSPS', { display_id: '02-05', device: 'P-NSPS-D', baseline_ref_id: 'draft-later' });
+    expect(run(b, [R2e]).proposals.some((p) => p.subject.entity_id === s63.id && p.discriminator === 'U')).toBe(true);
+  });
+
+  it('a device\'s own pick works on a level with one host too, and its host gets the generic row (T223)', () => {
+    const b = new Build();
+    const { b2, b1, nsps } = basement(b);
+    const other = b.device(b1, 'Equipment rack', { display_id: 'B1-01', device: 'Equipment rack' });
+    const station = b.device(b2, 'Station', { display_id: 'B2-S1', device: 'PI1002', unison_host_id: other.id });
+    const rest = b.device(b2, 'Station', { display_id: 'B2-S2', device: 'PI1002' });
+    const out = run(b, [R2e]);
+    expect(out.findings).toEqual([]);
+    expect(out.proposals.filter((p) => p.discriminator === 'U').map((p) => [p.subject.entity_id, ends(p)[1]!.device_id, ends(p)[0]!.to_text])).toEqual([
+      [station.id, other.id, 'Level B1 Equipment rack'],
+      [rest.id, nsps.id, 'P-NSPS-D'],
+    ]);
+    expect(out.proposals.filter((p) => p.discriminator === 'bus').map((p) => p.subject.entity_id).sort()).toEqual([nsps.id, other.id].sort());
+    // a pick of a device that is gone is no pick: back to the level's host
+    station.unison_host_id = 'nobody';
+    expect(run(b, [R2e]).proposals.find((p) => p.subject.entity_id === station.id)).toMatchObject({ payload: { ends: [{}, { device_id: nsps.id }] } });
+  });
+
   it('by role, and by required cables: a required U runs to the host; an NSPS, a rack and a level\'s host never get one', () => {
     const b = new Build();
     const { b2, nsps } = basement(b);

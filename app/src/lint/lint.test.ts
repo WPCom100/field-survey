@@ -45,7 +45,7 @@ describe('Lint view', () => {
       ['Issue device without open punch item', ['04-S2 Station']],
       ['Value outside vocabulary', ['03-S1 Station', '04-S1 Station']],
       // T208: stations and no riser landing or pick — each level is asked once for its Unison host
-      ['Level with no Unison host', ['Level 03', 'Level 04']],
+      ['No Unison host', ['Level 03', 'Level 04']],
       ['Duplicate Neuron ID', ['03-S1 Station', '04-S1 Station']],
     ]);
     expect(v.groups[2]!.rows[0]).toMatchObject({ lintId: 'lint.unison_host', levelCode: '03', message: 'Level 03: no Unison host for its stations and sensors: pick the device their Unison lands on' });

@@ -5,7 +5,7 @@
  */
 
 import { defaultDeviceText, displayNumber, isNew, reviewFields, type Role, type StoredOp, type Store } from '@field-survey/core';
-import { DEFAULT_PARAMS, cableTitle, deviceFromText, editableKeys, fillLibraryCable, isUnisonFarEnd, loadRuleParams, parseLibraryAccessories, type DeviceCables, type LibraryCable, type RuleParams } from '@field-survey/rules';
+import { BUS_ROLES, DEFAULT_PARAMS, UNISON_HOST_ROLES, cableTitle, deviceFromText, editableKeys, fillLibraryCable, isUnisonFarEnd, loadRuleParams, parseLibraryAccessories, type DeviceCables, type LibraryCable, type RuleParams } from '@field-survey/rules';
 
 import { loadDraftEndLabels, waitsForDraft } from '../cables/draftEnds';
 import { cablesFor, codesOfDevice, deviceAddressNeeds, loadDeviceTypes, roleOfDevice, typeOf } from '../library/neuron';
@@ -224,6 +224,20 @@ export function cardDraftOf(p: Row): CardDraft {
 
 export type CardFinding = { id: string; lintId: string; message: string };
 
+/** The lint that asks for one device's Unison host (R2e on a level with several, T223). */
+export const UNISON_HOST_LINT = 'lint.unison_host';
+
+/** A device a station's or sensor's Unison can be set to land on: `02-04 DIN28 Area 46`. */
+export type CardUnisonHost = { id: string; label: string; sameLevel: boolean };
+
+/**
+ * The card's Unison host row (T223, D329), on a station or sensor, a device asked for its host,
+ * or one that has a pick: the device picked on this card (`device.unison_host_id`) — null = the
+ * rules read the riser's landing of its own chain, else its level's host — and the project's
+ * NSPS, racks and DIN boxes to pick from, this level's first.
+ */
+export type CardUnison = { picked: CardUnisonHost | null; asked: boolean; choices: CardUnisonHost[] };
+
 export type HistoryEntry = {
   opId: string;
   at: string;
@@ -259,6 +273,8 @@ export type DeviceCard = {
   parts: CardPart[];
   drafts: CardDraft[];
   findings: CardFinding[];
+  /** The Unison host row; null on a device that runs no Unison of its own (T223). */
+  unison: CardUnison | null;
   history: HistoryEntry[];
   /** Fields with an open review item (IN REVIEW outline). */
   inReview: ReadonlySet<string>;
@@ -723,6 +739,26 @@ export async function loadDeviceCard(store: Store, deviceId: string): Promise<De
     })
   ).map((f): CardFinding => ({ id: String(f.id), lintId: String(f.lint_id), message: str(f.message) ?? String(f.lint_id) }));
 
+  // --- the Unison host row (T223, D329): a station or sensor, a device asked, or one with a pick
+  const pickedHost = str(d.unison_host_id);
+  const asked = findings.some((f) => f.lintId === UNISON_HOST_LINT);
+  let unison: CardUnison | null = null;
+  if (!d.deleted_at && (BUS_ROLES.includes(roleOfDevice(types, d)) || pickedHost || asked)) {
+    const rows = await store.db.query<Row>(
+      `SELECT d.*, l.level AS level_code FROM device d JOIN level l ON l.id = d.level_id
+       WHERE l.project_id = ? AND l.deleted_at IS NULL AND d.deleted_at IS NULL AND d.id <> ?`,
+      [projectId, deviceId],
+    );
+    const choices = rows
+      .filter((r) => String(r.id) === pickedHost || UNISON_HOST_ROLES.includes(roleOfDevice(types, r)))
+      .map((r): CardUnisonHost => {
+        const number = displayNumber('device', r, String(r.level_code));
+        return { id: String(r.id), label: [number, str(r.panel_name) ?? str(r.device)].filter(Boolean).join(' '), sameLevel: String(r.level_id) === device.levelId };
+      })
+      .sort((a, b) => Number(b.sameLevel) - Number(a.sameLevel) || a.label.localeCompare(b.label, undefined, { numeric: true }));
+    unison = { picked: choices.find((c) => c.id === pickedHost) ?? null, asked, choices };
+  }
+
   // --- history (newest first), review and unsynced marks per field
   const ops = await store.opsFor(deviceId);
   const history = withCableEvents(withBaselineEvents(ops.map(historyEntry).reverse(), await baselineEvents(store, device.levelId), levelCode), cableLines);
@@ -765,6 +801,7 @@ export async function loadDeviceCard(store: Store, deviceId: string): Promise<De
     parts,
     drafts,
     findings,
+    unison,
     history,
     inReview,
     pending,

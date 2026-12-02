@@ -64,7 +64,7 @@ describe('Lint view: drafts without a device', () => {
     expect(r3c06!.findingIds).toHaveLength(1);
     expect(r3c06).toMatchObject({ deviceId: null, device: null });
     // Unison: 06 and 06M have stations and no host, so each is asked once; 03 has no station and is not
-    const asked = v.groups.find((g) => g.title === 'Level with no Unison host')!;
+    const asked = v.groups.find((g) => g.title === 'No Unison host')!;
     expect(asked.rows.map((r) => [r.subject, r.levelCode])).toEqual([['Level 06', '06'], ['Level 06M', '06M']]);
     // answered for 06 (03's NSPS): the station's own run and the NSPS's generic row are drafts on their cards
     const editor = new Editor(store, { projectId: PROJECT, userId: ME, now });
@@ -74,7 +74,7 @@ describe('Lint view: drafts without a device', () => {
     expect(unison.sort()).toEqual([[ids.s1, 'U'], [ids.nsps, 'bus']].sort());
     const then = await loadLintView(store, PROJECT);
     expect(then.drafts.map((d) => d.ruleId)).toEqual(['R3c', 'R3c']);
-    expect(then.groups.find((g) => g.title === 'Level with no Unison host')!.rows.map((r) => r.subject)).toEqual(['Level 06M']);
+    expect(then.groups.find((g) => g.title === 'No Unison host')!.rows.map((r) => r.subject)).toEqual(['Level 06M']);
     // the NSPS's 120V draft (subject: the device) stays on its card
     const all = await store.list<Record<string, unknown>>('proposal', { where: `state = 'proposed'` });
     expect(all.filter((p) => p.rule_id === 'R2g').map((p) => p.discriminator)).toEqual(['120V']);

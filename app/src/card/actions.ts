@@ -184,6 +184,17 @@ export function saveDmxAddress(editor: Editor, deviceId: string, input: string):
   return editor.setField('device', deviceId, 'dmx_address', value, FIELD_SURVEY);
 }
 
+/**
+ * One device's Unison host, picked on its card (T223, D329): the answer for a station or sensor
+ * the riser shows no landing for, and the correction of the one it shows. One `Master edit` op on
+ * `device.unison_host_id`; null goes back to its riser chain's landing (else its level's host).
+ * R2e's draft follows on the next rules run; a connection already accepted keeps its far end.
+ */
+export async function setDeviceUnisonHost(editor: Editor, deviceId: string, hostId: string | null, label: string | null): Promise<Op | null> {
+  if (hostId === deviceId) throw new OpError('A device cannot be its own Unison host.');
+  return editor.setField('device', deviceId, 'unison_host_id', hostId, { change_type: 'Master edit', reason: hostId ? `Unison host: ${label ?? 'a device'}` : 'Unison host: back to the riser' });
+}
+
 // ------------------------------------------------------------------ [⋯] corrections
 
 export function deleteDevice(editor: Editor, deviceId: string, reason: string): Promise<Op> {
