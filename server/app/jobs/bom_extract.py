@@ -42,8 +42,8 @@ Classification (`build`):
   breakers, boxes, cable…) is **excluded** with a reason and stays in the batch stats, promotable
   by hand (D12).
 - Models are normalised by `vocab(model_map)` (D9): the colour / finish suffix (`-4Z`, `-4`,
-  `-5`) is stripped, `P-DOC-W-WD` → `P-DOC-W`, `P-NSPS-D-KIT` → `P-NSPS-D`; a small-range sensor
-  (`P-DOC-C-SR`) keeps both `SR` and `LR` as candidates with a conflict for the reviewer (D28).
+  `-5`) is stripped, `P-DOC-W-WD` → `P-DOC-W`, `P-NSPS-D-KIT` → `P-NSPS-D`; a ceiling sensor keeps
+  the range it prints (`P-DOC-C-SR`, D326): SR / LR is asked only where the riser disagrees.
 - Levels: a venue naming one floor → that level (`vocab(level_alias)` first: `Level 5` → 06M); a
   pooled venue → `level_id` null, `level_basis` `pooled_venue`, confidence halved (the riser
   places them, D10); a floor the project does not have → null, `level_not_in_project`.
@@ -97,7 +97,8 @@ DEFAULT_MODEL_MAP: dict[str, str] = {
 """Built-in `model_map` (PLAN §7.2); project `vocab(model_map)` rows add to it."""
 
 SR_LR_RE = re.compile(r"^(?P<base>P-DOC-C)-(?P<range>SR|LR)$")
-"""Small-range vs large-range ceiling sensor: both candidates, a human decides (D28)."""
+"""Small-range vs large-range ceiling sensor: the printed range stands; a choice only where the
+sources disagree (`range_differs`, D326 amends D28)."""
 
 DEFAULT_LEVEL_ALIAS: dict[str, str] = {"LEVEL 5": "06M"}
 """Built-in `level_alias` (PLAN §7.2, the Tower's BOM calls the 06M rack venue `Level 5`);
@@ -806,7 +807,9 @@ class Model:
 
 
 def normalise_model(raw: str, target: Target) -> Model:
-    """Canonical model per D9 / D28: suffix stripped, `model_map` applied, SR / LR both kept."""
+    """Canonical model per D9: suffix stripped, `model_map` applied. A sensor keeps the range the
+    document prints (D326, amends D28): SR / LR become a choice only where the BOM and the riser
+    name different ranges for the same devices (`range_differs`)."""
     text = raw.strip()
     base = text
     if m := SUFFIX_RE.match(base):
@@ -814,13 +817,17 @@ def normalise_model(raw: str, target: Target) -> Model:
     mapped = target.mapped(base) or target.mapped(text)
     if mapped:
         base = mapped
-    candidates = [base]
-    conflicts: list[str] = []
-    if m := SR_LR_RE.match(base):
-        other = f"{m.group('base')}-{'LR' if m.group('range') == 'SR' else 'SR'}"
-        candidates = [base, other]
-        conflicts.append("model:SR/LR")
-    return Model(model=base, raw=text, candidates=candidates, conflicts=conflicts)
+    return Model(model=base, raw=text, candidates=[base], conflicts=[])
+
+
+SR_LR = "model:SR/LR"
+
+
+def range_differs(a: str, b: str) -> bool:
+    """`P-DOC-C-SR` against `P-DOC-C-LR`: one sensor, two ranges — the two sources disagree, so
+    a person picks (D326, D28)."""
+    ma, mb = SR_LR_RE.match(a.upper()), SR_LR_RE.match(b.upper())
+    return bool(ma and mb and ma.group("range") != mb.group("range"))
 
 
 def model_role(model: str) -> str | None:

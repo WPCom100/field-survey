@@ -1105,6 +1105,11 @@ def test_build_merges_with_the_bom(analysed):
     assert refs[lr.id]["riser"]["shared_with"] == [str(o.id) for o in l03_sensors if o is not lr]
     conf = {e.draft_id: e.now for e in res.edits if e.field == "conflicts"}
     assert lr.id not in conf or "qty:bom≠riser" not in conf[lr.id]  # 11 + 2 = 13: counts agree
+    # SR on the BOM, LR on the riser: that one draft asks SR or LR, the LR one does not (D326)
+    sr03 = next(b for b in l03_sensors if b.model == "P-DOC-C-SR")
+    assert "model:SR/LR" in conf[sr03.id] and "model:SR/LR" not in conf.get(lr.id, [])
+    cands = {e.draft_id: e.now for e in res.edits if e.field == "candidates"}
+    assert cands[sr03.id] == ["P-DOC-C-SR", "P-DOC-C-LR"] and lr.id not in cands
     assert not any(d.model.startswith("P-DOC-C") and d.level_code == "03" for d in res.drafts)
     # the known conflict: Level 1 PI1004, BOM 1 vs riser 2
     assert "qty:bom≠riser" in conf[pi1004.id]
@@ -1982,8 +1987,9 @@ def test_iah_drafts(iah):
         "35U RACK",
         "Equipment Panels",
     )
-    # only the SR / LR question is flagged; no pairing or network finding on a cell
-    assert {c for d in res.drafts for c in d.conflicts} == {"model:SR/LR"}
+    # nothing is flagged: no SR / LR question on the riser alone (D326), no pairing or network
+    # finding on a cell
+    assert {c for d in res.drafts for c in d.conflicts} == set()
     assert not res.findings and not res.conflicts
     # the library's type, when there is one, names the role and category (T115)
     norm = iah_norm()
@@ -2815,7 +2821,7 @@ def test_iah_riser_draws_the_order_down(iah):
     edits = {(line[e.draft_id], e.field): e.now for e in res.edits}
     assert set(edits) == {(IAH_KEPT, "qty"), (IAH_KEPT, "conflicts"), (IAH_KEPT, "source_ref")}
     assert edits[(IAH_KEPT, "qty")] == 3
-    assert edits[(IAH_KEPT, "conflicts")] == ["model:SR/LR", "qty:bom≠riser"]
+    assert edits[(IAH_KEPT, "conflicts")] == ["qty:bom≠riser"]
     assert edits[(IAH_KEPT, "source_ref")]["riser"] == {
         "ordered": 65,
         "placed": 62,
@@ -2972,9 +2978,7 @@ def test_iah_pair_in_either_order(session, store, factory):
     live, gone = view_a
     assert len(live) == 209 and len(gone) == 21
     pool = [x for x in live if x[0] == "bom_line"]
-    assert [(x[2], x[3], x[4]) for x in pool] == [
-        ("P-DOC-C-LR", 3, ("model:SR/LR", "qty:bom≠riser"))
-    ]
+    assert [(x[2], x[3], x[4]) for x in pool] == [("P-DOC-C-LR", 3, ("qty:bom≠riser",))]
     # no model on a level from two sources
     on_level: dict[tuple, set] = {}
     for kind, level, model, *_ in live:

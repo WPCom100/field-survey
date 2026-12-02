@@ -198,12 +198,12 @@ def test_drafts_from_the_text_pages(result):
     assert len(pooled) == 15
     assert all(d.level_id is None and d.confidence < 0.7 for d in pooled)
     assert draft_at(result, 1, 80).model == "EBDK" and draft_at(result, 1, 80).qty == 15
-    # models: suffix stripped, model_map, SR / LR both candidates (D28)
+    # models: suffix stripped, model_map; a sensor keeps the range it prints (D326)
     wd = draft_at(result, 4, 130)
     assert (wd.model, wd.model_raw, wd.candidates) == ("P-DOC-W", "P-DOC-W-WD-4", ["P-DOC-W"])
     sr = draft_at(result, 4, 50)
-    assert sr.model == "P-DOC-C-SR" and sr.candidates == ["P-DOC-C-SR", "P-DOC-C-LR"]
-    assert sr.conflicts == ["model:SR/LR"] and sr.level_code == "B2"
+    assert sr.model == "P-DOC-C-SR" and sr.candidates == ["P-DOC-C-SR"]
+    assert sr.conflicts == [] and sr.level_code == "B2"
     ts = draft_at(result, 1, 530)
     assert ts.model == "P-TS7-E" and (ts.role, ts.category) == ("touchscreen", "Touchscreen")
     assert [a["model"] for a in ts.accessories] == ["P-LCD-FBB"]
@@ -247,7 +247,7 @@ def test_drafts_from_the_text_pages(result):
     # the row an op carries: plain JSON with every draft_device column it fills
     row = sr.row()
     json.dumps(row, default=str)  # the job's `jsonable` turns the level id into text
-    assert row["candidates"] == ["P-DOC-C-SR", "P-DOC-C-LR"] and row["state"] == "proposed"
+    assert row["candidates"] is None and row["state"] == "proposed"  # one model: no choice
     assert row["source_ref"] == {
         "kind": "bom_line",
         "job": "15084074",
@@ -427,7 +427,7 @@ def test_vocabulary_and_library_override_the_defaults(parsed):
     )
     res = bx.build(lines, t)
     sr = draft_at(res, 4, 50)
-    assert sr.model == "P-DOC-C-LR" and sr.candidates == ["P-DOC-C-LR", "P-DOC-C-SR"]
+    assert sr.model == "P-DOC-C-LR" and sr.candidates == ["P-DOC-C-LR"]  # mapped, D326
     assert draft_at(res, 4, 180).model == "PI1104-F"
     f11 = draft_at(res, 5, 420)
     assert f11.level_code == "02" and f11.level_id == t.levels["02"] and f11.level_basis == "venue"
@@ -476,7 +476,11 @@ def test_model_normalisation():
     assert bx.normalise_model("CBS350-24P-4G-NA", t).model == "CBS350-24P-4G-NA"
     assert bx.normalise_model("P-NSPS-D-KIT", t).model == "P-NSPS-D"
     lr = bx.normalise_model("P-DOC-C-LR-5", t)
-    assert lr.candidates == ["P-DOC-C-LR", "P-DOC-C-SR"] and lr.conflicts == ["model:SR/LR"]
+    assert lr.candidates == ["P-DOC-C-LR"] and lr.conflicts == []  # D326: no choice alone
+    assert bx.range_differs("P-DOC-C-SR", "P-DOC-C-LR") and not bx.range_differs(
+        "P-DOC-C-SR", "P-DOC-C-SR"
+    )
+    assert not bx.range_differs("P-DOC-C-SR", "P-LS")
     assert bx.fix_ocr_model("P11002-4Z") == "PI1002-4Z"
     assert bx.classify("UHCI-WM", t) == bx.Kind("sensor", "Sensor")
     assert bx.classify("SGE1552", t) is None
@@ -850,12 +854,10 @@ def test_bom_job_writes_drafts_as_ops(session, store, factory):
     rows = session.scalars(select(DraftDevice).where(DraftDevice.project_id == project_id)).all()
     assert len(rows) == 108
     assert all(r.import_batch_id == batch.id and r.state == "proposed" for r in rows)
-    # the vocab row pair mapped SR to LR (candidates kept, the conflict still raised — D28)
+    # the vocab row pair mapped SR to LR; the BOM alone asks no SR / LR question (D326)
     b2_sensor = next(r for r in rows if r.source_ref["page"] == 4 and r.source_ref["line"] == 50)
     assert b2_sensor.model == "P-DOC-C-LR" and b2_sensor.model_raw == "P-DOC-C-SR-4"
-    assert b2_sensor.candidates == ["P-DOC-C-LR", "P-DOC-C-SR"] and b2_sensor.conflicts == [
-        "model:SR/LR"
-    ]
+    assert b2_sensor.candidates is None and b2_sensor.conflicts is None
     assert b2_sensor.level_id == levels["B2"].id and b2_sensor.source_ref["file"] == "BOM.pdf"
     rack = next(r for r in rows if r.source_ref["page"] == 1 and r.source_ref["line"] == 320)
     assert rack.level_id == levels["06M"].id and rack.category == "Equipment Panels"

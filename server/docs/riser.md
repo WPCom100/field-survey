@@ -487,7 +487,7 @@ Everything as trusted ops by the uploading user (`Master edit`, reason `Riser ex
 | `review_item` create | `source_conflict` (D30): the riser's count per (level, model family) against the project's live devices on a surveyed floor, `subject = {entity_kind: draft_device, entity_id, field: qty, level_code, model}`, `candidates = [{side: riser}, {side: bom}, {side: master}]` |
 
 Conflicts the reviewer sees on a draft (D11 — anything flagged or under 0.7 waits in Needs
-review): `model:SR/LR` (from the BOM), `level:06/06M` (a panel-class device on a floor the
+review): `model:SR/LR` (the BOM and the riser name different ranges, D326), `level:06/06M` (a panel-class device on a floor the
 project splits, as the BOM job flags), `qty:bom≠riser`, `cards:bom≠riser`, `accessories:bom≠riser` (T222), `source:riser_only`,
 `source:bom_only` (a Material List line, T222), `pairing:ebdk≠erp`, `network:no_N_run`, `confidence:low`, `endpoint:low_confidence`,
 `endpoint:unresolved`, `code:unknown` (a line with no bubble: "What is this cable?").

@@ -309,6 +309,19 @@ exactly as below (Each iPad afterwards: delete the app, install it again) — ch
 reads **Synced** with nothing waiting, since an edit still queued on any project is lost with the
 app.
 
+To take back **one import** and keep the project (T227, D326: "clear the bom … so i can just
+reupload"), use `app.jobs.clear` instead — no backup step needed, nothing is hard-deleted:
+
+```
+docker compose exec -T postgres psql -U survey -c "select id, kind, job_state, files->0->>'name' from import_batch order by created_at"
+docker compose exec -T api python -m app.jobs.clear <batch_id>         # dry run: its drafts
+docker compose exec -T api python -m app.jobs.clear <batch_id> --yes   # delete ops, batch failed
+```
+
+Each device and cable draft of the batch gets a `delete` op (every iPad drops it on its next sync);
+the batch stays as `failed` with "Cleared for re-import", so the same file can be uploaded again.
+It refuses a batch with an accepted draft, or one whose lines a riser has already drawn down.
+
 `--run` stops the API and the worker for the delete and starts them again even if it fails. The delete
 is one transaction (the foreign keys are deferred, so a row left pointing at a gone one fails the
 commit and nothing changes). To undo: restore `/root/pre-wipe-<time>.dump` (§3.3). Blob objects

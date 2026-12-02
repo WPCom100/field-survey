@@ -2619,7 +2619,7 @@ class _Build:
                     )
                     same_level = self.bom_on(code, key, d.role) if code else []
                     if same_level:
-                        self.merge(d, same_level, riser_ref, conflicts)
+                        self.merge(d, same_level, riser_ref, conflicts, m.model)
                         continue
                     pooled = self.pooled_for(code, key) if code else []
                     # the library's type for the model, when there is one, gives the
@@ -2670,6 +2670,9 @@ class _Build:
                             "venue": p.venue,
                             "qty": p.qty,
                         }
+                        if bx.range_differs(draft.model, p.model):  # the sources disagree (D326)
+                            draft.conflicts.append(bx.SR_LR)
+                            draft.candidates = [draft.model, p.model]
                         draft.level_basis = "riser_band"
                         pooled_hits[p.id].append((code or "?", d.qty, d.accessories))
                         d.bom_ids = [p.id]
@@ -2716,6 +2719,7 @@ class _Build:
         out = rc.reconcile(lines, placed)
         for (d, draft), p in zip(self.unpooled, placed, strict=True):
             draft.conflicts = p.conflicts
+            draft.candidates = p.candidates
             draft.source_ref = p.source_ref
             if "bom" in p.source_ref:
                 d.bom_ids = [
@@ -2729,6 +2733,8 @@ class _Build:
                 continue
             if ln.qty != (b.qty or 0):
                 self.edit(b, "qty", ln.qty)
+            if len(ln.candidates) > 1 and ln.candidates != b.candidates:
+                self.edit(b, "candidates", ln.candidates)
             if ln.conflicts != sorted(set(b.conflicts)):
                 self.edit(b, "conflicts", ln.conflicts or None)
             if ln.source_ref != b.source_ref:
@@ -2738,7 +2744,12 @@ class _Build:
         self.reconciled = out.stats()
 
     def merge(
-        self, d: Device, boms: list[BomDraft], riser_ref: dict[str, Any], conflicts: list[str]
+        self,
+        d: Device,
+        boms: list[BomDraft],
+        riser_ref: dict[str, Any],
+        conflicts: list[str],
+        model: str = "",
     ) -> None:
         """One riser symbol ↔ the BOM drafts of that model on the level: the drafts carry both
         sources (D28); a differing count is a conflict, never resolved here."""
@@ -2756,6 +2767,10 @@ class _Build:
                 for c in conflicts
                 if not (c.startswith("level:") and b.level_code != d.band.level_code)
             ]
+            if model and bx.range_differs(b.model, model):  # the BOM says SR, the riser LR (D326)
+                new_conf.append(bx.SR_LR)
+                if b.candidates != [b.model, model]:
+                    self.edit(b, "candidates", [b.model, model])
             if not agree:
                 new_conf.append("qty:bom≠riser")
             cards = self.card_mismatch(d, boms)

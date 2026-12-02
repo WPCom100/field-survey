@@ -272,3 +272,16 @@ def test_touched_by_person(session):
     session.commit()
     assert bom.touched_by_person(session, ids) == {ids[1]}
     assert bom.touched_by_person(session, []) == set()
+
+
+def test_sr_or_lr_only_where_the_sources_disagree():
+    """D326 (amends D28): the printed range stands; an order line of one range met through the
+    family by riser drafts of the other becomes a choice on both, with the two models."""
+    same, placed_same = line("P-DOC-C-SR", 2), placed("P-DOC-C-SR", 2)
+    rc.reconcile([same], [placed_same])
+    assert placed_same.conflicts == [] and placed_same.candidates == ["P-DOC-C-SR"]
+    sr, lr = line("P-DOC-C-SR", 5), placed("P-DOC-C-LR", 3)
+    rc.reconcile([sr], [lr])
+    assert lr.conflicts == ["model:SR/LR"] and lr.candidates == ["P-DOC-C-LR", "P-DOC-C-SR"]
+    assert sr.conflicts == ["model:SR/LR", "qty:bom≠riser"]  # 2 left: "ordered, not on the riser"
+    assert sr.candidates == ["P-DOC-C-SR", "P-DOC-C-LR"] and sr.qty == 2

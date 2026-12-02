@@ -170,6 +170,7 @@ def reconcile(lines: list[Line], placed: list[Placed]) -> Outcome:
 
     for ls, ps in sorted(groups, key=lambda g: _order(g[0][0])):  # by the order's line
         draw(ls, ps, out)
+        ranges(ls, ps)
 
     # a placement whose model is an accessory on a line: the riser's DIN8 ↔ the order's DIN8
     acc_lines: dict[str, list[tuple[Line, int]]] = defaultdict(list)
@@ -229,6 +230,22 @@ def reconcile(lines: list[Line], placed: list[Placed]) -> Outcome:
     for x in [*lines, *placed]:
         x.conflicts = sorted(set(x.conflicts))
     return out
+
+
+def ranges(ls: list[Line], ps: list[Placed]) -> None:
+    """The order says one range, the riser the other (`P-DOC-C-SR` met by `P-DOC-C-LR` through the
+    family): both become a choice — `model:SR/LR` with the two models as candidates (D326). Lines
+    and drafts that print the same range never ask."""
+    for p in ps:
+        other = next((ln.model for ln in ls if bx.range_differs(p.model, ln.model)), None)
+        if other:
+            p.conflicts.append(bx.SR_LR)
+            p.candidates = [p.model, other]
+    for ln in ls:
+        other = next((p.model for p in ps if bx.range_differs(ln.model, p.model)), None)
+        if other:
+            ln.conflicts.append(bx.SR_LR)
+            ln.candidates = [ln.model, other]
 
 
 def _ref(ln: Line) -> dict[str, Any]:

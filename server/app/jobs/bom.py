@@ -278,12 +278,18 @@ def draw_down(session: Session, project_id: uuid.UUID, rows: list[dict[str, Any]
         r["qty"] = ln.qty
         r["conflicts"] = ln.conflicts or None
         r["source_ref"] = ln.source_ref
+        if len(ln.candidates) > 1:  # the riser names the other range (D326)
+            r["candidates"] = ln.candidates
         if ln.deleted:
             drawn.deleted.append((r["id"], ln.deleted))
     for d, p in zip(riser, placed, strict=True):
         if p.source_ref != (d.source_ref or {}):
             drawn.sets.append(
                 (d.id, "source_ref", d.source_ref, p.source_ref, _head(session, d.id, "source_ref"))
+            )
+        if len(p.candidates) > 1 and p.candidates != (d.candidates or []):
+            drawn.sets.append(
+                (d.id, "candidates", d.candidates, p.candidates, _head(session, d.id, "candidates"))
             )
         now = p.conflicts or None
         if now != (sorted(set(d.conflicts)) if d.conflicts else None):

@@ -1143,6 +1143,12 @@ After the IAH project was cleared (D324): re-create it (levels B, 01–06), ente
 - [ ] **Faceplates.** The stations (`PI1002`, `PI1004`) and the `P-DOC-SM2` sensors carry `accessories:bom≠riser`: the order lists 118 `1IFP` faceplates for the 120 devices on the riser that take one (the two extra `PI1002`). The option cards (46 LVD, 8 RTO) and the DIN parts (DIN28 4, DIN14 2, PS-DIN48 4, gateways 13, opto 4) agree, so no relay panel or NSPS carries such a flag. → saw:
 - [ ] **The job card.** The riser's (BOM uploaded first) reads "Done: 208 device drafts (0 merged into the BOM's), 296 cable drafts, 0 far ends to pick" and its cost (about $0.11). The draw-down's own numbers (208 drafts drew a line, 21 lines deleted, nothing only on one source, `P-DOC-C-LR` 3 left) are in the batch's stats, not on the card: tell me when both are uploaded and I read them on the server. → saw:
 
+## T227 — SR / LR asked only where the BOM and the riser disagree  ·  Needs: no new build (server only; deployed with T227, then the IAH BOM uploaded again)
+
+- [ ] **The BOM's sensors keep their range.** After the IAH BOM is uploaded again: Review drafts → BOM, `P-DOC-C-SR` 165 and `P-DOC-C-LR` 65 each show one model and no SR / LR question; Accept needs no pick. → saw:
+- [ ] **The riser's sensors too.** After the riser: no ceiling-sensor draft asks SR or LR (the IAH riser prints the range on every symbol and the order agrees model by model). They still carry `qty:bom≠riser` where the riser draws more than the order (T222's check). → saw:
+- [ ] **The old BOM is gone from the iPad.** The first IAH BOM's 22 drafts are no longer listed (they were deleted on the server and the iPad drops them on its next sync), and its job card reads Failed: "Cleared for re-import". → saw:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

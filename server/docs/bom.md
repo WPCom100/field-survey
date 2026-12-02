@@ -73,7 +73,7 @@ project already has the riser's drafts, the draw-down below (T222).
 | `accessories[]` | `{model, model_raw, qty, role: accessory \| component, description, source_ref, extraction, confidence}` |
 | `level_id`, `level_basis` | `venue` (one floor the project has), `pooled_venue` (null, D10), `level_not_in_project` (null, the floor code kept in `source_ref.level_code`), `project_pool` (Material List) |
 | `confidence` | 0.95 from the text layer; tesseract's mean word confidence (≤ 0.9) from OCR; halved for a pooled venue |
-| `conflicts[]` | `model:SR/LR` (D28); `level:06/06M` when a panel-class device sits on a floor the project splits (the master keeps panels and racks on the mezzanine) |
+| `conflicts[]` | `model:SR/LR` only once the riser names the other range (D326; never on the BOM alone); `level:06/06M` when a panel-class device sits on a floor the project splits (the master keeps panels and racks on the mezzanine) |
 
 Anything with a conflict or confidence < 0.7 is **flagged** for the reviewer (D11); the job never
 accepts anything.
@@ -102,8 +102,10 @@ whole order) or `source:riser_only` (no line meets them). Stats add `pool_drawn`
    canonical model, `canonical_of_id` null) and one variant row per raw spelling (`value` = the
    BOM's model, `canonical_of_id` → the canonical row). `level_alias` uses the same shape with
    level codes as canonical values (`06M` ← `Level 5`, built in).
-3. `P-DOC-C-SR` / `P-DOC-C-LR`: both are candidates and `model:SR/LR` is raised; the BOM's own
-   value stays `model` until the reviewer (or the riser, T43) decides (D28).
+3. `P-DOC-C-SR` / `P-DOC-C-LR`: the range the line prints is the model, one candidate, no
+   conflict (D326, amends D28). Where the riser names the other range for the same devices (the
+   same-level merge, a venue pool or a Material List's family match), both become candidates
+   with `model:SR/LR` and the reviewer picks.
 
 ### Accessories and racks (D27, PLAN §7.2)
 
