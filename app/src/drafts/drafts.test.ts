@@ -1678,3 +1678,84 @@ describe('a level\'s Unison host (T208, D314)', () => {
     expect(await asked()).toEqual([['device', c.id]]);
   });
 });
+
+describe("a device placed from a draft is that draft's own (T234, D332)", () => {
+  const MASTER = { change_type: 'Master edit', reason: 'test' } as const;
+
+  it('two untagged EBDK drafts of one level: the first one placed takes its own feed and panic run, never the other’s', async () => {
+    const { store, editor, ids } = await setup();
+    // IAH's Level 01 as its riser draws it: an EBDK and a relay panel per area, each EBDK a draft with no tag
+    const p277 = (await editor.create('placeholder', { project_id: PROJECT, label: '277v Power', kind: 'power' }, MASTER)).id;
+    const dev = async (f: Record<string, unknown>) =>
+      (await editor.create('draft_device', { project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l01, qty: 1, state: 'accepted', level_basis: 'riser_band', confidence: 0.9, ...f }, MASTER)).id;
+    const area = async (cell: string, panel: string) => {
+      const ebdk = await dev({ model: 'EBDK', category: 'Emergency Equipment', role: 'ebdk', source_ref: { kind: 'riser_symbol', cell } });
+      const rp = await dev({ model: 'ERP48-FT-481P', name: panel, category: 'Power Distribution', role: 'relay_panel', source_ref: { kind: 'riser_symbol', cell } });
+      const cable = async (code: string, from: Record<string, unknown>, to: Record<string, unknown>) =>
+        (
+          await editor.create(
+            'draft_cable',
+            { project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l01, code, qty: 1, origin: 'riser', state: 'proposed', level_basis: 'riser_band', confidence: 0.9, from_label: from.label, to_label: to.label, candidates: [{ side: 'from', confidence: 0.9, ...from }, { side: 'to', confidence: 0.9, ...to }] },
+            MASTER,
+          )
+        ).id;
+      const feed = await cable('277V', { kind: 'placeholder', id: p277, label: '277v Power' }, { kind: 'draft_device', id: ebdk, label: 'EBDK' });
+      const panic = await cable('P', { kind: 'draft_device', id: ebdk, label: 'EBDK' }, { kind: 'draft_device', id: rp, label: panel });
+      return { ebdk, rp, feed, panic };
+    };
+    const a44 = await area('TICKETING LVL - AREA 44', 'H1NA-RP2');
+    const a63 = await area('TICKETING LVL - AREA 63', 'H1SA-RP4');
+    // every cable draft accepted before anything is placed: a feed names its EBDK draft (D235), a panic run waits
+    for (const id of [a44.feed, a44.panic, a63.feed, a63.panic]) {
+      const data = await loadDraftReview(store, PROJECT);
+      await acceptCable(editor, store, data, row(data.cables, id), { confirm: true });
+    }
+    const onDraft = async (draft: string) =>
+      (await store.db.query<Record<string, unknown>>(`SELECT e.device_id, c.cable FROM cable_end e JOIN cable c ON c.id = e.cable_id WHERE e.draft_device_id = ? AND e.deleted_at IS NULL ORDER BY c.cable`, [draft])).map((e) => [e.cable, e.device_id]);
+    const onDevice = async (device: string) =>
+      (await store.db.query<Record<string, unknown>>(`SELECT c.cable, e.from_text, e.to_text FROM cable_end e JOIN cable c ON c.id = e.cable_id WHERE e.device_id = ? AND e.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY c.cable`, [device])).map((e) => [e.cable, e.from_text, e.to_text]);
+    expect(await onDraft(a44.ebdk)).toEqual([['277V', null]]);
+    expect(await onDraft(a63.ebdk)).toEqual([['277V', null]]);
+
+    // the first EBDK is placed from the Area 44 draft: the only EBDK on the level, and no look-alike of Area 63's
+    const first = (await editor.create('device', { level_id: ids.l01, display_id: '01-01', category: 'Emergency Equipment', device: 'EBDK', baseline_ref_id: a44.ebdk }, MASTER)).id;
+    let data = await loadDraftReview(store, PROJECT);
+    expect(deviceForDraft(data, row(data.devices, a44.ebdk))?.id).toBe(first);
+    expect(deviceForDraft(data, row(data.devices, a63.ebdk))).toBeNull();
+    // Area 63's EBDK is still a draft to pick as an end, not "that device"
+    expect(endpointChoices(data, ids.l01).some((c) => c.end.kind === 'draft_device' && c.end.id === a63.ebdk)).toBe(true);
+    await commitWaitingCables(editor, store, PROJECT);
+    expect(await onDevice(first)).toEqual([
+      ['277V', '277v Power', 'EBDK'],
+      ['P', 'EBDK', 'Panic to H1NA-RP2'],
+    ]);
+    expect(await onDraft(a63.ebdk)).toEqual([['277V', null]]);
+
+    // the second EBDK gets its own two when it is placed
+    const second = (await editor.create('device', { level_id: ids.l01, display_id: '01-25', category: 'Emergency Equipment', device: 'EBDK', baseline_ref_id: a63.ebdk }, MASTER)).id;
+    await commitWaitingCables(editor, store, PROJECT);
+    expect(await onDevice(first)).toHaveLength(2);
+    expect(await onDevice(second)).toEqual([
+      ['277V', '277v Power', 'EBDK'],
+      ['P', 'EBDK', 'Panic to H1SA-RP4'],
+    ]);
+    data = await loadDraftReview(store, PROJECT);
+    expect(deviceForDraft(data, row(data.devices, a63.ebdk))?.id).toBe(second);
+  });
+
+  it('the seeded master’s device is still its draft’s look-alike; one placed from another draft is nobody’s', async () => {
+    const { store, editor, ids } = await setup();
+    let data = await loadDraftReview(store, PROJECT);
+    // D30: the master's rack and panel, never placed from a draft
+    expect(deviceForDraft(data, row(data.devices, ids.dRack))?.id).toBe(ids.rack);
+    expect(deviceForDraft(data, row(data.devices, ids.dD))?.id).toBe(ids.panel);
+    // a UFMP4 placed on 02 from another draft is not the look-alike of the level's own UFMP4 draft, by role or by tag
+    const other = (await editor.create('draft_device', { project_id: PROJECT, import_batch_id: ids.riser, level_id: ids.l02, model: 'UFMP8', name: 'FP-1', category: 'Power Distribution', role: 'foundry_panel', qty: 1, state: 'accepted', level_basis: 'riser_band' }, MASTER)).id;
+    await editor.create('device', { level_id: ids.l02, display_id: '02-01', category: 'Power Distribution', device: 'UFMP8', panel_name: 'FP-1', baseline_ref_id: other }, MASTER);
+    data = await loadDraftReview(store, PROJECT);
+    expect(deviceForDraft(data, row(data.devices, ids.dE))).toBeNull();
+    const twin = (await editor.create('draft_device', { project_id: PROJECT, import_batch_id: ids.bom, level_id: ids.l02, model: 'UFMP8', name: 'FP-1', category: 'Power Distribution', role: 'foundry_panel', qty: 1, state: 'accepted', level_basis: 'venue' }, MASTER)).id;
+    data = await loadDraftReview(store, PROJECT);
+    expect(deviceForDraft(data, row(data.devices, twin))).toBeNull();
+  });
+});

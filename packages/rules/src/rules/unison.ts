@@ -76,12 +76,17 @@ export interface DraftLike {
  * one (the seeded master's panels, racks and NSPS, D30). Null when there is none or more than
  * one. Shared by Review drafts (`deviceForDraft`) and the Unison host of a level (T208), so the
  * panel and the rule name the same device.
+ *
+ * A device **placed from a draft is that draft's own** and no other draft's look-alike (T234,
+ * D332; the placement screen's `free` pool reads the same): the riser of IAH draws one EBDK per
+ * area, each a draft of its own with no tag, and the first one placed was "the only EBDK on the
+ * level" for every other — it took their feeds and their panic runs.
  */
 export function deviceOfDraft<T extends PlacedLike>(devices: readonly T[], d: DraftLike): T | null {
   const placed = devices.filter((x) => x.baselineRef === d.id);
   if (placed.length === 1) return placed[0]!;
   if (placed.length > 1 || !d.levelId) return null;
-  const here = devices.filter((x) => x.levelId === d.levelId);
+  const here = devices.filter((x) => x.levelId === d.levelId && !x.baselineRef);
   const tag = d.name?.replace(/\s+/g, '').toUpperCase();
   const role = d.role ?? roleOfCategory(d.category);
   if (tag && role !== 'equipment_rack') {

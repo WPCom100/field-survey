@@ -1210,6 +1210,14 @@ Decision D331 (5) **Proposed**: a prefixed grid (`P1`, `PA`, `P9'`, `PF5`) is on
 Decision D331 (6) **Proposed**: not a grid — a label ringed more than 24 times, a set of fewer than 8 labels, a set none of whose bubbles the plan shows. Approve / change: 
 Decision D331 (7) **Proposed**: the position reads columns first (`Grid P3-P4 / PA-PB`), columns being the lines that run up the sheet. Approve / change: 
 
+## T234 — A device placed from a draft is that draft's own  ·  Needs: no new build (the JS update T234 publishes; launch the app twice)
+
+- [ ] **Two of a kind on one floor.** On an IAH level not placed yet (Level 02 has four EBDKs, four P-NSPS-D, nine Foundry panels): place the first EBDK, open its card ▸ Connections. It shows **its own** 277V feed and its own panic run (to the relay panel of its area on the riser), not all four EBDKs'. Why: the first device of a kind used to take every other one's cables. → saw:
+- [ ] **The second one gets its own.** Place a second EBDK of that level: its card shows its feed and its panic run; the first card is unchanged. Same for two Foundry panels (their feeds, load circuits and DMX) and two DIN boxes (120V, DMX, network). → saw:
+- [ ] **The end picker still offers the others.** Review drafts ▸ Cables ▸ an open draft ▸ pick an end: the EBDK drafts not placed yet are listed as drafts (`EBDK (draft, 02)`), not folded into the one that is placed. → saw:
+- [ ] **Level 01 after the repair.** Once Claude has moved the ends back (on your word): `01-04` (UFMP8) shows only its own feed, load circuit and DMX; each other Foundry panel and each DIN28 shows its own; the two EBDKs as you left them. → saw:
+- [ ] **The Tower is unchanged.** Open the Tower ▸ Review drafts ▸ 06M: the riser's panel and rack drafts still read as the master's devices (`(in the baseline)`), and nothing new waits. → saw:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".
