@@ -468,7 +468,9 @@ def test_a_review_writes_its_findings_as_open_review_items_and_nothing_else(
         select(ReviewItem).where(ReviewItem.project_id == project_id).order_by(ReviewItem.id)
     ).all()  # noqa: E501
     assert sorted(i.state for i in items) == ["dismissed", "dismissed", "open", "open"]
-    assert {str(i.resolution) for i in items if i.state == "dismissed"} == {str({"superseded_by": str(again_id)})}
+    assert {str(i.resolution) for i in items if i.state == "dismissed"} == {
+        str({"superseded_by": str(again_id)})
+    }
     assert session.get(type(batch), again_id).stats["superseded"] == 2
 
 
