@@ -86,7 +86,7 @@ import {
   setNotes,
   setStatus,
 } from './actions';
-import { accessoryGroupLine, carriesAccessories, loadDeviceCard, type CardConnection, type CardDraft, type DeviceCard as Card, type HistoryEntry, type JumpTarget } from './model';
+import { accessoryGroupLine, loadDeviceCard, type CardConnection, type CardDraft, type DeviceCard as Card, type HistoryEntry, type JumpTarget } from './model';
 import { QUICK_ACTIONS, type ProposalDecider, type QuickActionKey } from './proposals';
 
 const CHIPS_SHOWN = 4;
@@ -140,11 +140,12 @@ type Pending =
 type SectionKey = 'accessories' | 'connections' | 'punch' | 'parts' | 'quick' | 'history';
 
 /**
- * How the sections start: Quick actions and History folded, the rest open; Accessories (`null`) open
- * when the device carries one and folded when it carries none (T201, `carriesAccessories`). The card
- * keeps each one's state while it is open (D266, `docs/ui-plan.md` §6).
+ * How the sections start: Accessories, Quick actions and History folded, the rest open. Accessories
+ * started open on a device that carries one (T201) until Landry asked for it folded like the others
+ * (2026-12-03, D340): its count is in the header. The card keeps each one's state while it is open
+ * (D266, `docs/ui-plan.md` §6).
  */
-const SECTIONS_OPEN: Readonly<Record<SectionKey, boolean | null>> = { accessories: null, connections: true, punch: true, parts: true, quick: false, history: false };
+const SECTIONS_OPEN: Readonly<Record<SectionKey, boolean>> = { accessories: false, connections: true, punch: true, parts: true, quick: false, history: false };
 
 export function DeviceCard(props: DeviceCardProps) {
   const { store, editor, deviceId, reloadKey, onEdited } = props;
@@ -153,10 +154,10 @@ export function DeviceCard(props: DeviceCardProps) {
   const [menu, setMenu] = useState(false);
   const [headHeight, setHeadHeight] = useState(0);
   const [pending, setPending] = useState<Pending>(null);
-  const [open, setOpen] = useState<Record<SectionKey, boolean | null>>(SECTIONS_OPEN);
+  const [open, setOpen] = useState<Record<SectionKey, boolean>>(SECTIONS_OPEN);
   const scrollRef = useRef<ScrollView>(null);
   const { scrollProps } = useScrollReturn(!!props.hidden, (y) => scrollRef.current?.scrollTo({ y, animated: false }));
-  const fold = (k: SectionKey) => ({ open: open[k] ?? (!!card && carriesAccessories(card)), onToggle: (v: boolean) => setOpen((o) => ({ ...o, [k]: v })) });
+  const fold = (k: SectionKey) => ({ open: open[k], onToggle: (v: boolean) => setOpen((o) => ({ ...o, [k]: v })) });
 
   // T185: an edit's reload is never thrown away by a pull or a rules run that lands during it
   useReload({
