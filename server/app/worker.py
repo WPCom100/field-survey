@@ -11,7 +11,7 @@ import time
 from app import backup
 from app.config import settings
 from app.db import SessionLocal
-from app.jobs import bom, davinci_library, exports, plans, riser, runner
+from app.jobs import bom, davinci_library, exports, floor_review, plans, riser, runner
 from app.storage import get_object_store
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -35,6 +35,9 @@ def main() -> None:
             plans.run_queued(SessionLocal, get_object_store(), limit=settings.worker_concurrency)
             bom.run_queued(SessionLocal, get_object_store(), limit=settings.worker_concurrency)
             riser.run_queued(SessionLocal, get_object_store(), limit=settings.worker_concurrency)
+            floor_review.run_queued(
+                SessionLocal, get_object_store(), limit=settings.worker_concurrency
+            )
             davinci_library.run_queued(
                 SessionLocal, get_object_store(), limit=settings.worker_concurrency
             )

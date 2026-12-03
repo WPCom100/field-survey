@@ -13,17 +13,21 @@
  * **Floor check** (T236): under the progress line, what `floorCheck.ts` finds wrong on the level as
  * it is placed — units tied to another area's draft, connections on the wrong device, a riser
  * symbol of several units with one set of cables — with one Fix that writes them in order.
+ * **Floor review** (T238): Check with Claude queues the server's review of the level; its findings
+ * (`floorReview.ts`) are listed, each accepted or dismissed by itself.
  */
 
 import { OpError, ROLE_LABEL, uuidv7, type Editor, type Role, type Store } from '@field-survey/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, PanResponder, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { useIdentity } from '../identity/IdentityGate';
 import { askTypeSetup, questionsForDevices } from '../library/typeSetup';
 import { chipStyles } from '../plan/chips';
 import { Btn as UiBtn, Chip as UiChip, FormActions, PanelHeader, color, fieldStyles, font, radius, space, tabular } from '../ui';
 import { flagNotOnSheet, moveDraft, placeItem, unplaceDevice, type PlaceResult } from './actions';
 import { applyFloorFixes, checkFloor, loadFloorInput, type FloorCheck } from './floorCheck';
+import { acceptFinding, dismissFinding, floorReviewState, loadFloorFindings, reviewLine, startFloorReview, type FloorFindingRow, type FloorReviewBatch } from './floorReview';
 import { TAGGED_ROLES, itemLine, itemsIn, rolesIn, type LevelUnplaced, type PlaceScope, type UnplacedItem } from './model';
 
 export type PlacePanelProps = {
@@ -111,6 +115,36 @@ export function PlacePanel(props: PlacePanelProps) {
   }, [data, projectId, props.store, props.levelId, props.sheetId]);
   const fixes = check ? check.findings.reduce((n, f) => n + (f.fixes > 0 ? f.lines.length : 0), 0) : 0;
 
+  // Floor review (T238): Claude's findings for the level, and the run that makes them
+  const identity = useIdentity();
+  const [findings, setFindings] = useState<FloorFindingRow[]>([]);
+  const [review, setReview] = useState<FloorReviewBatch | null>(null);
+  const [dismissing, setDismissing] = useState<{ id: string; reason: string } | null>(null);
+  useEffect(() => {
+    let off = false;
+    if (!projectId) {
+      setFindings([]);
+      return;
+    }
+    loadFloorFindings(props.store, projectId, props.levelId).then(
+      (rows) => {
+        if (!off) setFindings(rows);
+      },
+      (e: unknown) => console.warn(`[plan] floor review: ${String(e)}`),
+    );
+    return () => {
+      off = true;
+    };
+  }, [data, projectId, props.store, props.levelId]);
+  const reviewing = review?.job_state === 'queued' || review?.job_state === 'running';
+  useEffect(() => {
+    if (!reviewing || !review) return;
+    const t = setInterval(() => {
+      floorReviewState(identity, review.id).then(setReview, (e: unknown) => console.warn(`[plan] floor review state: ${String(e)}`));
+    }, REVIEW_POLL_MS);
+    return () => clearInterval(t);
+  }, [reviewing, review, identity]);
+
   const p = data?.progress;
   return (
     <View style={styles.root}>
@@ -178,6 +212,82 @@ export function PlacePanel(props: PlacePanelProps) {
             ) : null}
           </View>
         ) : null}
+        <View style={styles.check} testID="place.review">
+          <View style={styles.rowWrap}>
+            <Text style={styles.label}>Floor review</Text>
+            <Btn
+              label={reviewing ? 'Reviewing…' : 'Check with Claude'}
+              testID="place.review.start"
+              disabled={busy || reviewing || !editor}
+              onPress={() =>
+                void run(async () => {
+                  if (!editor) return null;
+                  const b = await startFloorReview(identity, editor.projectId, props.levelId);
+                  console.log(`[plan] floor review queued: ${b.id} (${b.job_state})`);
+                  setReview(b);
+                  return null;
+                })
+              }
+            />
+          </View>
+          {reviewLine(review) ? <Text style={review?.job_state === 'failed' ? styles.warn : styles.muted}>{reviewLine(review)}</Text> : null}
+          {findings.map((f) => (
+            <View key={f.id} style={styles.finding} testID="place.review.finding">
+              <Text style={styles.warn}>
+                {f.kind.replace(/_/g, ' ')}
+                {f.area ? ` · area ${f.area}` : ''} · {Math.round(f.confidence * 100)}% · {f.subject}
+              </Text>
+              <Text style={styles.rowText}>{f.statement}</Text>
+              {f.riserEvidence ? <Text style={styles.rowSub}>Riser: {f.riserEvidence}</Text> : null}
+              {f.planEvidence ? <Text style={styles.rowSub}>Plan: {f.planEvidence}</Text> : null}
+              {f.change.text ? <Text style={styles.note}>{f.applies ? 'Accept will: ' : 'To do by hand: '}{f.change.text}</Text> : null}
+              {dismissing?.id === f.id ? (
+                <TextInput
+                  style={styles.input}
+                  value={dismissing.reason}
+                  onChangeText={(reason) => setDismissing({ id: f.id, reason })}
+                  placeholder="Why is it dismissed?"
+                  autoFocus
+                  testID="place.review.reason"
+                />
+              ) : null}
+              <View style={styles.rowWrap}>
+                {dismissing?.id === f.id ? null : (
+                  <Btn
+                    label={f.applies ? 'Accept' : 'Done by hand'}
+                    primary={f.applies}
+                    testID="place.review.accept"
+                    disabled={busy || !editor}
+                    onPress={() =>
+                      void run(async () => {
+                        if (!editor) return null;
+                        const r = await acceptFinding(editor, props.store, f);
+                        props.onEdited();
+                        return r.applied ? 'Floor review: change written.' : 'Floor review: marked done.';
+                      })
+                    }
+                  />
+                )}
+                <Btn
+                  label={dismissing?.id === f.id ? 'Dismiss with this reason' : 'Dismiss'}
+                  testID="place.review.dismiss"
+                  disabled={busy || !editor}
+                  onPress={() => {
+                    if (dismissing?.id !== f.id) return setDismissing({ id: f.id, reason: '' });
+                    void run(async () => {
+                      if (!editor) return null;
+                      await dismissFinding(editor, f, dismissing.reason);
+                      setDismissing(null);
+                      props.onEdited();
+                      return 'Floor review: dismissed.';
+                    });
+                  }}
+                />
+                {dismissing?.id === f.id ? <Btn label="Cancel" onPress={() => setDismissing(null)} /> : null}
+              </View>
+            </View>
+          ))}
+        </View>
         {note ? <Text style={styles.note} testID="place.note">{note}</Text> : null}
         {last ? (
           <View style={[styles.row, styles.lastRow]}>
@@ -280,6 +390,8 @@ export function PlacePanel(props: PlacePanelProps) {
 
 /** Lines of a floor-check finding shown before "… and n more". */
 const CHECK_LINES = 4;
+/** How often a running floor review is asked for its state. */
+const REVIEW_POLL_MS = 15_000;
 
 type Form = { drawingPosition: string | null; room: string | null; panelName?: string | null };
 
@@ -430,4 +542,5 @@ const styles = StyleSheet.create({
   rowSub: { ...font.caption, color: color.text3 },
   check: { gap: 6, padding: space.sm, borderRadius: radius.control, borderWidth: 1, borderColor: color.hairline },
   checkItem: { gap: 2 },
+  finding: { gap: 3, paddingTop: 6, borderTopWidth: 1, borderColor: color.hairline },
 });

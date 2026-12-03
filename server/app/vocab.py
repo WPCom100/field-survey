@@ -59,7 +59,16 @@ REVIEW_STATE = ("open", "resolved", "dismissed")
 PROPOSAL_KIND = ("punch", "part", "cable", "status", "note")
 PROPOSAL_STATE = ("proposed", "accepted", "edited", "rejected", "superseded")
 FINDING_STATE = ("open", "resolved", "dismissed")
-IMPORT_KIND = ("bom", "riser", "plans", "master_xlsx", "floor_xlsx", "mss", "davinci")
+IMPORT_KIND = (
+    "bom",
+    "riser",
+    "plans",
+    "master_xlsx",
+    "floor_xlsx",
+    "mss",
+    "davinci",
+    "floor_review",
+)
 DRAFT_STATE = ("proposed", "accepted", "edited", "rejected")
 ID_SCHEME = ("level_number", "level_tag")
 LIBRARY_STATE = ("draft", "accepted", "rejected")

@@ -1244,6 +1244,20 @@ Decision D333 (6) **Default**: T233 (a panel name printed without its number) is
 Decision D334 (4) **Default**: a several-unit Foundry symbol gets a feed and load per unit and its DMX chained by position, left unconfirmed. Approve / change:
 Decision D334 (3) **Default**: a connection a person moved is never moved back by the check. Approve / change:
 
+## T238 — Floor review: Check with Claude  ·  Needs: no new build (a server deploy — Alembic 0025 — and the JS update T238 publishes; launch the app twice)
+
+- [ ] **Start a review.** Place devices ▸ Level 02 ▸ Floor review ▸ **Check with Claude** (needs a connection). The line under it says Claude is reviewing; the button reads "Reviewing…". It takes a minute or two per area (Level 02 has 14). Why: the review runs on the server; the iPad only asks for it. → saw:
+- [ ] **It ends with a count and a cost.** "Review done: n findings · $x.xx. Sync to see them." Sync; the findings are listed under Floor review, the surest first. → saw:
+- [ ] **The findings are the information to judge.** Read Level 02's against `docs/test/floor-review-2026-12-02.md` (the same review, run by hand): are the relay-panel swaps in Areas 44 and 63 real? Is `02-28` the panel tagged B11? Which findings are noise? → saw:
+- [ ] **Accept one the app can apply.** A finding whose button reads **Accept** says "Accept will: …". Tap it: the note says the change was written, the finding leaves the list, and the device card shows the change (History names the finding as the reason). → saw:
+- [ ] **One to do by hand.** A finding whose button reads **Done by hand** changes nothing; tapping it only removes it from the list. → saw:
+- [ ] **Dismiss needs a reason.** Tap Dismiss: a field asks why; with no text it refuses; with a reason the finding leaves the list. → saw:
+- [ ] **A second review replaces the first's open findings**, and leaves the accepted and dismissed ones alone. → saw:
+- [ ] **Needs review ▸ Lint** also lists the findings (they are review items); opening one there does not crash. → saw:
+
+Decision D337 (3) **Default**: Accept writes four kinds of change (tie a device to a riser symbol, move a connection's end, remove a connection, set a code); the rest are done by hand. Approve / change:
+Decision D337 (2) **Default**: every finding is listed, whatever its confidence. Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

@@ -31,6 +31,7 @@ import sys
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -40,22 +41,28 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import claude as claude_api
+from app.auth import system_user
 from app.blobs import object_key
-from app.jobs import crops
+from app.ids import uuid7
+from app.jobs import crops, runner
 from app.models import (
     Cable,
     CableEnd,
     Device,
     DraftCable,
     DraftDevice,
+    FieldHead,
     ImportBatch,
     Level,
     LibraryType,
     Placeholder,
     Project,
+    ReviewItem,
     Sheet,
+    User,
 )
 from app.storage import ObjectStore
+from app.sync import SERVER_INSTALL_ID, OpIn, Push, jsonable
 
 INF = float("inf")
 RISER_PAD_PT = 60.0
@@ -284,15 +291,24 @@ def gather(session: Session, store: ObjectStore, project_prefix: str, level_code
     [project] = session.scalars(
         select(Project).where(Project.name.like(project_prefix + "%"))
     ).all()
+    [level] = session.scalars(
+        select(Level).where(Level.project_id == project.id, Level.level == level_code)
+    ).all()
+    data = _gather(session, store, project, level)
+    session.expunge_all()  # plain objects from here on: nothing is held while the drawings are read
+    session.rollback()
+    return data
+
+
+def _gather(session: Session, store: ObjectStore, project: Project, level: Level) -> LevelData:
     levels = {
         lv.id: lv for lv in session.scalars(select(Level).where(Level.project_id == project.id))
     }
-    [level] = [lv for lv in levels.values() if lv.level == level_code]
     sheets = session.scalars(
         select(Sheet).where(Sheet.level_id == level.id, Sheet.deleted_at.is_(None))
     ).all()
     if not sheets:
-        raise ValueError(f"level {level_code} has no plan sheet")
+        raise ValueError(f"level {level.level} has no plan sheet")
     sheet = next((s for s in sheets if s.kind == "display"), sheets[0])
     riser = session.scalars(
         select(ImportBatch)
@@ -357,8 +373,6 @@ def gather(session: Session, store: ObjectStore, project_prefix: str, level_code
         types={t.id: t for t in session.scalars(select(LibraryType))},
         areas=sheet_areas(sheet.features or {}),
     )
-    session.expunge_all()  # plain objects from here on: nothing is held while the drawings are read
-    session.rollback()
     return data
 
 
@@ -763,6 +777,191 @@ def review_area(client: claude_api.Claude, pkg: Package) -> claude_api.Answer:
         schema=SCHEMA,
         images=pkg.images,
         label=f"floor_review:{pkg.data['level']}:{pkg.area}",
+    )
+
+
+# ------------------------------------------------------------------ the job (T238)
+
+FLOOR_REVIEW_KIND = "floor_review"
+LINT_ID = "floor_review"
+"""The findings are `review_item(kind=lint)` rows whose subject carries this `lint_id` (as the
+punch lints carry theirs): both schemas hold the kind already, so no iPad migration."""
+REASON = "Floor review by Claude"
+
+
+def create_review_batch(
+    session: Session, *, project_id: uuid.UUID, level_id: uuid.UUID, user: User | None
+) -> ImportBatch:
+    """Queue a review of one level. A level with one queued or running returns that one."""
+    level = session.get(Level, level_id)
+    if level is None or level.project_id != project_id:
+        raise runner.ImportError_(f"unknown level {level_id}")
+    for b in session.scalars(
+        select(ImportBatch).where(
+            ImportBatch.project_id == project_id,
+            ImportBatch.kind == FLOOR_REVIEW_KIND,
+            ImportBatch.job_state.in_(("queued", "running")),
+        )
+    ):
+        if (b.files or [{}])[0].get("level_id") == str(level_id):
+            return b
+    batch = ImportBatch(
+        id=uuid7(),
+        project_id=project_id,
+        kind=FLOOR_REVIEW_KIND,
+        files=[{"name": f"Level {level.level}", "level_id": str(level_id)}],
+        job_state="queued",
+        stats=None,
+        created_by_id=user.id if user else None,
+    )
+    session.add(batch)
+    session.commit()
+    return batch
+
+
+def resolve(pkg: Package, finding: dict[str, Any]) -> dict[str, Any]:
+    """A finding with the records its names stand for: the devices, symbols and connections of its
+    subject, and its change's (`device_id`, `draft_id`, `cable_id`, `to_device_id`)."""
+    names = [n.strip() for n in re.split(r"[,;]", finding.get("subject") or "") if n.strip()]
+    change = dict(finding.get("change") or {})
+
+    def dev(name: str | None) -> str | None:
+        key = (name or "").split(" ")[0]
+        return str(pkg.devices[key]) if key in pkg.devices else None
+
+    def one(table: dict[str, uuid.UUID], name: str | None) -> str | None:
+        key = (name or "").strip()
+        return str(table[key]) if key in table else None
+
+    change["device_id"] = dev(change.get("device"))
+    change["draft_id"] = one(pkg.symbols, change.get("symbol"))
+    change["cable_id"] = one(pkg.connections, change.get("connection"))
+    change["to_device_id"] = dev(change.get("to_device"))
+    return {
+        **{
+            k: finding.get(k)
+            for k in (
+                "kind",
+                "subject",
+                "statement",
+                "riser_evidence",
+                "plan_evidence",
+                "confidence",
+            )
+        },  # noqa: E501
+        "area": pkg.area,
+        "device_ids": [str(pkg.devices[n]) for n in names if n in pkg.devices],
+        "cable_ids": [str(pkg.connections[n]) for n in names if n in pkg.connections],
+        "change": change,
+    }
+
+
+def review_level(session: Session, store: ObjectStore, batch: ImportBatch) -> dict[str, Any]:
+    """The job: read the level and its drawings (nothing held), ask Claude area by area, then lock
+    the project and write the findings as open review items — the level's open ones from an
+    earlier run closed first. Never an edit of a device or a cable."""
+    if batch.kind != FLOOR_REVIEW_KIND:
+        raise runner.ImportError_(f"not a floor review batch: {batch.kind}")
+    level_id = uuid.UUID((batch.files or [{}])[0].get("level_id") or "")
+    requester = session.get(User, batch.created_by_id) if batch.created_by_id else None
+    user_id = (requester or system_user(session, "import")).id
+    project_id, batch_id = batch.project_id, batch.id
+    client = claude_api.Claude()
+    if not client.available():
+        raise runner.ImportError_("the server has no Claude API key")
+    try:
+        data = _gather(
+            session, store, session.get(Project, project_id), session.get(Level, level_id)
+        )
+    except ValueError as e:
+        raise runner.ImportError_(str(e)) from e
+    session.commit()  # the read transaction ends here: the drawings and Claude take minutes (T230)
+    findings: list[dict[str, Any]] = []
+    areas: list[dict[str, Any]] = []
+    for pkg in packages(data):
+        try:
+            answer = review_area(client, pkg)
+        except claude_api.ClaudeError as e:
+            raise runner.ImportError_(f"area {pkg.area}: {e}", {"claude": client.totals()}) from e
+        got = [resolve(pkg, f) for f in answer.data.get("findings") or []]
+        findings += got
+        areas.append(
+            {"area": pkg.area, "findings": len(got), "summary": answer.data.get("summary")}
+        )
+
+    session.execute(select(Project).where(Project.id == project_id).with_for_update())
+    ts = datetime.now(UTC)
+    ops: list[OpIn] = []
+
+    def op(**kw: Any) -> None:
+        nonlocal ts
+        ts += timedelta(microseconds=1)
+        ops.append(
+            OpIn(
+                op_id=uuid7(), project_id=project_id, user_id=user_id, install_id=SERVER_INSTALL_ID,
+                client_ts=ts, change_type="Master edit", reason=REASON, **kw,
+            )
+        )  # fmt: skip
+
+    # an earlier run's open findings of this level give way to this one's
+    old = session.scalars(
+        select(ReviewItem).where(
+            ReviewItem.project_id == project_id, ReviewItem.level_id == level_id,
+            ReviewItem.kind == "lint", ReviewItem.state == "open", ReviewItem.deleted_at.is_(None),
+        )
+    ).all()  # fmt: skip
+    superseded = 0
+    for item in old:
+        if (item.subject or {}).get("lint_id") != LINT_ID:
+            continue
+        for f, now in (("resolution", {"superseded_by": str(batch_id)}), ("state", "dismissed")):
+            base = session.scalar(
+                select(FieldHead.op_id).where(FieldHead.entity_id == item.id, FieldHead.field == f)
+            )
+            op(entity_kind="review_item", entity_id=item.id, kind="set", field=f,
+               was=jsonable(getattr(item, f)), now=now, base_op_id=base)  # fmt: skip
+        superseded += 1
+    for f in sorted(findings, key=lambda f: -(f.get("confidence") or 0)):
+        eid = uuid7()
+        target = (
+            ("device", f["device_ids"][0]) if f["device_ids"]
+            else ("cable", f["cable_ids"][0]) if f["cable_ids"]
+            else ("level", str(level_id))
+        )  # fmt: skip
+        subject = {
+            "entity_kind": target[0],
+            "entity_id": target[1],
+            "field": LINT_ID,
+            "lint_id": LINT_ID,
+            "level_id": str(level_id),
+        }  # noqa: E501
+        op(entity_kind="review_item", entity_id=eid, kind="create", payload=jsonable({
+            "id": eid, "project_id": project_id, "level_id": level_id, "kind": "lint", "subject": subject,  # noqa: E501
+            "candidates": [{**f, "batch_id": str(batch_id)}], "state": "open",
+        }))  # fmt: skip
+    if ops:
+        out = Push(session, runner._Body(project_id), trusted=True).run(ops)
+        bad = [r for r in out.results if r.outcome != "applied"]
+        if bad:
+            raise runner.ImportError_(
+                f"{len(bad)} ops did not apply: {bad[0].op_id} {bad[0].outcome}"
+            )
+    return {
+        "level": data.level.level,
+        "areas": areas,
+        "findings": len(findings),
+        "by_kind": dict(Counter(f["kind"] for f in findings)),
+        "superseded": superseded,
+        "claude": client.totals(),
+    }
+
+
+def run_queued(
+    session_factory: runner.SessionFactory, store: ObjectStore, limit: int = 1
+) -> list[str]:
+    """Worker tick: run up to `limit` queued floor reviews, oldest first."""
+    return runner.run_queued(
+        session_factory, store, limit, kinds=(FLOOR_REVIEW_KIND,), job=review_level
     )
 
 

@@ -3,7 +3,7 @@ crop per cluster of symbols, the plan overview and tiles with the pins named, an
 names every symbol (R…), device and connection (C…) — and the answer's findings by schema. No
 database and no API: a level built from plain objects, a recorded answer replayed."""
 
-import io
+import io  # noqa: I001
 import uuid
 from types import SimpleNamespace as NS
 
@@ -11,6 +11,7 @@ from PIL import Image
 from pypdf import PdfWriter
 
 from app.jobs import floor_review as fr
+from conftest import HDR
 
 LABELS = [
     {"text": "BP-EL3.244", "x": 2652.6, "y": 2867.5},
@@ -270,3 +271,222 @@ def test_one_area_is_one_call_and_its_findings_come_back_by_schema():
         "add_connection",
         "remove_connection",
     }
+
+
+# ------------------------------------------------------------------ the job (T238): needs the database  # noqa: E501
+
+
+def _placed_level(session, store):
+    import hashlib
+
+    from sqlalchemy import select
+
+    from app import projects
+    from app.auth import upsert_user
+    from app.blobs import object_key
+    from app.ids import uuid7
+    from app.models import Device, DraftDevice, ImportBatch, Level, Sheet
+
+    user = upsert_user(session, "Landry")
+    out = projects.create_project(
+        session, projects.ProjectIn(name="IAH", levels=[projects.LevelIn(level="02")]), user
+    )
+    project_id = uuid.UUID(out.id)
+    level = session.scalars(select(Level).where(Level.project_id == project_id)).one()
+    plan, riser = _pdf(5000, 5000), _pdf(2700, 1700)
+    sha = hashlib.sha256(plan).hexdigest()
+    store.put_file(object_key(sha), io.BytesIO(plan), "application/pdf")
+    store.put_file("imports/r/riser.pdf", io.BytesIO(riser), "application/pdf")
+    session.add(
+        Sheet(
+            id=uuid7(),
+            level_id=level.id,
+            kind="display",
+            blob=sha,
+            features={"boundary_labels": LABELS, "tags": []},
+        )
+    )  # noqa: E501
+    session.add(
+        ImportBatch(
+            id=uuid7(),
+            project_id=project_id,
+            kind="riser",
+            job_state="done",
+            files=[{"name": "riser.pdf", "key": "imports/r/riser.pdf"}],
+        )
+    )  # noqa: E501
+    drafts = []
+    for x in (900, 1000):
+        ref = {
+            "kind": "riser_symbol",
+            "page": 1,
+            "bbox": [x, 500, 60, 60],
+            "cell": "CONCOURSE LVL - AREA 44",
+        }  # noqa: E501
+        d = DraftDevice(
+            id=uuid7(),
+            project_id=project_id,
+            level_id=level.id,
+            model="EBDK",
+            qty=1,
+            state="accepted",
+            source_ref=ref,
+        )  # noqa: E501
+        drafts.append(d)
+        session.add(d)
+    session.flush()
+    devices = []
+    for n, (no, x) in enumerate((("02-11", 2000), ("02-12", 2050))):
+        d = Device(
+            id=uuid7(),
+            level_id=level.id,
+            display_id=no,
+            category="Emergency Equipment",
+            device="EBDK",  # noqa: E501
+            pin={"x": x, "y": 3000, "sheet": "s"},
+            baseline_ref_id=drafts[n].id,
+        )  # noqa: E501
+        devices.append(d)
+        session.add(d)
+    session.commit()
+    return project_id, level.id, user, drafts, devices
+
+
+class _FakeClaude:
+    calls = 0
+
+    def __init__(self, *a, **kw):
+        pass
+
+    def available(self):
+        return True
+
+    def totals(self):
+        return {"model": "fake", "calls": type(self).calls, "cost_usd": 0.0}
+
+    def extract(self, **kw):
+        type(self).calls += 1
+        return NS(
+            data={
+                "summary": "Two EBDKs; one is tied to the other's symbol.",
+                "findings": [
+                    {
+                        "kind": "wrong_symbol",
+                        "subject": "02-12, R1",
+                        "statement": "02-12 is the riser's R1.",  # noqa: E501
+                        "riser_evidence": "R1 is drawn first.",
+                        "plan_evidence": "02-12 stands east.",
+                        "confidence": 0.7,  # noqa: E501
+                        "change": {
+                            "action": "tie_device_to_symbol",
+                            "device": "02-12",
+                            "symbol": "R1",
+                            "connection": "",  # noqa: E501
+                            "to_device": "",
+                            "code": "",
+                            "text": "Tie 02-12 to R1.",
+                        },
+                    },
+                    {
+                        "kind": "plan_vs_riser",
+                        "subject": "",
+                        "statement": "The plan shows a revision cloud.",  # noqa: E501
+                        "riser_evidence": "",
+                        "plan_evidence": "A cloud.",
+                        "confidence": 0.3,
+                        "change": {
+                            "action": "none",
+                            "device": "",
+                            "symbol": "",
+                            "connection": "",
+                            "to_device": "",
+                            "code": "",
+                            "text": "Check it.",
+                        },
+                    },  # noqa: E501
+                ],
+            }
+        )  # noqa: E501
+
+
+def test_a_review_writes_its_findings_as_open_review_items_and_nothing_else(
+    session, store, factory, monkeypatch
+):  # noqa: E501
+    from sqlalchemy import select
+
+    from app.jobs import runner
+    from app.models import Device, ReviewItem
+
+    project_id, level_id, user, drafts, devices = _placed_level(session, store)
+    monkeypatch.setattr(fr.claude_api, "Claude", _FakeClaude)
+    batch = fr.create_review_batch(session, project_id=project_id, level_id=level_id, user=user)
+    # one review of a level at a time: a second ask returns the one queued
+    assert (
+        fr.create_review_batch(session, project_id=project_id, level_id=level_id, user=user).id
+        == batch.id
+    )  # noqa: E501
+    batch_id = batch.id
+    session.rollback()
+    assert runner.run_batch(factory, store, batch_id, fr.review_level) == "done"
+    session.expire_all()
+    stats = session.get(type(batch), batch_id).stats
+    assert (
+        stats["level"] == "02"
+        and stats["findings"] == 2
+        and stats["by_kind"] == {"wrong_symbol": 1, "plan_vs_riser": 1}
+    )  # noqa: E501
+    assert stats["areas"][0]["area"] == "44" and stats["claude"]["model"] == "fake"
+    items = session.scalars(
+        select(ReviewItem).where(ReviewItem.project_id == project_id).order_by(ReviewItem.id)
+    ).all()  # noqa: E501
+    items.sort(key=lambda i: -i.candidates[0]["confidence"])
+    assert [(i.kind, i.state, i.subject["lint_id"], i.subject["entity_kind"]) for i in items] == [
+        ("lint", "open", "floor_review", "device"),
+        ("lint", "open", "floor_review", "level"),
+    ]
+    first = items[0].candidates[0]
+    assert items[0].subject["entity_id"] == str(devices[1].id) and items[0].level_id == level_id
+    assert (
+        first["area"] == "44" and first["confidence"] == 0.7 and first["batch_id"] == str(batch_id)
+    )  # noqa: E501
+    # the change names the records: the device to re-tie and the riser symbol's draft
+    assert first["change"]["action"] == "tie_device_to_symbol"
+    assert first["change"]["device_id"] == str(devices[1].id) and first["change"][
+        "draft_id"
+    ] == str(drafts[0].id)  # noqa: E501
+    # the review edits nothing: the device is tied as it was
+    assert session.get(Device, devices[1].id).baseline_ref_id == drafts[1].id
+
+    # a second run closes the first run's open findings and writes its own
+    again = fr.create_review_batch(session, project_id=project_id, level_id=level_id, user=user)
+    again_id = again.id
+    assert again_id != batch_id
+    session.rollback()
+    assert runner.run_batch(factory, store, again_id, fr.review_level) == "done"
+    session.expire_all()
+    items = session.scalars(
+        select(ReviewItem).where(ReviewItem.project_id == project_id).order_by(ReviewItem.id)
+    ).all()  # noqa: E501
+    assert sorted(i.state for i in items) == ["dismissed", "dismissed", "open", "open"]
+    assert {str(i.resolution) for i in items if i.state == "dismissed"} == {str({"superseded_by": str(again_id)})}
+    assert session.get(type(batch), again_id).stats["superseded"] == 2
+
+
+def test_the_route_queues_a_review_and_a_level_of_another_project_is_refused(
+    session, store, client
+):  # noqa: E501
+    project_id, level_id, _, _, _ = _placed_level(session, store)
+    r = client.post(
+        "/imports/floor-review",
+        json={"project_id": str(project_id), "level_id": str(level_id)},
+        headers={**HDR, "X-Survey-User": "Landry"},
+    )  # noqa: E501
+    assert r.status_code == 202, r.text
+    assert r.json()["kind"] == "floor_review" and r.json()["job_state"] == "queued"
+    assert r.json()["files"][0]["level_id"] == str(level_id)
+    bad = client.post(
+        "/imports/floor-review",
+        json={"project_id": str(uuid.uuid4()), "level_id": str(level_id)},
+        headers={**HDR, "X-Survey-User": "Landry"},
+    )  # noqa: E501
+    assert bad.status_code == 404

@@ -12,11 +12,12 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.auth import SessionDep, current_user, require_token
 from app.config import settings
-from app.jobs import bom, crops, davinci_library, plans, riser, runner
+from app.jobs import bom, crops, davinci_library, floor_review, plans, riser, runner
 from app.jobs.workbook import WorkbookError, inspect_workbook
 from app.models import ImportBatch, User
 from app.storage import ObjectMissing, ObjectStore, get_object_store
@@ -24,6 +25,29 @@ from app.storage import ObjectMissing, ObjectStore, get_object_store
 router = APIRouter(prefix="/imports", dependencies=[Depends(require_token)])
 
 StoreDep = Annotated[ObjectStore, Depends(get_object_store)]
+
+
+class FloorReviewIn(BaseModel):
+    project_id: uuid.UUID
+    level_id: uuid.UUID
+
+
+@router.post("/floor-review", status_code=202)
+def create_floor_review(
+    body: FloorReviewIn,
+    session: SessionDep,
+    user: Annotated[User, Depends(current_user)],
+) -> dict[str, Any]:
+    """Queue a review of one placed level against the riser and the plan by Claude (T238): 202
+    with the batch; poll it by id. Its findings arrive as review items with the next sync."""
+    try:
+        batch = floor_review.create_review_batch(
+            session, project_id=body.project_id, level_id=body.level_id, user=user
+        )
+    except runner.ImportError_ as e:
+        session.rollback()
+        raise HTTPException(404, str(e)) from e
+    return runner.batch_out(batch)
 
 
 @router.post("", status_code=202)
