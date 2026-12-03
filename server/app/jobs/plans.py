@@ -46,6 +46,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import sys
 import uuid
 from collections.abc import Callable
@@ -63,7 +64,18 @@ from app.auth import system_user, upsert_user
 from app.blobs import object_key
 from app.ids import uuid7
 from app.jobs import plan_analysis, plan_raster, plan_stage, runner
-from app.models import Blob, FieldHead, ImportBatch, Level, LibraryType, Project, Sheet, User, Vocab
+from app.models import (
+    Blob,
+    DraftDevice,
+    FieldHead,
+    ImportBatch,
+    Level,
+    LibraryType,
+    Project,
+    Sheet,
+    User,
+    Vocab,
+)
 from app.storage import ObjectStore
 from app.sync import SERVER_INSTALL_ID, OpIn, Push, jsonable
 
@@ -372,6 +384,43 @@ def library_names(session: Session) -> frozenset[str]:
     return plan_analysis.name_keys((r.model, r.aliases) for r in rows)
 
 
+UNIT_RANGE_RE = re.compile(r"^([A-Z]+)(\d+)-([A-Z]+)?(\d+)$")
+
+
+def unit_names(tag: str | None) -> list[str]:
+    """The names of the units one riser symbol stands for, from the tag the riser prints on it
+    (`source_ref.tag`, T220): `A15`, a list `B5-B6,B8`, a range `B9-B13` (every number between).
+    The app's `unitNames` is the same reading (T239, D338)."""
+    out: list[str] = []
+    for part in (x.strip().upper() for x in (tag or "").split(",")):
+        if not part:
+            continue
+        m = UNIT_RANGE_RE.match(part)
+        if m and m.group(3) in (None, m.group(1)) and 0 <= int(m.group(4)) - int(m.group(2)) < 100:
+            out += [f"{m.group(1)}{n}" for n in range(int(m.group(2)), int(m.group(4)) + 1)]
+        else:
+            out.append(part)
+    return list(dict.fromkeys(out))
+
+
+def project_unit_names(session: Session, project_id: uuid.UUID) -> frozenset[str]:
+    """What the project's riser names its symbols' units (a Foundry panel's `B11`): the text pass
+    keeps these words as tags too, so a unit can be told by the name the plan prints at it."""
+    refs = session.scalars(
+        select(DraftDevice.source_ref).where(
+            DraftDevice.project_id == project_id,
+            DraftDevice.deleted_at.is_(None),
+            DraftDevice.state != "rejected",
+        )
+    )
+    return frozenset(
+        "".join(n.split())
+        for ref in refs
+        for n in unit_names((ref or {}).get("tag") if isinstance(ref, dict) else None)
+        if len(n) >= 2 and any(c.isalpha() for c in n) and any(c.isdigit() for c in n)
+    )
+
+
 def import_sheets(session: Session, store: ObjectStore, batch: ImportBatch) -> dict[str, Any]:
     """Apply one queued plans batch; returns its stats. Three steps (T230): what the reading
     needs is looked up and that read transaction ended; the sheet is read with nothing held
@@ -417,7 +466,7 @@ def import_sheets(session: Session, store: ObjectStore, batch: ImportBatch) -> d
     requester = session.get(User, batch.created_by_id) if batch.created_by_id else None
     user_id = (requester or system_user(session, "import")).id
     patterns, pattern_source, bad_patterns = project_patterns(session, project_id)
-    names = library_names(session)
+    names = library_names(session) | project_unit_names(session, project_id)
     title = Path(str(entry.get("name") or "sheet.pdf")).stem
     # Nothing is written yet (a new system user aside, which is kept): the read transaction ends
     # here, so no lock and no transaction is held while the sheet is read.
@@ -559,7 +608,7 @@ def retag_sheets(
     gets one `set` of `features` with only `tags` replaced (rooms, bubbles and boundaries as
     stored), through the ordinary apply loop; the caller commits. Returns what changed per sheet."""
     patterns, _, bad_patterns = project_patterns(session, project_id)
-    names = library_names(session)
+    names = library_names(session) | project_unit_names(session, project_id)
     sheets = session.scalars(
         select(Sheet)
         .join(Level, Level.id == Sheet.level_id)

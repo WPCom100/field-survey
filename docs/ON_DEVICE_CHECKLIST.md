@@ -1258,6 +1258,15 @@ Decision D334 (3) **Default**: a connection a person moved is never moved back b
 Decision D337 (3) **Default**: Accept writes four kinds of change (tie a device to a riser symbol, move a connection's end, remove a connection, set a code); the rest are done by hand. Approve / change:
 Decision D337 (2) **Default**: every finding is listed, whatever its confidence. Approve / change:
 
+## T239 — A Foundry panel's name from the riser and the plan  ·  Needs: no new build (a server deploy and the JS update T239 publishes; launch the app twice)
+
+- [ ] **The panels already placed carry their names.** After Claude's one-time naming on the Droplet: Level 01 and 02 Foundry cards show their panel tag (`01-23` is A1, `02-28` is B11 …); pin labels and connection texts made from then on use it. Compare a few with the plan. → saw:
+- [ ] **A new plan upload keeps the names.** Upload Level 03's composite: Place devices shows the list as before. Place the unit of a one-unit symbol (`UFMP8` C1): the panel tag field is filled with `C1`. → saw:
+- [ ] **A several-unit symbol.** Place a `UFMP8` of the `C5-C7` symbol on the dashed pin beside the plan's `C6`: the panel tag field reads `C6`. Place one where no name is printed: the field is empty, to type. → saw:
+- [ ] **The floor check re-ties by name.** If a unit standing at `C6` was placed from the `C3-C4` row, Floor check lists it under "named by the riser and the plan" and Fix ties it to the `C5-C7` symbol and names it. → saw:
+
+Decision D338 (3) **Default**: the name the plan prints at a unit decides which riser symbol it belongs to, over the row it was placed from. Approve / change:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

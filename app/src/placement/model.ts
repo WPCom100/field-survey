@@ -76,6 +76,8 @@ export type UnplacedDraft = ItemBase & {
   /** The riser cell it was read in (`TICKETING LVL - AREA 44`, `source_ref.cell`), and the number it ends with (T235). */
   cell?: string | null;
   area?: string | null;
+  /** What the riser prints on the symbol to name its units (`source_ref.tag`: `B9-B13`, T239). */
+  tag?: string | null;
 };
 
 export type UnplacedItem = UnplacedDevice | UnplacedDraft;
@@ -201,6 +203,8 @@ type DraftRec = {
   accessories: DraftAccessory[];
   /** The riser cell it was read in (`source_ref.cell`, D317 (2)). */
   cell: string | null;
+  /** The symbol's printed tag (`source_ref.tag`, T220). */
+  tag: string | null;
 };
 
 type Computed = {
@@ -268,6 +272,7 @@ async function compute(store: Store, projectId: string): Promise<Computed> {
       pooledByHand: str(r.level_basis) === POOL_BASIS,
       accessories: accessoriesOf(r.accessories),
       cell: str(ref?.cell),
+      tag: str(ref?.tag),
     };
     // a floor the project lacks (`code:09`) is nowhere to place it
     if (!rec.levelId && rec.levelCode && !rec.pooledByHand) continue;
@@ -386,6 +391,7 @@ export async function loadUnplaced(store: Store, projectId: string, levelId: str
     accessories: d.accessories,
     cell: d.cell,
     area: areaOfCell(d.cell),
+    tag: d.tag,
   });
   const order = (a: UnplacedDraft, b: UnplacedDraft) => Number(a.pool) - Number(b.pool) || a.title.localeCompare(b.title, 'en', { numeric: true }) || a.draftId.localeCompare(b.draftId);
   const drafts = c.drafts.filter((d) => (d.levelId === levelId || (!d.levelId && inScope(level))) && d.remaining > 0).map(draftItem).sort(order);
@@ -566,6 +572,46 @@ export function assignToAreas(points: readonly Point[], slots: readonly SheetAre
     if (point >= 0) out[point] = slot;
   });
   return out;
+}
+
+// ------------------------------------------------------------------ a symbol's unit names (T239, D338)
+
+/** A plan word this close (sheet pt) to a pin names the unit standing there. */
+export const NAME_TAG_PT = 60;
+
+/**
+ * The names of the units one riser symbol stands for, from the tag the riser prints on it
+ * (`source_ref.tag`; a Foundry panel's `A15`, `B5-B6,B8`, `A4-A11`, `A4.5,A9.5,A12`): a list by
+ * commas, a range `B9-B13` every number between. The plan prints each unit's own name at it, so
+ * the names tell the units of a several-unit symbol apart. Empty when the symbol has no tag.
+ */
+export function unitNames(tag: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const part of (tag ?? '').split(',').map((p) => p.trim().toUpperCase()).filter(Boolean)) {
+    const m = /^([A-Z]+)(\d+)-([A-Z]+)?(\d+)$/.exec(part);
+    if (m && (!m[3] || m[3] === m[1]) && Number(m[4]) >= Number(m[2]) && Number(m[4]) - Number(m[2]) < 100) {
+      for (let n = Number(m[2]); n <= Number(m[4]); n++) out.push(`${m[1]}${n}`);
+    } else out.push(part);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * The name a unit placed at `spot` takes from its symbol: the symbol's only name, else the one
+ * of its names the plan prints nearest the spot (within `NAME_TAG_PT`); null when the plan prints
+ * none of them there — a person types it.
+ */
+export function nameForSpot(features: Pick<SheetFeatures, 'tags'>, item: UnplacedItem, spot: Point): string | null {
+  if (item.kind !== 'draft') return null;
+  const names = unitNames(item.tag);
+  if (!names.length) return null;
+  if (names.length === 1) return names[0]!;
+  let best: { text: string; d: number } | null = null;
+  for (const t of features.tags) {
+    const d = Math.hypot(t.x - spot.x, t.y - spot.y);
+    if (d <= NAME_TAG_PT && names.includes(tagKey(t.text)) && (!best || d < best.d)) best = { text: tagKey(t.text), d };
+  }
+  return best?.text ?? null;
 }
 
 // ------------------------------------------------------------------ proposals from text tags

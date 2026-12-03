@@ -91,7 +91,7 @@ import type { ItemKind } from '../items/actions';
 import { ItemEditor } from '../items/ItemEditor';
 import { AddDevicePanel } from '../additions/AddDevicePanel';
 import { PlacePanel } from '../placement/PlacePanel';
-import { itemForSpot, loadUnplaced, tagProposals, type LevelUnplaced, type Proposal } from '../placement/model';
+import { itemForSpot, loadUnplaced, nameForSpot, tagProposals, type LevelUnplaced, type Proposal } from '../placement/model';
 import { INK_COLORS, PHOTO_MARK_COLOR, photoMarkAt } from '../ink/geometry';
 import { InkCapture, type InkTool } from '../ink/InkCapture';
 import { createInkBus } from '../ink/touches';
@@ -1399,6 +1399,11 @@ export function PlanScreen(props: PlanScreenProps) {
                       room: (() => {
                         const r = nearestRoom(plan.sheet.features, placeSpot);
                         return r ? roomText(r) : null;
+                      })(),
+                      // a Foundry unit's own name, where the plan prints it at the spot (T239)
+                      panelName: (() => {
+                        const item = unplaced?.items.find((i) => i.key === placeKey);
+                        return item ? nameForSpot(plan.sheet.features, item, placeSpot) : null;
                       })(),
                     }
                   : null

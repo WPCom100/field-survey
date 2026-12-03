@@ -8,6 +8,7 @@ letters of symbols and a sheet border's own zone marks are not taken for one."""
 import inspect
 import io
 import os
+import uuid
 
 import pdfplumber
 import pypdfium2 as pdfium
@@ -493,3 +494,37 @@ def test_iah_level_01_is_read_whole(monkeypatch):
     [gs] = a.grid_sets
     assert gs["mode"] == "auto" and len(gs["col_labels"]) == 31 and len(gs["row_labels"]) == 27
     assert pa.drawing_position(a.grid_sets, 2000, 3000) == "Grid P3-P4 / PA-PB"
+
+
+def test_the_text_pass_keeps_the_names_the_riser_gives_its_symbols_units(session):
+    """T239 (D338): a Foundry symbol's tag (`B9-B13`, `B5-B6,B8`, `A15`) names its units, and the
+    plan prints each unit's name at it — those words are kept as tags for the project."""
+    from app import projects
+    from app.auth import upsert_user
+    from app.ids import uuid7
+    from app.models import DraftDevice
+
+    assert plans.unit_names("B9-B13") == ["B9", "B10", "B11", "B12", "B13"]
+    assert plans.unit_names("B5-B6,B8") == ["B5", "B6", "B8"]
+    assert plans.unit_names("A4.5,A9.5,A12") == ["A4.5", "A9.5", "A12"]
+    assert plans.unit_names(None) == [] and plans.unit_names("A15") == ["A15"]
+    user = upsert_user(session, "Landry")
+    out = projects.create_project(
+        session, projects.ProjectIn(name="IAH names", levels=[projects.LevelIn(level="02")]), user
+    )
+    project_id = uuid.UUID(out.id)
+    for tag, state in (
+        ("B9-B11", "accepted"),
+        ("A15", "accepted"),
+        ("C1", "rejected"),
+        (None, "accepted"),
+    ):
+        ref = {"kind": "riser_symbol", **({"tag": tag} if tag else {})}
+        session.add(
+            DraftDevice(
+                id=uuid7(), project_id=project_id, model="UFMP8", qty=1, state=state, source_ref=ref
+            )
+        )
+    session.flush()
+    assert plans.project_unit_names(session, project_id) == frozenset({"B9", "B10", "B11", "A15"})
+    assert plans.project_unit_names(session, uuid.uuid4()) == frozenset()

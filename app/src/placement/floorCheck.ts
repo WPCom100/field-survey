@@ -6,6 +6,8 @@
  * - **area** — a unit stands in another plan area than the riser draft it was placed from (T235's
  *   areas and counts, over the pins): it takes its own area's draft (`baseline_ref_id`; a named
  *   panel takes that draft's name with it).
+ * - **names** — a unit of a symbol the riser names (a Foundry panel's `B9-B13`) takes the name
+ *   the plan prints at its pin, and that name's symbol when it was tied to another (T239).
  * - **pairs** — units of one model in one area, which the areas cannot tell apart, are tied to
  *   the riser symbol whose lines run to the devices each stands beside (an EBDK to the symbol
  *   drawn at the relay panel next to it); unnamed symbols only.
@@ -29,9 +31,9 @@ import { parseSheetFeatures, type EditContext, type Editor, type Role, type Shee
 
 import { toText } from '../drafts/actions';
 import { draftRole, loadDraftReview, type Endpoint } from '../drafts/model';
-import { areaDistance, areaFor, areaOfCell, cellTail, sheetAreas, TAG_SAME_WORD_PT, type Point, type SheetArea } from './model';
+import { NAME_TAG_PT, areaDistance, areaFor, areaOfCell, cellTail, sheetAreas, TAG_SAME_WORD_PT, unitNames, type Point, type SheetArea } from './model';
 
-export type FloorFix = 'area' | 'pairs' | 'ends' | 'symbols';
+export type FloorFix = 'area' | 'names' | 'pairs' | 'ends' | 'symbols';
 export type FloorFinding = { id: FloorFix | 'counts'; title: string; lines: string[]; fixes: number };
 
 export type FloorWrite =
@@ -41,7 +43,7 @@ export type FloorWrite =
 export type FloorCheck = { findings: FloorFinding[]; writes: Record<FloorFix, FloorWrite[]> };
 
 export type FloorUnit = { id: string; label: string; model: string; panelName: string | null; role: Role; x: number; y: number; draftId: string | null };
-export type FloorDraft = { id: string; model: string; name: string | null; qty: number; cell: string | null; role: Role };
+export type FloorDraft = { id: string; model: string; name: string | null; qty: number; cell: string | null; role: Role; tag?: string | null };
 export type FloorEnd = {
   id: string;
   side: 'A' | 'B';
@@ -166,6 +168,61 @@ function areaPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[]; r
       writes.push({ kind: 'set', entity: 'device', id: u.id, fields });
       lines.push(`${u.label} ${u.model}: placed from ${cellTail(was?.cell) ?? 'another draft'}, stands in ${cellTail(to.cell) ?? '?'}${renamed ? ` — it is ${to.name}` : ''}`);
     });
+  }
+  return { lines, writes, refs };
+}
+
+// ------------------------------------------------------------------ names
+
+/**
+ * A unit of a symbol the riser names (`unitNames`: a Foundry panel's `B9-B13`) is the unit whose
+ * name the plan prints at its pin: it takes that name as its panel tag, and the symbol the name
+ * belongs to when it was tied to another (IAH Level 02: `02-28` stands at `B11`, a unit of the
+ * `B9-B13` symbol, and was tied to `B5-B6,B8`). A symbol of one unit names it whatever the plan
+ * prints. Each printed name goes to one unit, the nearest.
+ */
+function namesPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[]; refs: Map<string, string | null> } {
+  const lines: string[] = [];
+  const writes: FloorWrite[] = [];
+  const refs = new Map(input.units.map((u) => [u.id, u.draftId]));
+  const named = input.drafts.map((d) => ({ draft: d, names: unitNames(d.tag) })).filter((x) => x.names.length);
+  if (!named.length) return { lines, writes, refs };
+  const owner = new Map<string, FloorDraft>();
+  for (const x of named) for (const n of x.names) owner.set(`${loose(x.draft.model)}|${n}`, x.draft);
+  const byId = new Map(input.drafts.map((d) => [d.id, d]));
+  // every (unit, printed name of its model) pair within reach, the nearest first; one name per unit
+  const pairs: { unit: FloorUnit; name: string; draft: FloorDraft; d: number }[] = [];
+  for (const u of input.units) {
+    for (const t of input.tags) {
+      const draft = owner.get(`${loose(u.model)}|${loose(t.text)}`);
+      const d = Math.hypot(t.x - u.x, t.y - u.y);
+      if (draft && d <= NAME_TAG_PT) pairs.push({ unit: u, name: loose(t.text), draft, d });
+    }
+  }
+  pairs.sort((a, b) => a.d - b.d || a.unit.label.localeCompare(b.unit.label, 'en', { numeric: true }));
+  const got = new Map<string, { name: string; draft: FloorDraft }>();
+  const taken = new Set<string>();
+  for (const p of pairs) {
+    const key = `${p.draft.id}|${p.name}`;
+    if (got.has(p.unit.id) || taken.has(key)) continue;
+    got.set(p.unit.id, { name: p.name, draft: p.draft });
+    taken.add(key);
+  }
+  for (const u of [...input.units].sort(byLabel)) {
+    const mine = u.draftId ? byId.get(u.draftId) : undefined;
+    const single = mine && unitNames(mine.tag).length === 1 && mine.qty === 1 ? { name: unitNames(mine.tag)[0]!, draft: mine } : null;
+    const hit = got.get(u.id) ?? single;
+    if (!hit) continue;
+    const fields: Record<string, unknown> = {};
+    if (hit.draft.id !== u.draftId) {
+      fields.baseline_ref_id = hit.draft.id;
+      refs.set(u.id, hit.draft.id);
+    }
+    if (u.panelName !== hit.name) fields.panel_name = hit.name;
+    if (!Object.keys(fields).length) continue;
+    writes.push({ kind: 'set', entity: 'device', id: u.id, fields });
+    const retied = fields.baseline_ref_id ? ` — a unit of the ${hit.draft.tag} symbol, not ${mine?.tag ?? 'the one it is tied to'}` : '';
+    lines.push(`${u.label} ${u.model}: ${got.has(u.id) ? 'the plan prints' : 'the riser names it'} ${hit.name}${retied}`);
   }
   return { lines, writes, refs };
 }
@@ -455,18 +512,21 @@ export function checkFloor(input: FloorInput): FloorCheck {
   const area = areaPlan(input);
   // the ends and the symbols are read as they will be once the units are tied to their areas
   const byArea: FloorInput = { ...input, units: input.units.map((u) => ({ ...u, draftId: area.refs.get(u.id) ?? null })) };
-  const pairs = pairsPlan(byArea);
-  const after: FloorInput = { ...byArea, units: byArea.units.map((u) => ({ ...u, draftId: pairs.refs.get(u.id) ?? null })) };
+  const names = namesPlan(byArea);
+  const byName: FloorInput = { ...byArea, units: byArea.units.map((u) => ({ ...u, draftId: names.refs.get(u.id) ?? null })) };
+  const pairs = pairsPlan(byName);
+  const after: FloorInput = { ...byName, units: byName.units.map((u) => ({ ...u, draftId: pairs.refs.get(u.id) ?? null })) };
   const ends = endsPlan(after);
-  const symbols = area.writes.length || pairs.writes.length || ends.writes.length ? { lines: [], writes: [] } : symbolsPlan(after);
+  const symbols = area.writes.length || names.writes.some((w) => w.kind === 'set' && 'baseline_ref_id' in w.fields) || pairs.writes.length || ends.writes.length ? { lines: [], writes: [] } : symbolsPlan(after);
   const counts = countLines(input);
   const findings: FloorFinding[] = [];
   if (area.lines.length) findings.push({ id: 'area', title: `${area.lines.length} unit${area.lines.length === 1 ? '' : 's'} placed from another area's draft`, lines: area.lines, fixes: area.writes.length });
+  if (names.lines.length) findings.push({ id: 'names', title: `${names.lines.length} unit${names.lines.length === 1 ? '' : 's'} named by the riser and the plan`, lines: names.lines, fixes: names.writes.length });
   if (pairs.lines.length) findings.push({ id: 'pairs', title: `${pairs.lines.length} unit${pairs.lines.length === 1 ? '' : 's'} tied to the riser symbol of the one beside it`, lines: pairs.lines, fixes: pairs.writes.length });
   if (ends.lines.length) findings.push({ id: 'ends', title: `${ends.lines.length} connection${ends.lines.length === 1 ? '' : 's'} on another device than the riser names`, lines: ends.lines, fixes: ends.writes.length });
   if (symbols.lines.length) findings.push({ id: 'symbols', title: 'One riser symbol for several units: cables for each', lines: symbols.lines, fixes: symbols.writes.length });
   if (counts.length) findings.push({ id: 'counts', title: 'The plan and the riser count differently', lines: counts, fixes: 0 });
-  return { findings, writes: { area: area.writes, pairs: pairs.writes, ends: ends.writes, symbols: symbols.writes } };
+  return { findings, writes: { area: area.writes, names: names.writes, pairs: pairs.writes, ends: ends.writes, symbols: symbols.writes } };
 }
 
 // ------------------------------------------------------------------ the store
@@ -501,7 +561,7 @@ export async function loadFloorInput(store: Store, projectId: string, levelId: s
   });
   const drafts: FloorDraft[] = data.devices
     .filter((d) => d.levelId === levelId && (d.state === 'accepted' || d.state === 'edited') && !!d.model)
-    .map((d) => ({ id: d.id, model: d.model!, name: d.name, qty: Math.max(1, d.qty ?? 1), cell: str(d.sourceRef?.cell), role: draftRole(d) }));
+    .map((d) => ({ id: d.id, model: d.model!, name: d.name, qty: Math.max(1, d.qty ?? 1), cell: str(d.sourceRef?.cell), role: draftRole(d), tag: str(d.sourceRef?.tag) }));
   const unitIds = new Set(units.map((u) => u.id));
   const draftIds = new Set(drafts.map((d) => d.id));
   const rows = await store.db.query<Row>(
@@ -587,6 +647,7 @@ export async function loadFloorInput(store: Store, projectId: string, levelId: s
 
 const TITLES: Record<FloorFix, string> = {
   area: 'units to the draft of their area',
+  names: 'units named, and tied to their symbol, by the name printed at them',
   pairs: 'units to the riser symbol drawn beside what they stand by',
   ends: 'connections to the device the riser names',
   symbols: 'cables for each unit of a riser symbol',
@@ -599,7 +660,7 @@ const TITLES: Record<FloorFix, string> = {
  */
 export async function applyFloorFixes(editor: Editor, store: Store, projectId: string, levelId: string, sheetId: string, newId: () => string): Promise<number> {
   let ops = 0;
-  for (const fix of ['area', 'pairs', 'ends', 'symbols'] as const) {
+  for (const fix of ['area', 'names', 'pairs', 'ends', 'symbols'] as const) {
     const check = checkFloor(await loadFloorInput(store, projectId, levelId, sheetId, newId));
     const writes = check.writes[fix];
     if (!writes.length) continue;

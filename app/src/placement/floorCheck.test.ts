@@ -206,3 +206,46 @@ describe('floor check: units of one model in one area (T236)', () => {
     expect(await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7)).toBe(0);
   });
 });
+
+describe('floor check: a symbol’s unit names (T239, D338)', () => {
+  it('names each Foundry unit by what the plan prints at it, and ties it to the symbol that name belongs to', async () => {
+    const s = await setup();
+    const { store, editor, level, sheet } = s;
+    // IAH Level 02, Area 55: the riser draws B5-B6,B8 (three UFMP8) and B9-B13 (five); one more symbol of one unit
+    const a = await s.draft('UFMP8', '55', { qty: 3, role: 'foundry_panel', source_ref: { kind: 'riser_symbol', cell: 'TICKETING LVL - AREA 55', tag: 'B5-B6,B8' } });
+    const b = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: { kind: 'riser_symbol', cell: 'TICKETING LVL - AREA 55', tag: 'B9-B10' } });
+    const one = await s.draft('UFMP4', '55', { role: 'foundry_panel', source_ref: { kind: 'riser_symbol', cell: 'TICKETING LVL - AREA 55', tag: 'B7' } });
+    const tags = [['B5', 4000, 4400], ['B6', 4100, 4400], ['B8', 4200, 4400], ['B9', 4300, 4400], ['B10', 4400, 4400], ['B10', 3000, 3000]].map(([text, x, y]) => ({ text, x, y }));
+    await editor.setField('sheet', sheet, 'features', { rooms: [], bubbles: [], boundaries: [], boundary_labels: LABELS, tags }, SETUP as never);
+    // the unit standing at B9 was placed from the B5-B6,B8 symbol, the one at B8 from B9-B10
+    const u5 = await s.device('UFMP8', 'Power Distribution', [4010, 4410], a, '02-35');
+    const u6 = await s.device('UFMP8', 'Power Distribution', [4110, 4410], a, '02-34');
+    const u9 = await s.device('UFMP8', 'Power Distribution', [4310, 4410], a, '02-28');
+    const u8 = await s.device('UFMP8', 'Power Distribution', [4210, 4410], b, '02-31');
+    const u10 = await s.device('UFMP8', 'Power Distribution', [4410, 4410], b, '02-27');
+    const u7 = await s.device('UFMP4', 'Power Distribution', [4700, 4700], one, '02-33');
+
+    const check = checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7));
+    const names = check.findings.find((f) => f.id === 'names')!;
+    expect(names.lines).toEqual([
+      '02-27 UFMP8: the plan prints B10',
+      '02-28 UFMP8: the plan prints B9 — a unit of the B9-B10 symbol, not B5-B6,B8',
+      '02-31 UFMP8: the plan prints B8 — a unit of the B5-B6,B8 symbol, not B9-B10',
+      '02-33 UFMP4: the riser names it B7',
+      '02-34 UFMP8: the plan prints B6',
+      '02-35 UFMP8: the plan prints B5',
+    ]);
+    await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7);
+    const dev = async (id: string) => {
+      const d = (await store.get<Record<string, unknown>>('device', id))!;
+      return [d.panel_name, d.baseline_ref_id];
+    };
+    expect(await dev(u5)).toEqual(['B5', a]);
+    expect(await dev(u6)).toEqual(['B6', a]);
+    expect(await dev(u8)).toEqual(['B8', a]);
+    expect(await dev(u9)).toEqual(['B9', b]);
+    expect(await dev(u10)).toEqual(['B10', b]);
+    expect(await dev(u7)).toEqual(['B7', one]);
+    expect(checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7)).findings.filter((f) => f.id === 'names')).toEqual([]);
+  });
+});

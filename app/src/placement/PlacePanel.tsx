@@ -45,8 +45,8 @@ export type PlacePanelProps = {
   selectedKey: string | null;
   /** The spot on the sheet (a tap, a drop or a proposal), null until chosen. */
   spot: { x: number; y: number } | null;
-  /** Defaults at the spot from the grid calibration and the text pass. */
-  defaults: { drawingPosition: string | null; room: string | null } | null;
+  /** Defaults at the spot from the grid calibration and the text pass; `panelName` a unit's own name printed there (T239). */
+  defaults: { drawingPosition: string | null; room: string | null; panelName?: string | null } | null;
   onSelect: (key: string | null) => void;
   onClearSpot: () => void;
   onPlaced: (r: PlaceResult, item: UnplacedItem) => void;
@@ -400,7 +400,7 @@ function Selected(props: {
   levelCode: string;
   levels: { levelId: string; code: string }[];
   spot: { x: number; y: number } | null;
-  defaults: { drawingPosition: string | null; room: string | null } | null;
+  defaults: { drawingPosition: string | null; room: string | null; panelName?: string | null } | null;
   busy: boolean;
   canEdit: boolean;
   onDrag: (pageX: number, pageY: number, end: boolean) => void;
@@ -415,14 +415,15 @@ function Selected(props: {
   const [dp, setDp] = useState(existing.dp ?? props.defaults?.drawingPosition ?? '');
   const [room, setRoom] = useState(existing.room ?? props.defaults?.room ?? '');
   // a moved spot brings its own defaults into the fields nobody typed in
-  const typed = useRef({ dp: false, room: false });
+  const typed = useRef({ dp: false, room: false, panel: false });
   useEffect(() => {
     if (!typed.current.dp) setDp(existing.dp ?? props.defaults?.drawingPosition ?? '');
     if (!typed.current.room) setRoom(existing.room ?? props.defaults?.room ?? '');
-  }, [props.defaults?.drawingPosition, props.defaults?.room]);
+    if (!typed.current.panel && !item.panelName) setPanel(props.defaults?.panelName ?? '');
+  }, [props.defaults?.drawingPosition, props.defaults?.room, props.defaults?.panelName]);
   // a master panel of `Power Distribution` with no type is `other` but has its tag (T127)
   const tagged = (TAGGED_ROLES.has(item.role) && item.role !== 'equipment_rack') || (item.role === 'other' && !!item.panelName);
-  const [panel, setPanel] = useState(item.panelName ?? '');
+  const [panel, setPanel] = useState(item.panelName ?? props.defaults?.panelName ?? '');
   const [moving, setMoving] = useState(false);
   const flagged = item.kind === 'draft' && item.notOnSheet ? item : null;
 
@@ -486,7 +487,7 @@ function Selected(props: {
           {tagged ? (
             <>
               <Text style={styles.label}>Panel tag</Text>
-              <TextInput style={styles.input} value={panel} onChangeText={setPanel} placeholder="e.g. CT06LCPA" placeholderTextColor={color.text3} autoCapitalize="characters" autoCorrect={false} />
+              <TextInput style={styles.input} value={panel} onChangeText={(t) => { typed.current.panel = true; setPanel(t); }} placeholder="e.g. CT06LCPA" placeholderTextColor={color.text3} autoCapitalize="characters" autoCorrect={false} />
             </>
           ) : null}
           <Text style={styles.label}>Drawing Position</Text>

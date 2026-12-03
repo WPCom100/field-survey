@@ -14,7 +14,7 @@ import { loadDeviceCard } from '../card/model';
 import { POOL, levelKeyOf, loadDraftReview } from '../drafts/model';
 import { UNPLACE_REASON, flagNotOnSheet, moveDraft, perUnit, placeItem, unplaceDevice } from './actions';
 import { typeOfPrinted, type DeviceType, type DeviceTypes } from '../library/neuron';
-import { areaDistance, areaFor, areaOfCell, assignToAreas, cellTail, itemForSpot, itemLine, itemsIn, loadPlacementProgress, loadUnplaced, rolesIn, sheetAreas, tagProposals, tagRoles, typeNameOf, type UnplacedDevice, type UnplacedDraft, type UnplacedItem } from './model';
+import { areaDistance, areaFor, areaOfCell, assignToAreas, cellTail, itemForSpot, itemLine, itemsIn, loadPlacementProgress, loadUnplaced, nameForSpot, rolesIn, sheetAreas, tagProposals, tagRoles, typeNameOf, unitNames, type UnplacedDevice, type UnplacedDraft, type UnplacedItem } from './model';
 
 const PROJECT = uuidv7();
 const ME = uuidv7();
@@ -608,5 +608,24 @@ describe('stations printed side by side (T235)', () => {
     expect(left.map((p) => p.at.x)).toEqual([115, 900]);
     // both placed: only the far one is left
     expect(tagProposals({ tags }, [st('s', 1)], [{ x: 100, y: 100 }, { x: 115, y: 100 }]).map((p) => p.at.x)).toEqual([900]);
+  });
+});
+
+describe('a symbol’s unit names (T239, D338)', () => {
+  it('expands a list and a range, and names a unit by what the plan prints at the spot', () => {
+    expect(unitNames('A15')).toEqual(['A15']);
+    expect(unitNames('B9-B13')).toEqual(['B9', 'B10', 'B11', 'B12', 'B13']);
+    expect(unitNames('B5-B6,B8')).toEqual(['B5', 'B6', 'B8']);
+    expect(unitNames('A4.5,A9.5,A12')).toEqual(['A4.5', 'A9.5', 'A12']);
+    expect(unitNames(null)).toEqual([]);
+    const item = (tag: string | null): UnplacedItem =>
+      ({ kind: 'draft', key: 'k', draftId: 'k', levelId: 'L', pool: false, title: 'UFMP8', model: 'UFMP8', name: null, category: null, role: 'foundry_panel', panelName: null, typeName: null, qty: 5, placed: 0, covered: 0, remaining: 5, notOnSheet: false, libraryTypeId: null, deviceCategory: null, accessories: [], tag }) as UnplacedDraft;
+    const tags = [{ text: 'B11', x: 100, y: 100 }, { text: 'B12', x: 140, y: 100 }, { text: 'B3', x: 105, y: 100 }];
+    expect(nameForSpot({ tags }, item('B9-B13'), { x: 110, y: 104 })).toBe('B11');
+    expect(nameForSpot({ tags }, item('B9-B13'), { x: 150, y: 100 })).toBe('B12');
+    expect(nameForSpot({ tags }, item('B9-B13'), { x: 900, y: 900 })).toBeNull();
+    // a symbol of one unit names it wherever it is placed; one with no tag names nothing
+    expect(nameForSpot({ tags }, item('A15'), { x: 900, y: 900 })).toBe('A15');
+    expect(nameForSpot({ tags }, item(null), { x: 100, y: 100 })).toBeNull();
   });
 });
