@@ -323,8 +323,11 @@ function endsPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[] } 
       const e = ends[side];
       let here = placedAs.get(y) ?? [];
       if (dd.qty !== 1) {
-        // a symbol of several units: its run stays on one of its own (`symbols` shares them out)
-        if (here.length !== dd.qty || here.some((u) => u.id === e.deviceId)) continue;
+        // a symbol of several units: its run is linked to the first unit while it is on none, and
+        // once on a device it stays — `symbols` gives every unit a run of its own, so moving the
+        // symbol's to "its" group would double one unit's and empty another's (IAH Level 02, after
+        // a unit was re-tied to another symbol by its name)
+        if (e.deviceId || here.length !== dd.qty) continue;
         here = here.slice(0, 1);
       }
       if (here.length !== 1 || here[0]!.id === e.deviceId) continue;

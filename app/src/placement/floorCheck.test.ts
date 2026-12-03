@@ -249,3 +249,29 @@ describe('floor check: a symbol’s unit names (T239, D338)', () => {
     expect(checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7)).findings.filter((f) => f.id === 'names')).toEqual([]);
   });
 });
+
+describe('floor check: a several-unit symbol’s own runs (IAH Level 02, 2026-12-02)', () => {
+  it('stay on the unit they are on once every unit has its own: nothing is moved, nothing doubled', async () => {
+    const s = await setup();
+    const { store, editor, level, sheet } = s;
+    const ref = (tag: string) => ({ kind: 'riser_symbol', cell: 'TICKETING LVL - AREA 55', tag });
+    const a = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: ref('B5-B6') });
+    const b = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: ref('B9-B10') });
+    // four units, each with a feed and a load; B9's are symbol A's own (it was placed from A, then re-tied by its name)
+    const units: string[] = [];
+    for (const [no, x, draft, name] of [['02-35', 3900, a, 'B5'], ['02-34', 4000, a, 'B6'], ['02-28', 4300, b, 'B9'], ['02-27', 4400, b, 'B10']] as const) {
+      units.push(await s.device('UFMP8', 'Power Distribution', [x, 4500], draft, no, { panel_name: name }));
+    }
+    for (const [i, u] of units.entries()) {
+      const of = i === 2 ? a : i < 2 ? a : b; // the feed on B9 still names symbol A
+      await s.row('277V', s.power, '277v Power', 'UFMP8', u, of);
+      await s.row('277V', s.fixtures, 'UFMP8', 'Fixtures', u, of);
+    }
+    const check = checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7));
+    expect(check.findings.filter((f) => f.id === 'ends')).toEqual([]);
+    expect(check.writes.ends).toEqual([]);
+    // the DMX chains are still offered; no feed or load is added or moved
+    await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7);
+    for (const u of units) expect((await onDevice(store, u)).filter((r) => r.startsWith('277V'))).toHaveLength(2);
+  });
+});
