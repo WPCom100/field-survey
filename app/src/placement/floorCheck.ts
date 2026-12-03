@@ -298,6 +298,22 @@ function endsPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[] } 
   const drafts = new Map(input.drafts.map((d) => [d.id, d]));
   const placedAs = new Map<string, FloorUnit[]>();
   for (const u of input.units) if (u.draftId) placedAs.set(u.draftId, [...(placedAs.get(u.draftId) ?? []), u].sort(byLabel));
+  // a run's kind, for "this device holds two of them": its code and its far end — the very
+  // placeholder or device (`exact`), and a placeholder or any device (`kind`: a unit that has a
+  // DMX run to some device lacks none)
+  const kindOf = (c: FloorCable, e: FloorEnd): { exact: string; kind: string } | null => {
+    const o = c.ends.find((x) => x.id !== e.id);
+    if (o?.placeholderId) return { exact: `${c.code}|p:${o.placeholderId}`, kind: `${c.code}|p:${o.placeholderId}` };
+    if (o?.deviceId) return { exact: `${c.code}|d:${o.deviceId}`, kind: `${c.code}|d` };
+    return null;
+  };
+  const held = new Map<string, number>();
+  for (const c of input.cables) {
+    for (const e of c.ends) {
+      const k = e.deviceId ? kindOf(c, e) : null;
+      if (k) for (const key of new Set([k.exact, k.kind])) held.set(`${e.deviceId}|${key}`, (held.get(`${e.deviceId}|${key}`) ?? 0) + 1);
+    }
+  }
 
   for (const c of input.cables) {
     const A = c.ends.find((e) => e.side === 'A');
@@ -323,12 +339,30 @@ function endsPlan(input: FloorInput): { lines: string[]; writes: FloorWrite[] } 
       const e = ends[side];
       let here = placedAs.get(y) ?? [];
       if (dd.qty !== 1) {
-        // a symbol of several units: its run is linked to the first unit while it is on none, and
-        // once on a device it stays — `symbols` gives every unit a run of its own, so moving the
-        // symbol's to "its" group would double one unit's and empty another's (IAH Level 02, after
-        // a unit was re-tied to another symbol by its name)
-        if (e.deviceId || here.length !== dd.qty) continue;
-        here = here.slice(0, 1);
+        // a symbol of several units: its run is linked to the first unit while it is on none. Once
+        // on a device it moves only where that is plainly wrong — the device is none of the
+        // symbol's units, holds a second run of the same kind, and one of the symbol's units has
+        // none. `symbols` gives every unit a run of its own, so moving the symbol's to "its" group
+        // on the draft alone doubled one unit's and emptied another's (IAH Level 02, after a unit
+        // was re-tied to another symbol by its name). A doubled run with no unit to take it is
+        // listed and left to a person.
+        if (here.length !== dd.qty) continue;
+        if (!e.deviceId) here = here.slice(0, 1);
+        else {
+          const k = kindOf(c, e);
+          if (!k || here.some((u) => u.id === e.deviceId) || (held.get(`${e.deviceId}|${k.exact}`) ?? 0) < 2) continue;
+          const lacking = here.find((u) => !held.get(`${u.id}|${k.kind}`));
+          if (!lacking) {
+            lines.push(`${c.code} ${e.fromText ?? ''} → ${e.toText ?? ''}: two on ${units.get(e.deviceId)?.label ?? 'another floor'}, one of them drawn for another riser symbol (check by hand)`);
+            continue;
+          }
+          if (!e.auto) continue; // a person put it there
+          for (const key of new Set([k.exact, k.kind])) {
+            held.set(`${e.deviceId}|${key}`, (held.get(`${e.deviceId}|${key}`) ?? 1) - 1);
+            held.set(`${lacking.id}|${key}`, (held.get(`${lacking.id}|${key}`) ?? 0) + 1);
+          }
+          here = [lacking];
+        }
       }
       if (here.length !== 1 || here[0]!.id === e.deviceId) continue;
       if (e.deviceId && !e.auto) continue; // a person put it there

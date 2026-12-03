@@ -274,4 +274,51 @@ describe('floor check: a several-unit symbol’s own runs (IAH Level 02, 2026-12
     await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7);
     for (const u of units) expect((await onDevice(store, u)).filter((r) => r.startsWith('277V'))).toHaveLength(2);
   });
+
+  it('moves one only where it is plainly misplaced: two on a unit of another symbol, none on one of its own', async () => {
+    const s = await setup();
+    const { store, editor, level, sheet } = s;
+    const ref = (tag: string) => ({ kind: 'riser_symbol', cell: 'TICKETING LVL - AREA 55', tag });
+    const a = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: ref('B5-B6') });
+    const b = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: ref('B9-B10') });
+    const b5 = await s.device('UFMP8', 'Power Distribution', [3900, 4500], a, '02-35', { panel_name: 'B5' });
+    const b6 = await s.device('UFMP8', 'Power Distribution', [4000, 4500], a, '02-34', { panel_name: 'B6' });
+    const b9 = await s.device('UFMP8', 'Power Distribution', [4300, 4500], b, '02-28', { panel_name: 'B9' });
+    const b10 = await s.device('UFMP8', 'Power Distribution', [4400, 4500], b, '02-27', { panel_name: 'B10' });
+    // B9 holds its own feed and symbol A's; B6 has none. The loads are one each.
+    await s.row('277V', s.power, '277v Power', 'UFMP8', b5, a);
+    const stray = await s.row('277V', s.power, '277v Power', 'UFMP8', b9, a);
+    await s.row('277V', s.power, '277v Power', 'UFMP8', b9, b);
+    await s.row('277V', s.power, '277v Power', 'UFMP8', b10, b);
+    for (const [u, of] of [[b5, a], [b6, a], [b9, b], [b10, b]] as const) await s.row('277V', s.fixtures, 'UFMP8', 'Fixtures', u, of);
+
+    const check = checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7));
+    const ends = check.findings.find((f) => f.id === 'ends')!;
+    expect(ends.lines).toEqual(['277V 277v Power → UFMP8: on 02-28, belongs on 02-34']);
+    expect(ends.fixes).toBe(1);
+    await applyFloorFixes(editor, store, PROJECT, level, sheet, uuidv7);
+    expect((await store.get<Record<string, unknown>>('cable_end', stray.end))!.device_id).toBe(b6);
+    for (const u of [b5, b6, b9, b10]) expect((await onDevice(store, u)).filter((r) => r.startsWith('277V'))).toHaveLength(2);
+    expect(checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7)).findings.filter((f) => f.id === 'ends')).toEqual([]);
+  });
+
+  it('lists a doubled one that no unit of its symbol lacks, and writes nothing', async () => {
+    const s = await setup();
+    const { store, level, sheet } = s;
+    const ref = (tag: string) => ({ kind: 'riser_symbol', cell: 'TICKETING LVL - AREA 55', tag });
+    const a = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: ref('B5-B6') });
+    const b = await s.draft('UFMP8', '55', { qty: 2, role: 'foundry_panel', source_ref: ref('B9-B10') });
+    const b5 = await s.device('UFMP8', 'Power Distribution', [3900, 4500], a, '02-35', { panel_name: 'B5' });
+    const b6 = await s.device('UFMP8', 'Power Distribution', [4000, 4500], a, '02-34', { panel_name: 'B6' });
+    const b9 = await s.device('UFMP8', 'Power Distribution', [4300, 4500], b, '02-28', { panel_name: 'B9' });
+    const b10 = await s.device('UFMP8', 'Power Distribution', [4400, 4500], b, '02-27', { panel_name: 'B10' });
+    for (const [u, of] of [[b5, a], [b6, a], [b9, b], [b10, b], [b9, a]] as const) await s.row('277V', s.power, '277v Power', 'UFMP8', u, of);
+    for (const [u, of] of [[b5, a], [b6, a], [b9, b], [b10, b]] as const) await s.row('277V', s.fixtures, 'UFMP8', 'Fixtures', u, of);
+
+    const check = checkFloor(await loadFloorInput(store, PROJECT, level, sheet, uuidv7));
+    const ends = check.findings.find((f) => f.id === 'ends')!;
+    expect(ends.lines).toEqual(['277V 277v Power → UFMP8: two on 02-28, one of them drawn for another riser symbol (check by hand)']);
+    expect(ends.fixes).toBe(0);
+    expect(check.writes.ends).toEqual([]);
+  });
 });
