@@ -1267,6 +1267,25 @@ Decision D337 (2) **Default**: every finding is listed, whatever its confidence.
 
 Decision D338 (3) **Default**: the name the plan prints at a unit decides which riser symbol it belongs to, over the row it was placed from. Approve / change:
 
+## T241 — Delete a photo; the plan's drawing tools on photos  ·  Needs: no new build (the JS update T241 publishes; launch the app twice)
+
+- [ ] **Delete a photo.** Open a device card with a photo, tap its thumbnail, then **Delete…** at the top: a box asks why; with no text Delete stays off; type a reason, tap Delete. The sheet closes and the card's Photos count is one less; the thumbnail is gone from the device, and from a connection end or punch item it was linked to. Why: the export's Photo Log skips it too, so nothing deleted leaves the iPad. → saw:
+- [ ] **It is not undone by sync.** Sync, open the card again (and on the other iPad after its sync): the photo stays gone. → saw:
+- [ ] **Highlight with the Pencil.** Open a photo, tap **▬ Highlight**, draw across a label: a wide translucent band, four times the pen's width, in the chosen colour; Save, reopen: it is there. → saw:
+- [ ] **Widths.** With **✎ Pen**, draw one stroke each at thin, medium and thick: three visibly different widths (thin half of medium, thick double). → saw:
+- [ ] **Recolour.** Tap **🎨 Recolour**, pick another colour, tap an existing stroke: only that stroke changes colour; a tap on empty photo does nothing. ↶ Undo takes it back. → saw:
+- [ ] **The plan's draw mode is unchanged.** On the plan, Draw: Pen, Highlight, Note, Erase, Recolour, the colours, thin / medium / thick, Undo, Done — as before. → saw:
+
+## T242 — Status cascades  ·  Needs: no new build (the JS update T242 publishes; launch the app twice)
+
+- [ ] **No access on a panel.** On a relay panel with some connections surveyed and some not, tap **No access**: every connection end on that device that had no status now reads No access ("derived · surveyed by you"); the ones already surveyed keep their status. Open one of its connections: the far end (the other device, Fixtures, 120v Power…) is unchanged. → saw:
+- [ ] **No access skips Not started.** A connection whose device end reads `Not started` keeps it after No access on the device. → saw:
+- [ ] **Complete on a station.** On a station (`06M-S…`) with a Unison run and a panic or sensor wire, tap **Complete**: every connection end on the station reads Complete, even one that was Issue or Not installed; the host's end and any other far end are unchanged. Then **Installed, untested**: all of them follow again. → saw:
+- [ ] **Complete on a panel cascades nothing.** On a relay panel or an NSPS, tap Complete: its connection ends keep what they had. → saw:
+- [ ] **A device end to Fixtures.** Open a panel's 0-10V (or load) connection, tap a status on the panel's end: the Fixtures end below shows the same status, marked "copied from the other end". Tap a different status on the Fixtures end: it takes it and the panel's end does not change. Tap the panel's end again: the Fixtures end follows again. → saw:
+- [ ] **Other far ends are never copied to.** Tap a status on the device end of a DMX run to another device, or of a feed from 120v Power: the far end keeps its own status (or stays Unsurveyed). → saw:
+- [ ] **History.** The device card's History shows the status tap and the ends it set as one group (same reason "Field survey"). → saw:
+
 ## Rules for this file
 
 1. **Each finished task appends its checks** under a heading `## T<nn> — <title>  ·  Needs: <no new build | new dev build>`. Each check says *what to do*, *what you should see* and *why it matters* (one line), with `→ saw:` at the end. Put checks Claude cannot do (anything needing the iPad, Pencil, camera, airplane mode, two devices or a TestFlight build) here instead of burying them in TASKS.md; TASKS.md just says "checks added to docs/ON_DEVICE_CHECKLIST.md".

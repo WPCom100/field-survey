@@ -1,4 +1,4 @@
-import { BlobQueue, Editor, Store, emptyStrokeList, makeStroke, uuidv7, type BlobFiles, type Op } from '@field-survey/core';
+import { BlobQueue, Editor, Store, emptyStrokeList, makeStroke, uuidv7, withStroke, type BlobFiles, type Op } from '@field-survey/core';
 import { BetterSqliteDriver } from '@field-survey/core/node';
 import { describe, expect, it } from 'vitest';
 
@@ -8,7 +8,8 @@ import { loadLevelPlan } from '../plan/data';
 import { DEMO_LEVEL_ID, ensureDemoCardExtras, ensureDemoLevel } from '../plan/demo';
 import { loadCableEnds } from '../ends/model';
 import { NEARBY_PT, linkOptions, photoStrip, toggleLink } from './links';
-import { createPhoto, loadPhoto, newPhotoFields, thumbSize, toHex, updatePhoto } from './model';
+import { createPhoto, deletePhoto, loadPhoto, newPhotoFields, thumbSize, toHex, updatePhoto } from './model';
+import { MARKUP_TOOLS, MARKUP_WIDTHS, baseLineWidth, drawsStroke, recolorMarkupAt, strokeWidth } from './markupTools';
 
 const ME = uuidv7();
 const sha = (n: number) => n.toString(16).padStart(64, '0');
@@ -193,5 +194,65 @@ describe('stroke geometry', () => {
   it('letterboxes a surface into a view', () => {
     const list = emptyStrokeList('image', 4000, 3000);
     expect(containTransform(list, { width: 800, height: 800 })).toEqual({ scale: 0.2, ox: 0, oy: 100 });
+  });
+});
+
+describe('deleting a photo (T241, D341)', () => {
+  it('one soft delete with the typed reason: gone from the device strip, the end strip and the card count; the row and its blobs stay', async () => {
+    const { store, plan, editor, dev } = await setup();
+    const card0 = (await loadDeviceCard(store, dev.id))!;
+    const conn = card0.connections[0]!;
+    const target = { projectId: plan.level.projectId, levelId: DEMO_LEVEL_ID, deviceId: dev.id, cableEndId: conn.id };
+    const fields = await newPhotoFields(store, target);
+    const made = await createPhoto(editor, { target, fields, image: { sha256: sha(21), size: 1 }, thumb: { sha256: sha(22), size: 1 }, markupSha: null, takenAt: '2026-12-03T12:00:00.000Z' });
+    expect((await loadDeviceCard(store, dev.id))!.photos.map((p) => p.id)).toContain(made.id);
+    expect((await photoStrip(store, { kind: 'cable_end', id: conn.id })).map((p) => p.id)).toContain(made.id);
+
+    await expect(deletePhoto(editor, made.id, '  ')).rejects.toThrow(/Say why/);
+    const op = await deletePhoto(editor, made.id, 'Blurry, retaken');
+    expect(op).toMatchObject({ kind: 'delete', entity_kind: 'photo', entity_id: made.id, change_type: 'Correction', reason: 'Blurry, retaken' });
+
+    const card = (await loadDeviceCard(store, dev.id))!;
+    expect(card.photos.map((p) => p.id)).not.toContain(made.id);
+    expect(card.photos.length).toBe(card0.photos.length);
+    expect((await photoStrip(store, { kind: 'cable_end', id: conn.id })).map((p) => p.id)).not.toContain(made.id);
+    expect((await loadCableEnds(store, conn.id))!.ends[0].photos.map((p) => p.id)).not.toContain(made.id);
+    // the sheet opens nothing for it; the row is kept with its reason, never hard-deleted
+    expect(await loadPhoto(store, made.id)).toBeNull();
+    const row = (await store.get<Record<string, unknown>>('photo', made.id))!;
+    expect(row).toMatchObject({ delete_reason: 'Blurry, retaken', image_blob: sha(21), thumb_blob: sha(22) });
+    expect(row.deleted_at).toBeTruthy();
+    await expect(deletePhoto(editor, made.id, 'again')).rejects.toThrow(/already deleted/);
+  });
+});
+
+describe('the plan’s drawing tools on a photo (T241, D342)', () => {
+  it('offers Pen, Highlight, Circle, Arrow, Text, Erase and Recolour, and the plan’s three widths', () => {
+    expect(MARKUP_TOOLS.map(([t]) => t)).toEqual(['pen', 'highlighter', 'ellipse', 'arrow', 'text', 'erase', 'recolor']);
+    expect(MARKUP_WIDTHS.map(([, name]) => name)).toEqual(['thin', 'medium', 'thick']);
+    expect(MARKUP_WIDTHS.map(([f]) => f)).toEqual([0.5, 1, 2]); // the plan's 1.5 / 3 / 6 pt ratios
+    expect(MARKUP_TOOLS.filter(([t]) => drawsStroke(t)).map(([t]) => t)).toEqual(['pen', 'highlighter', 'ellipse', 'arrow']);
+  });
+
+  it('widths: 1/250 of the longer side at medium, halved and doubled; the highlighter is four times the pen', () => {
+    const list = emptyStrokeList('image', 4032, 3024);
+    expect(baseLineWidth(list)).toBeCloseTo(16.128);
+    expect(baseLineWidth(null)).toBe(4);
+    expect(strokeWidth('pen', 10, 0.5)).toBe(5);
+    expect(strokeWidth('pen', 10, 2)).toBe(20);
+    expect(strokeWidth('highlighter', 10, 1)).toBe(40);
+    expect(strokeWidth('arrow', 10, 1)).toBe(10);
+  });
+
+  it('recolour changes the topmost stroke under the point and nothing else; a miss or the same colour returns the list as is', () => {
+    const at = '2026-12-03T12:00:00.000Z';
+    const red = makeStroke({ id: uuidv7(), tool: 'pen', color: '#e53935', width: 8, points: [{ x: 100, y: 100, p: 0.5 }, { x: 300, y: 100, p: 0.5 }], at });
+    const blue = makeStroke({ id: uuidv7(), tool: 'highlighter', color: '#1e88e5', width: 32, points: [{ x: 100, y: 500, p: 0.5 }, { x: 300, y: 500, p: 0.5 }], at });
+    const list = withStroke(withStroke(emptyStrokeList('image', 1000, 1000), red), blue);
+    const next = recolorMarkupAt(list, { x: 200, y: 102, p: 1 }, 12, '#43a047');
+    expect(next.strokes.map((s) => s.color)).toEqual(['#43a047', '#1e88e5']);
+    expect(next.strokes[0]!.id).toBe(red.id);
+    expect(recolorMarkupAt(list, { x: 200, y: 300, p: 1 }, 12, '#43a047')).toBe(list); // nothing there
+    expect(recolorMarkupAt(list, { x: 200, y: 500, p: 1 }, 12, '#1e88e5')).toBe(list); // already blue
   });
 });

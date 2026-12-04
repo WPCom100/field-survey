@@ -10,7 +10,11 @@
  *   What it shows (with phrase chips), Linked (multi-select, D128: the device's connection ends,
  *   nearby devices and their ends nearest first, its punch items), Location (from the device) —
  *   and the markup tools.
- * - **open**: an existing photo (tap a thumbnail): the same sheet, editing caption, links and markup.
+ * - **open**: an existing photo (tap a thumbnail): the same sheet, editing caption, links and markup;
+ *   Delete… asks why and writes one soft delete (T241, D341).
+ *
+ * The markup tools are the plan's (T241, D342; `markupTools.ts`): Pen, Highlight, Circle, Arrow,
+ * Text, Erase, Recolour, the six colours, thin / medium / thick and Undo.
  *
  * Save writes the JPEG + thumbnail (+ markup) blobs to the queue and one `photo` op; Cancel throws
  * the capture away. The original JPEG is never changed (markup is a separate stroke-list blob).
@@ -52,9 +56,10 @@ import { prepareText, readCachedText, register } from '../blobs/store-bytes';
 import { INK_COLORS } from '../ink/geometry';
 import { popUndo, pushUndo } from '../ink/history';
 import { discardPhoto, preparePhoto, type PreparedPhoto } from './capture';
-import { MarkupCanvas, type MarkupTool } from './MarkupCanvas';
+import { MarkupCanvas } from './MarkupCanvas';
+import { MARKUP_TOOLS, MARKUP_WIDTHS, baseLineWidth, type MarkupTool } from './markupTools';
 import { hasLink, linkOptions, toggleLink, type LinkOption } from './links';
-import { captionPhrases, createPhoto, loadPhoto, newPhotoFields, updatePhoto, type ExistingPhoto, type PhotoFields, type PhotoTarget } from './model';
+import { captionPhrases, createPhoto, deletePhoto, loadPhoto, newPhotoFields, updatePhoto, type ExistingPhoto, type PhotoFields, type PhotoTarget } from './model';
 import { Btn, Chip, FormActions, Icon, color, fieldStyles, font, hit, hitSlopTo, radius, space } from '../ui';
 
 export type PhotoRequest =
@@ -150,7 +155,7 @@ function Flow({
     if (request.kind === 'picked') void prepare(request.uri);
     if (request.kind === 'open') {
       loadPhoto(env.store, request.photoId).then(
-        (photo) => setStage(photo ? { kind: 'edit-existing', photo } : { kind: 'error', text: 'This photo is not on this iPad.' }),
+        (photo) => setStage(photo ? { kind: 'edit-existing', photo } : { kind: 'error', text: 'This photo is not on this iPad, or was deleted.' }),
         (e: unknown) => setStage({ kind: 'error', text: String(e) }),
       );
     }
@@ -304,6 +309,10 @@ function PhotoEditor(props: {
   const original = useRef<string | null>(null);
   const [tool, setTool] = useState<MarkupTool>('pen');
   const [inkColor, setInkColor] = useState<string>(INK_COLORS[0]);
+  /** Line width as a factor of the photo's base width (`MARKUP_WIDTHS`; medium = 1). */
+  const [widthFactor, setWidthFactor] = useState(1);
+  /** Delete… (T241): the reason being typed, null while the box is closed. */
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [textAt, setTextAt] = useState<StrokePoint | null>(null);
   const [textValue, setTextValue] = useState('');
   const [saving, setSaving] = useState(false);
@@ -428,6 +437,20 @@ function PhotoEditor(props: {
     }
   };
 
+  const confirmDelete = async () => {
+    if (!env.editor || !existing || !deleting?.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await deletePhoto(env.editor, existing.id, deleting);
+      props.onDone(true, existing.id);
+    } catch (e) {
+      console.warn('[store] photo not deleted', e);
+      setError(`Not deleted: ${String((e as Error)?.message ?? e)}`);
+      setSaving(false);
+    }
+  };
+
   const placeText = () => {
     if (!list || !textAt || !textValue.trim()) return;
     const size = Math.max(list.width, list.height) / 30;
@@ -438,7 +461,7 @@ function PhotoEditor(props: {
 
   const set = (patch: Partial<PhotoFields>) => setFields((f) => (f ? { ...f, ...patch } : f));
   const chips = moreChips ? phrases : phrases.slice(0, CHIPS_SHOWN);
-  const lineWidth = list ? Math.max(list.width, list.height) / 250 : 4;
+  const lineWidth = baseLineWidth(list) * widthFactor;
 
   return (
     <View
@@ -456,7 +479,8 @@ function PhotoEditor(props: {
           {props.title} · Photo {existing ? (existing.isNew ? 'NEW' : existing.label) : 'NEW'}
         </Text>
         {existing ? null : <Btn title="Cancel" onPress={() => props.onDone(false)} disabled={saving} testID="photo.cancel" />}
-        {readOnly ? null : <Btn title="Save" kind="primary" onPress={save} disabled={!fields} loading={saving} style={styles.saveBtn} testID="photo.save" />}
+        {existing && !readOnly ? <Btn title="Delete…" kind="destructive" onPress={() => setDeleting('')} disabled={saving || deleting !== null} testID="photo.delete" /> : null}
+        {readOnly ? null : <Btn title="Save" kind="primary" onPress={save} disabled={!fields || deleting !== null} loading={saving} style={styles.saveBtn} testID="photo.save" />}
         {existing ? (
           <Pressable
             onPress={() => props.onDone(false)}
@@ -471,6 +495,26 @@ function PhotoEditor(props: {
           </Pressable>
         ) : null}
       </View>
+      {deleting !== null && existing ? (
+        <View style={styles.reasonBox}>
+          <Text style={styles.reasonQuestion}>Delete photo {existing.isNew ? 'NEW' : existing.label}: why?</Text>
+          <TextInput
+            style={fieldStyles.input}
+            value={deleting}
+            onChangeText={setDeleting}
+            placeholder="Reason"
+            placeholderTextColor={color.text3}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={() => void confirmDelete()}
+            testID="photo.reason"
+          />
+          <FormActions>
+            <Btn title="Cancel" onPress={() => setDeleting(null)} disabled={saving} testID="photo.reason.cancel" />
+            <Btn title="Delete" kind="destructive" disabled={!deleting.trim()} loading={saving} onPress={() => void confirmDelete()} testID="photo.reason.ok" />
+          </FormActions>
+        </View>
+      ) : null}
       <View style={styles.body}>
         <View style={styles.imageArea}>
           {list ? (
@@ -546,15 +590,7 @@ function PhotoEditor(props: {
           {list && !readOnly ? (
             <>
               <View style={styles.rowWrap}>
-                {(
-                  [
-                    ['pen', '✎ Pen'],
-                    ['ellipse', '○ Circle'],
-                    ['arrow', '→ Arrow'],
-                    ['text', 'T Text'],
-                    ['erase', '⌫ Erase'],
-                  ] as [MarkupTool, string][]
-                ).map(([k, label]) => (
+                {MARKUP_TOOLS.map(([k, label]) => (
                   <LinkChip key={k} label={label} on={tool === k} onPress={() => (setTool(k), setTextAt(null))} />
                 ))}
                 <LinkChip label="↶ Undo" on={false} disabled={!past.length} onPress={undo} />
@@ -562,6 +598,9 @@ function PhotoEditor(props: {
               <View style={styles.rowWrap}>
                 {INK_COLORS.map((c) => (
                   <Pressable key={c} onPress={() => setInkColor(c)} hitSlop={hitSlopTo(30)} style={[styles.swatch, { backgroundColor: c }, inkColor === c && styles.swatchOn]} accessibilityLabel={`Colour ${c}`} />
+                ))}
+                {MARKUP_WIDTHS.map(([f, label]) => (
+                  <LinkChip key={label} label={label} on={widthFactor === f} onPress={() => setWidthFactor(f)} />
                 ))}
               </View>
               {tool === 'text' ? (
@@ -618,6 +657,8 @@ const styles = StyleSheet.create({
   multi: { minHeight: 64, textAlignVertical: 'top' },
   muted: { ...font.caption, color: color.text3 },
   error: { ...font.caption, color: color.danger },
+  reasonBox: { padding: space.lg, gap: space.sm, backgroundColor: color.warningTint, borderBottomWidth: 1, borderBottomColor: color.hairline },
+  reasonQuestion: { ...font.captionBold, color: color.warning },
   phrase: { maxWidth: '100%' },
   swatch: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, borderColor: color.muted },
   swatchOn: { borderWidth: 3, borderColor: color.primary },

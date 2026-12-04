@@ -5,7 +5,8 @@
 # still be queued (T21): after the relaunch it finishes, the Sync screen's Photos waiting tile reads
 # 0 with "Nothing to upload" and no upload failed (T25, T178). The photo is linked to 06M-S2 in its caption sheet: 06M-S2's
 # card shows it (D128). + Photo here from the long-press menu → the camera stage (no camera on the
-# simulator) → 🖼 Library → the picker → Save: a level photo. Sync: nothing waits.
+# simulator) → 🖼 Library → the picker → Save: a level photo. Sync: nothing waits. Last (T241): the
+# photo on 06M-S1 is opened and deleted with a reason; the card reads Photos 0.
 appId: productions.luminarytechnology.fieldsurvey
 name: Photos — library photos, upload resume, a link, + Photo here
 ---
@@ -167,3 +168,46 @@ name: Photos — library photos, upload resume, a link, + Photo here
 - assertVisible: Nothing to upload
 - tapOn:
     id: rail.levels
+
+# 4. T241: delete the photo on 06M-S1 — Delete… asks why, the card's count drops to 0; synced, the
+# server keeps the row with its reason (rig.sh counts one live photo and one deleted)
+- runFlow:
+    file: _open-level.yaml
+    env:
+      LEVEL: 06M
+- tapOn:
+    id: plan.tab.devices
+- tapOn:
+    id: plan.device.06M-S1
+- runFlow:
+    file: _side-down.yaml
+    env:
+      ID: card.section.photos
+- tapOn:
+    id: 'photo\.thumb\..*'
+- extendedWaitUntil:
+    visible:
+      id: photo.delete
+    timeout: 20000
+- tapOn:
+    id: photo.delete
+- assertVisible:
+    id: photo.reason.ok
+    enabled: false              # no reason yet
+- tapOn:
+    id: photo.reason
+- inputText: Maestro F5 delete
+- tapOn:
+    id: photo.reason.ok
+- extendedWaitUntil:
+    notVisible:
+      id: photo.save
+    timeout: 20000
+- assertVisible:
+    id: card.section.photos
+    text: 'Photos 0.*'
+- tapOn:
+    id: card.close
+- tapOn:
+    id: plan.back
+- runFlow: _sync.yaml

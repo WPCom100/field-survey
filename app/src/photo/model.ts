@@ -9,12 +9,14 @@
  * syncs at once; the bytes follow through the blob queue (thumbnails first). The photo number is
  * assigned by the server (`NEW` until then). Later caption/markup edits are plain `set`s and link
  * changes `link_add`/`link_remove`, so they never conflict with each other; a new markup is a new
- * blob (the original JPEG is never touched).
+ * blob (the original JPEG is never touched). Deleting a photo is one soft `delete` op with a typed
+ * reason (`deletePhoto`, T241, D341): the strips, the card count and both exports skip it; its
+ * blobs and number stay, as nothing is ever hard-deleted.
  */
 
 import { displayNumber, isNew, type Editor, type Op, type Store } from '@field-survey/core';
 
-import { FIELD_SURVEY } from '../card/actions';
+import { FIELD_SURVEY, correction } from '../card/actions';
 import { STANDARD_PHRASES } from '../card/model';
 import { hasLink, linksOf, type LinkRef } from './links';
 
@@ -174,7 +176,7 @@ export type ExistingPhoto = {
 
 export async function loadPhoto(store: Store, photoId: string): Promise<ExistingPhoto | null> {
   const p = await store.get<Row>('photo', photoId);
-  if (!p) return null;
+  if (!p || p.deleted_at) return null;
   return {
     id: photoId,
     label: displayNumber('photo', p),
@@ -194,4 +196,13 @@ export async function loadPhoto(store: Store, photoId: string): Promise<Existing
     takenBy: str(p.taken_by_id),
     thumbOnly: !!p.seed_thumbnail_only,
   };
+}
+
+/**
+ * Delete a photo (T241, D341): one soft `delete` op, a `Correction` with the reason the surveyor
+ * typed, as a device or a cable is deleted. Refuses a blank reason and a photo already deleted.
+ * The strips (`photoStrip`), the card's count and the exports skip it; its bytes stay in the queue.
+ */
+export async function deletePhoto(editor: Editor, photoId: string, reason: string): Promise<Op> {
+  return editor.delete('photo', photoId, correction(reason));
 }

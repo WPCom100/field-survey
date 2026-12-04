@@ -725,17 +725,19 @@ cmd_photos() {  # F5 (T158): library photos, a kill while queued, a link, + Phot
   cmd_media A
   USER_NAME=Ann cmd_flows --device A photos.yaml
   # every photo once (a resumed upload must not make a second record), each with its image and
-  # thumbnail uploaded whole, and the one link to 06M-S2
-  rows="$(server_sql "$PROJECT" "select count(*), count(distinct ph.id),
-      count(*) filter (where ph.device_id is null),
+  # thumbnail uploaded whole, the one link to 06M-S2; and the one on 06M-S1 soft-deleted with its
+  # reason at the end of the flow (T241, D341): one live, two records, both still uploaded whole
+  rows="$(server_sql "$PROJECT" "select count(*) filter (where ph.deleted_at is null), count(distinct ph.id),
+      count(*) filter (where ph.device_id is null and ph.deleted_at is null),
       count(*) filter (where bi.upload_state = 'complete' and bt.upload_state = 'complete'),
       (select count(*) from photo_link pl join photo p2 on p2.id = pl.photo_id join level l2 on l2.id = p2.level_id
-         join project q on q.id = l2.project_id where q.name = :'name' and pl.target_kind = 'device' and pl.deleted_at is null)
+         join project q on q.id = l2.project_id where q.name = :'name' and pl.target_kind = 'device' and pl.deleted_at is null),
+      count(*) filter (where ph.deleted_at is not null and ph.delete_reason = 'Maestro F5 delete')
     from photo ph join level l on l.id = ph.level_id join project p on p.id = l.project_id
     left join blob bi on bi.sha256 = ph.image_blob left join blob bt on bt.sha256 = ph.thumb_blob
-    where p.name = :'name' and ph.deleted_at is null;")"
-  say "server photos on \"$PROJECT\" (rows, distinct, level-only, uploaded whole, device links): $rows"
-  [ "$rows" = "2 2 1 2 1" ] || die "expected 2 photos (one on the level only), both uploaded whole, one device link; got: $rows"
+    where p.name = :'name';")"
+  say "server photos on \"$PROJECT\" (live, distinct, level-only, uploaded whole, device links, deleted with reason): $rows"
+  [ "$rows" = "1 2 1 2 1 1" ] || die "expected 2 photo records (one deleted with its reason, the live one on the level only), both uploaded whole, one device link; got: $rows"
   say "photos: green"
 }
 
