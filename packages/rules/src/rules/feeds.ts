@@ -38,6 +38,15 @@ export function feedSource(code: string): string | null {
 const LOAD_KINDS: ReadonlySet<string> = new Set(['fixtures', 'fixture_run']);
 
 /**
+ * Is a placeholder a fixture end (D221; the status cascade of D343)? The `fixtures` and
+ * `fixture_run` kinds: a panel's load output, which has no surveyor of its own, so a status tapped
+ * on the device end is copied to it (`app/src/ends/actions.ts`, `setEndStatus`).
+ */
+export function isFixtureKind(kind: string | null | undefined): boolean {
+  return !!kind && LOAD_KINDS.has(kind);
+}
+
+/**
  * Does the cable carry "Fed from" (T205, D300 (5), D307)? A feed code whose run is not a panel's
  * load circuit: a run with an end on a `fixtures` / `fixture_run` placeholder is the panel's own
  * output to its fixtures (D221), fed from nowhere a surveyor reads. `placeholderKinds` are the

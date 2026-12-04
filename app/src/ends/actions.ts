@@ -4,7 +4,7 @@
  */
 
 import { OpError, vocab, type Editor, type Op } from '@field-survey/core';
-import { PANIC_CODE, PANIC_SOURCE_KIND, cableCodes, deviceFromText, isFeedCode, loadRuleParams, refillEndTexts } from '@field-survey/rules';
+import { PANIC_CODE, PANIC_SOURCE_KIND, cableCodes, deviceFromText, isFeedCode, isFixtureKind, loadRuleParams, refillEndTexts } from '@field-survey/rules';
 
 import { FIELD_SURVEY } from '../card/actions';
 import { TO_WORDS, toText } from '../drafts/actions';
@@ -15,11 +15,18 @@ import { checkPanicSourceDevice, panicInputEnds, writePanicSource, type PanicSou
 /**
  * Status tap on an end: the status plus who surveyed it and when, `status_source = surveyed`, as
  * one group. Tapping the status the end already has (as surveyed) writes nothing.
+ *
+ * The fixture copy (D343 (3)): when the end is a device's and the cable's other end is a fixture
+ * placeholder (`isFixtureKind`: `Fixtures`, a fixture run — a panel's load output, which no one
+ * surveys on its own), that far end takes the same status in the same group, `status_source =
+ * copied`. It stays an ordinary end: a status tapped on it later writes it alone (it has no device,
+ * so nothing follows), and the device cascades of `setStatus` (card) never reach it.
  */
 export async function setEndStatus(editor: Editor, endId: string, status: vocab.ConnectionStatus, at: string = new Date().toISOString()): Promise<Op[]> {
   if (!(vocab.CONNECTION_STATUS as readonly string[]).includes(status)) throw new OpError(`Not a connection status: ${status}`);
+  const store = editor.store;
   return editor.group(FIELD_SURVEY, async (g) => {
-    const before = await editor.store.get<Record<string, unknown>>('cable_end', endId);
+    const before = await store.get<Record<string, unknown>>('cable_end', endId);
     if (!before) throw new OpError('This connection end is not on this iPad.');
     if (before.status === status && before.status_source === 'surveyed') return;
     await g.setFields('cable_end', endId, {
@@ -28,7 +35,20 @@ export async function setEndStatus(editor: Editor, endId: string, status: vocab.
       surveyed_by_id: editor.userId,
       surveyed_at: at,
     });
+    const fixture = await fixtureFarEnd(store, before);
+    if (fixture) await g.setFields('cable_end', fixture, { status, status_source: 'copied', surveyed_by_id: editor.userId, surveyed_at: at });
   });
+}
+
+/** The id of the cable's other end when `end` is a device's and that other end is a fixture placeholder (D343 (3)); else null. */
+async function fixtureFarEnd(store: Editor['store'], end: Record<string, unknown>): Promise<string | null> {
+  if (!str(end.device_id)) return null;
+  const cable = await store.get<Record<string, unknown>>('cable', String(end.cable_id));
+  if (!cable || cable.deleted_at) return null;
+  const other = (await store.list<Record<string, unknown>>('cable_end', { where: 'cable_id = ? AND id <> ? AND deleted_at IS NULL', params: [String(cable.id), String(end.id)] }))[0];
+  if (!other || str(other.device_id) || !str(other.placeholder_id)) return null;
+  const ph = await store.get<Record<string, unknown>>('placeholder', String(other.placeholder_id));
+  return ph && isFixtureKind(str(ph.kind)) ? String(other.id) : null;
 }
 
 /** Note as committed from the box: trimmed, empty → none. One op, or none if unchanged. */

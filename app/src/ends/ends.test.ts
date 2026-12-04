@@ -121,6 +121,56 @@ describe('connection end editor (T22)', () => {
   });
 });
 
+describe('a device end’s status is copied to a fixture far end (T242, D343 (3))', () => {
+  type Row = Record<string, unknown>;
+  const AT = '2026-12-03T11:00:00.000Z';
+  const all = async (store: Store) => new Map((await store.list<Row>('cable_end', { where: 'deleted_at IS NULL' })).map((r) => [String(r.id), (r.status as string | null) ?? null]));
+
+  it('the 0-10V run to Fixtures: the fixture end takes the status as "copied"; set on its own afterwards it keeps that and copies nothing back', async () => {
+    const { store, editor, end } = await setup();
+    const v = (await loadCableEnds(store, end('C-08').id))!;
+    const [mine, fixture] = v.ends;
+    expect(fixture!.endpoint).toEqual({ kind: 'placeholder', label: 'Fixtures' });
+    expect(fixture!.status).toBeNull();
+    const before = await all(store);
+
+    const ops = await setEndStatus(editor, mine.id, 'Complete', AT);
+    expect(new Set(ops.map((o) => o.group_id)).size).toBe(1);
+    expect(ops.filter((o) => o.entity_id === fixture!.id).map((o) => o.field).sort()).toEqual(['status', 'status_source', 'surveyed_at', 'surveyed_by_id']);
+    let after = (await loadCableEnds(store, mine.id))!;
+    expect(after.ends[0]).toMatchObject({ status: 'Complete', statusSource: 'surveyed', surveyedBy: ME, surveyedAt: AT });
+    expect(after.ends[1]).toMatchObject({ status: 'Complete', statusSource: 'copied', surveyedBy: ME, surveyedAt: AT });
+    const moved = [...(await all(store))].filter(([id, st]) => before.get(id) !== st).map(([id]) => id);
+    expect(moved.sort()).toEqual([mine.id, fixture!.id].sort());
+
+    // the fixture end stays editable: its own tap writes it alone, and the device end does not follow
+    await setEndStatus(editor, fixture!.id, 'Issue', AT);
+    after = (await loadCableEnds(store, mine.id))!;
+    expect(after.ends[0]).toMatchObject({ status: 'Complete', statusSource: 'surveyed' });
+    expect(after.ends[1]).toMatchObject({ status: 'Issue', statusSource: 'surveyed' });
+    // the device end changes again: copied again (the copy follows every device-end change)
+    await setEndStatus(editor, mine.id, 'Installed, untested', AT);
+    after = (await loadCableEnds(store, mine.id))!;
+    expect(after.ends[1]).toMatchObject({ status: 'Installed, untested', statusSource: 'copied' });
+  });
+
+  it('a far end that is a device or a non-fixture placeholder is never copied to', async () => {
+    const { store, editor, end } = await setup();
+    const before = await all(store);
+    // C-03: X to the device 06M-03 (C-04, empty)
+    const dmx = (await loadCableEnds(store, end('C-03').id))!;
+    await setEndStatus(editor, dmx.ends[0].id, 'Complete', AT);
+    expect((await loadCableEnds(store, dmx.ends[0].id))!.ends[1]!.status).toBeNull();
+    // the U run to the Stations & Sensors bus placeholder
+    const bus = (await loadCableEnds(store, end('NEW').id))!;
+    expect(bus.ends[1]!.endpoint).toEqual({ kind: 'placeholder', label: 'Stations & Sensors' });
+    await setEndStatus(editor, bus.ends[0].id, 'Complete', AT);
+    expect((await loadCableEnds(store, bus.ends[0].id))!.ends[1]!.status).toBeNull();
+    const moved = [...(await all(store))].filter(([id, st]) => before.get(id) !== st).map(([id]) => id);
+    expect(moved.sort()).toEqual([dmx.ends[0].id, bus.ends[0].id].sort());
+  });
+});
+
 describe('photos on the end editor (T65, D128)', () => {
   it('shows a photo on the end it is linked to, not on the other end', async () => {
     const { store, editor, panel, end } = await setup();

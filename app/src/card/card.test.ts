@@ -18,6 +18,7 @@ import {
   correction,
   deleteCable,
   deleteDevice,
+  endsToCascade,
   ipDuplicates,
   movePin,
   neuronDuplicates,
@@ -386,6 +387,150 @@ describe('device card edits', () => {
     expect(formatValue('found_on_site', true)).toBe('yes');
     expect(formatValue('pin', { sheet: 's', x: 1.4, y: 2.6 })).toBe('(1, 3)');
     expect(FIELD_SURVEY).toEqual({ change_type: 'Field survey', reason: 'Field survey' });
+  });
+});
+
+describe('status cascades from a device to its ends (T242, D343)', () => {
+  type Row = Record<string, unknown>;
+  const AT = '2026-12-03T10:00:00.000Z';
+
+  /** Every live end of the project: id → status, to prove nothing else moved. */
+  async function statuses(store: Store): Promise<Map<string, string | null>> {
+    const rows = await store.list<Row>('cable_end', { where: 'deleted_at IS NULL' });
+    return new Map(rows.map((r) => [String(r.id), (r.status as string | null) ?? null]));
+  }
+  const diff = (a: Map<string, string | null>, b: Map<string, string | null>) => [...b].filter(([id, st]) => a.get(id) !== st).map(([id]) => id);
+
+  /** A cable from `deviceId` (side A, `status` on it) to a far end: another device, or a placeholder. */
+  async function wire(store: Store, pid: string, deviceId: string, code: string, status: string | null, far: { device?: string; placeholder?: string }, farStatus: string | null = null) {
+    const cable = uuidv7();
+    const a = uuidv7();
+    const b = uuidv7();
+    await store.applyRemoteMany([
+      pulled('cable', cable, pid, { project_id: pid, cable: code, qty: 1, origin: 'riser', end_a_id: a, end_b_id: b, single_row: code === '0-10V' || code === 'U' }),
+      pulled('cable_end', a, pid, { cable_id: cable, side: 'A', level_id: DEMO_LEVEL_ID, endpoint_kind: 'device', device_id: deviceId, status, status_source: status ? 'surveyed' : null }),
+      pulled('cable_end', b, pid, {
+        cable_id: cable,
+        side: 'B',
+        level_id: DEMO_LEVEL_ID,
+        endpoint_kind: far.device ? 'device' : 'placeholder',
+        device_id: far.device ?? null,
+        placeholder_id: far.placeholder ?? null,
+        status: farStatus,
+        status_source: farStatus ? 'surveyed' : null,
+      }),
+    ]);
+    return { cable, a, b };
+  }
+
+  it('endsToCascade: No access fills empty ends on any device; Complete / Installed, untested follow on stations and sensors only', () => {
+    const ends = [
+      { id: 'empty', status: null },
+      { id: 'issue', status: 'Issue' },
+      { id: 'ns', status: 'Not started' },
+    ];
+    expect(endsToCascade('No access', 'relay_panel', ends)).toEqual(['empty']);
+    expect(endsToCascade('No access', 'station', ends)).toEqual(['empty']);
+    expect(endsToCascade('Complete', 'station', ends)).toEqual(['empty', 'issue', 'ns']);
+    expect(endsToCascade('Installed, untested', 'sensor', ends)).toEqual(['empty', 'issue', 'ns']);
+    for (const role of ['relay_panel', 'foundry_panel', 'ebdk', 'equipment_rack', 'nsps', 'touchscreen', 'other']) {
+      expect(endsToCascade('Complete', role, ends)).toEqual([]);
+      expect(endsToCascade('Installed, untested', role, ends)).toEqual([]);
+    }
+    expect(endsToCascade('Issue', 'station', ends)).toEqual([]);
+    expect(endsToCascade('Not installed', 'station', ends)).toEqual([]);
+  });
+
+  it('No access on a panel: its unsurveyed ends become No access (derived, by the surveyor), surveyed ends and every far end stay', async () => {
+    const { store, pid, editor, byLabel } = await setup();
+    await ensureDemoCardExtras(store); // 06M-01: X C-03 (Issue) → 06M-03 C-04 (empty), 0-10V C-08 (Issue) → Fixtures (empty), U (Not installed) → bus
+    const panel = byLabel('06M-01');
+    const fixtures = (await store.list<Row>('placeholder', { where: "kind = 'fixtures'" }))[0]!;
+    // two more on the panel: an empty feed to its source, an empty run to a fixture far end that is itself empty
+    const feed = await wire(store, pid, panel.id, '120V', null, { placeholder: String((await store.list<Row>('placeholder', { where: "kind = 'station_bus'" }))[0]!.id) });
+    const load = await wire(store, pid, panel.id, '0-10V', null, { placeholder: String(fixtures.id) });
+    const before = await statuses(store);
+
+    const op = (await setStatus(editor, panel.id, 'No access', AT))!;
+    expect(op).toMatchObject({ entity_kind: 'device', field: 'status', now: 'No access', change_type: 'Field survey' });
+    expect(op.group_id).not.toBeNull();
+    const after = await statuses(store);
+    expect(diff(before, after).sort()).toEqual([feed.a, load.a].sort());
+    const a = await store.get<Row>('cable_end', load.a);
+    expect(a).toMatchObject({ status: 'No access', status_source: 'derived', surveyed_by_id: ME, surveyed_at: AT });
+    // the far ends: the fixture end stays empty (never written by a device cascade), the panel's surveyed ends keep theirs
+    expect((await store.get<Row>('cable_end', load.b))!.status).toBeNull();
+    const card = (await loadDeviceCard(store, panel.id))!;
+    expect(card.connections.find((c) => c.label === 'C-03')).toMatchObject({ status: 'Issue', statusSource: 'surveyed' });
+    expect(card.connections.find((c) => c.label === 'C-08')).toMatchObject({ status: 'Issue', statusSource: 'surveyed' });
+    // every op of the tap shares one group
+    const ops = await store.db.query<Row>('SELECT group_id FROM op WHERE group_id = ?', [String(op.group_id)]);
+    expect(ops.length).toBe(1 + 2 * 4);
+    // the same status again writes nothing
+    expect(await setStatus(editor, panel.id, 'No access', AT)).toBeNull();
+  });
+
+  it('Complete on a panel cascades nothing; a plain tap stays one ungrouped op', async () => {
+    const { store, pid, editor, byLabel } = await setup();
+    await ensureDemoCardExtras(store);
+    const panel = byLabel('06M-01');
+    await wire(store, pid, panel.id, '120V', null, { placeholder: String((await store.list<Row>('placeholder', { where: "kind = 'fixtures'" }))[0]!.id) });
+    const before = await statuses(store);
+    const op = (await setStatus(editor, panel.id, 'Complete', AT))!;
+    expect(op).toMatchObject({ field: 'status', now: 'Complete', group_id: null });
+    expect(diff(before, await statuses(store))).toEqual([]);
+    expect((await setStatus(editor, panel.id, 'Installed, untested', AT))!.group_id).toBeNull();
+    expect(diff(before, await statuses(store))).toEqual([]);
+  });
+
+  it('Complete / Installed, untested on a station: every end on it follows, surveyed or not; far ends — a device and a fixture — stay', async () => {
+    const { store, pid, editor, byLabel } = await setup();
+    await ensureDemoCardExtras(store);
+    const station = byLabel('06M-S1');
+    const panel = byLabel('06M-01');
+    const fixtures = (await store.list<Row>('placeholder', { where: "kind = 'fixtures'" }))[0]!;
+    const u = await wire(store, pid, station.id, 'U', 'Issue', { device: panel.id }); // the host's hidden far end (T208)
+    const p = await wire(store, pid, station.id, 'P', null, { device: panel.id }, 'Not installed');
+    const f = await wire(store, pid, station.id, '0-10V', 'Not started', { placeholder: String(fixtures.id) });
+    const before = await statuses(store);
+
+    const op = (await setStatus(editor, station.id, 'Complete', AT))!;
+    expect(op.group_id).not.toBeNull();
+    let after = await statuses(store);
+    expect(diff(before, after).sort()).toEqual([u.a, p.a, f.a].sort());
+    for (const id of [u.a, p.a, f.a]) expect(await store.get<Row>('cable_end', id)).toMatchObject({ status: 'Complete', status_source: 'derived', surveyed_by_id: ME, surveyed_at: AT });
+    expect((await store.get<Row>('cable_end', p.b))!.status).toBe('Not installed'); // the far device end keeps its own
+    expect((await store.get<Row>('cable_end', f.b))!.status).toBeNull(); // the fixture end: the device cascade never copies (that is the end editor's rule alone)
+    expect((await store.get<Row>('cable_end', u.b))!.status).toBeNull();
+
+    await setStatus(editor, station.id, 'Installed, untested', AT);
+    after = await statuses(store);
+    for (const id of [u.a, p.a, f.a]) expect(after.get(id)).toBe('Installed, untested');
+    expect(diff(before, after).sort()).toEqual([u.a, p.a, f.a].sort());
+
+    // No access on the same station: nothing is empty any more, so nothing follows
+    const held = await statuses(store);
+    expect((await setStatus(editor, station.id, 'No access', AT))!.group_id).toBeNull();
+    expect(diff(held, await statuses(store))).toEqual([]);
+  });
+
+  it('a sensor follows like a station; Issue and Not installed cascade nothing; a deleted cable is left alone', async () => {
+    const { store, pid, editor, byLabel } = await setup();
+    await ensureDemoCardExtras(store);
+    const sensor = byLabel('06M-D1');
+    const panel = byLabel('06M-01');
+    const live = await wire(store, pid, sensor.id, 'UV', null, { device: panel.id });
+    const gone = await wire(store, pid, sensor.id, 'U', null, { device: panel.id });
+    await deleteCable(editor, gone.cable, 'added twice');
+    const before = await statuses(store);
+    // the demo sensor may hold either already: tap the other one first
+    const first = sensor.status === 'Issue' ? 'Not installed' : 'Issue';
+    expect((await setStatus(editor, sensor.id, first, AT))!.group_id).toBeNull();
+    expect((await setStatus(editor, sensor.id, first === 'Issue' ? 'Not installed' : 'Issue', AT))!.group_id).toBeNull();
+    expect(diff(before, await statuses(store))).toEqual([]);
+    await setStatus(editor, sensor.id, 'Installed, untested', AT);
+    expect(diff(before, await statuses(store))).toEqual([live.a]);
+    expect((await store.get<Row>('cable_end', gone.a))!.status).toBeNull();
   });
 });
 

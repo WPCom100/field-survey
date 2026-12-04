@@ -32,7 +32,7 @@ export { defaultPartNotes, partProblem } from './r4';
 export { LAND_0_10V } from './e5';
 export { SIGNAL, NEURON_ITEM, IP_ITEM, DMX_ITEM, DMX_KITS_NOTE, BUS_LABEL, signalOf, signal, targetOf, terminationItem, waitsForSurvey, compareIds, compareLevels, takesKits, isKitItem, isKitPart, kitNote } from './shared';
 export { runQuickAction, appendPhrase, QUICK_ACTION_TEXT, type QuickAction, type QuickActionResult } from './quick';
-export { FEED_CODES, isFeedCode, feedSource, isSingleRowCode, takesFedFrom, fedFromEnd, codePlaceholder, codePlaceholderLabels, feedTo, codeTexts, refillEndTexts, type RefillInput, type Refill } from './feeds';
+export { FEED_CODES, isFeedCode, feedSource, isSingleRowCode, isFixtureKind, takesFedFrom, fedFromEnd, codePlaceholder, codePlaceholderLabels, feedTo, codeTexts, refillEndTexts, type RefillInput, type Refill } from './feeds';
 export { PANIC_CODE, PANIC_OUTPUT_ROLES, PANIC_SOURCE_KIND, isPanicOutputRole, isPanicInput, panicSource } from './panic';
 export {
   CABLE_CODES,

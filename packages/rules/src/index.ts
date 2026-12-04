@@ -160,6 +160,7 @@ export {
   feedSource,
   isSingleRowCode,
   takesFedFrom,
+  isFixtureKind,
   fedFromEnd,
   codePlaceholder,
   codePlaceholderLabels,
